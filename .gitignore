@@ -1,0 +1,26 @@
+# TaskHub / Agent local artifacts
+.tasks/
+.dsh/
+.dsh-code-index/
+.worktrees/
+
+# Build outputs
+bin/
+dist/
+*.exe
+core/taskhub
+core/taskhub.exe
+
+# Runtime / DB / Secrets
+*.db
+*.db-wal
+*.db-shm
+*.token
+*.env
+notifiers.json
+
+# Node / JS
+node_modules/
+*.tgz
+.DS_Store
+Thumbs.db

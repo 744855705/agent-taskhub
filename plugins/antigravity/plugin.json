@@ -1,0 +1,14 @@
+{
+  "name": "plan-and-verify",
+  "displayName": "Plan & Verify · 规划拆包与验收",
+  "version": "0.2.0",
+  "description": "High-leverage architect-executor workflow: decompose requirements into base-commit-anchored task groups (G001) and sequential task IDs (G001-T01) with zero-ambiguity specs, immutable acceptance judges, .tasks/INDEX.md reverse-lookup ledger, minimal-token blocker rescue, and independent audit.",
+  "homepage": "https://github.com/744855705/plan-and-verify",
+  "repository": "https://github.com/744855705/plan-and-verify",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "帮我拆解这个需求，按新任务组（Group ID + Task ID）产出高精度 TASK.md、不可改验收脚本并登记 .tasks/INDEX.md",
+    "外部执行器在 G001-T01 触发熔断，这是它的交接卡/报错，帮我定位根因并出 PATCH.md",
+    "外部执行器已完成 G001-T01（或整组 G001），帮我独立复跑验收、核对护栏与核心 diff 并更新索引"
+  ]
+}
