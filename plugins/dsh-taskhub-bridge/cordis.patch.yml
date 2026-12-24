@@ -1,0 +1,13 @@
+# DeepSeek Harness bundle patch for dsh-taskhub-bridge.
+# 仅插入一个桥接插件条目；config 为默认值，可在 profile 的 cordis.patch.yml 中覆盖。
+- insert:
+    - id: taskhub-bridge
+      name: dsh-taskhub-bridge
+      disabled: false
+      config:
+        enabled: true
+        serverUrl: 'http://127.0.0.1:7420'
+        tokenPath: '~/.taskhub/executor.token'
+        permissionPreset: 'danger-full-access'
+        reconnectBaseMs: 1000
+        reconnectMaxMs: 30000

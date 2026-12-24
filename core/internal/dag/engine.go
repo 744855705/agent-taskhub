@@ -1,0 +1,66 @@
+// Package dag 实现 TaskHub 的任务组依赖图（Kahn 环检测）、双闸门审批状态机
+// 与 >3 次打回/返工的升级熔断。
+//
+// 所有写操作都在单个 SQLite 事务内完成「状态跃迁 + 事件追加」，断电不留半态。
+package dag
+
+import (
+	"github.com/744855705/agent-taskhub/core/internal/db"
+)
+
+// 默认阈值：打回/返工「超过」该次数即熔断转 escalated（即第 4 次触发）。
+const (
+	defaultMaxRejects = 3
+	defaultMaxReworks = 3
+)
+
+// 事件类型常量，集中管理便于 SSE/推送侧按名字订阅。
+const (
+	eventGroupCreated    = "group_created"
+	eventGroupStarted    = "group_started"
+	eventGroupDone       = "group_done"
+	eventTaskClaimed     = "task_claimed"
+	eventTaskUnlocked    = "task_unlocked"
+	eventPlanSubmitted   = "plan_submitted"
+	eventPlanApproved    = "plan_approved"
+	eventPlanRejected    = "plan_rejected"
+	eventExecutionStart  = "execution_started"
+	eventVerifySubmitted = "verify_submitted"
+	eventReworkRequested = "rework_requested"
+	eventMergeStarted    = "merge_started"
+	eventMergeReverted   = "merge_reverted"
+	eventTaskDone        = "task_done"
+	eventTaskEscalated   = "task_escalated"
+	eventTaskCancelled   = "task_cancelled"
+	eventTaskUpdated     = "task_updated"
+)
+
+// Engine 是 DAG 状态机的唯一入口；零值不可用，必须经 NewEngine 构造。
+type Engine struct {
+	store *db.Store
+}
+
+// NewEngine 绑定持久层；store 为 nil 时所有方法都会返回明确错误而不是 panic。
+func NewEngine(store *db.Store) *Engine {
+	return &Engine{store: store}
+}
+
+// CreateTaskInput 描述建组时提交的单个任务。
+type CreateTaskInput struct {
+	TaskID     string
+	Title      string
+	TaskDir    string
+	DependsOn  []string
+	MaxRejects int
+	MaxReworks int
+}
+
+// CreateGroupInput 描述一次建组请求。
+type CreateGroupInput struct {
+	GroupID           string
+	RepoPath          string
+	BaseCommit        string
+	IntegrationBranch string
+	Title             string
+	Tasks             []CreateTaskInput
+}

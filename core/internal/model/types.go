@@ -1,0 +1,109 @@
+package model
+
+// Group 是任务组（锚定一个 Base Commit 的一批任务）的元数据。
+//
+// JSON tag 统一 snake_case，供 HTTP API 与 SSE 事件直接序列化。
+type Group struct {
+	GroupID           string      `json:"group_id"`
+	RepoPath          string      `json:"repo_path"`
+	BaseCommit        string      `json:"base_commit"`
+	IntegrationBranch string      `json:"integration_branch"`
+	Title             string      `json:"title"`
+	Status            GroupStatus `json:"status"`
+	CreatedAt         string      `json:"created_at"`
+	UpdatedAt         string      `json:"updated_at"`
+}
+
+// Task 是单个任务的全量状态快照。
+//
+// DependsOn 不落 tasks 表，而是由 db 层从 task_deps 关联表拼装，
+// 保证依赖关系只有一处真值来源。
+type Task struct {
+	TaskID             string     `json:"task_id"`
+	GroupID            string     `json:"group_id"`
+	Title              string     `json:"title"`
+	TaskDir            string     `json:"task_dir"`
+	Status             TaskStatus `json:"status"`
+	DependsOn          []string   `json:"depends_on"`
+	WorktreePath       string     `json:"worktree_path"`
+	BranchName         string     `json:"branch_name"`
+	Executor           string     `json:"executor"`
+	SessionID          string     `json:"session_id"`
+	PlanRev            int        `json:"plan_rev"`
+	ApprovalID         string     `json:"approval_id"`
+	ApprovedScopeJSON  string     `json:"approved_scope_json"`
+	PatchPath          string     `json:"patch_path"`
+	DeliveryReportPath string     `json:"delivery_report_path"`
+	RejectCount        int        `json:"reject_count"`
+	ReworkCount        int        `json:"rework_count"`
+	MaxRejects         int        `json:"max_rejects"`
+	MaxReworks         int        `json:"max_reworks"`
+	LastSeq            int64      `json:"last_seq"`
+	EscalationReason   string     `json:"escalation_reason"`
+	CreatedAt          string     `json:"created_at"`
+	UpdatedAt          string     `json:"updated_at"`
+}
+
+// PlanSubmission 是执行器提交的施工计划（双闸门第一道闸门的输入）。
+//
+// Files/Commands 即授权范围（approved_scope）的原始素材，审批通过后整份计划会
+// 以 JSON 形式快照进 task.approved_scope_json，执行器只能在该快照范围内施工。
+type PlanSubmission struct {
+	Files    []string `json:"files"`
+	Commands []string `json:"commands"`
+	Summary  string   `json:"summary"`
+	Rollback string   `json:"rollback"`
+}
+
+// Approval 是一次计划送审/裁决记录，每次 submit-plan 追加一条。
+//
+// PlanRev 单调递增且与 Task.PlanRev 同步，避免复用旧授权。
+type Approval struct {
+	ApprovalID string `json:"approval_id"`
+	TaskID     string `json:"task_id"`
+	PlanRev    int    `json:"plan_rev"`
+	PlanJSON   string `json:"plan_json"`
+	Decision   string `json:"decision"`
+	Reason     string `json:"reason"`
+	DecidedAt  string `json:"decided_at"`
+	CreatedAt  string `json:"created_at"`
+}
+
+// Event 是全局单调递增的审计事件（events.seq 为 SQLite AUTOINCREMENT 主键）。
+//
+// GroupID/TaskID 允许为空：GroupID 为空表示跨组事件（如守护进程心跳），
+// 归组失败时至少保证 seq 单调性不被破坏。
+type Event struct {
+	Seq         int64  `json:"seq"`
+	GroupID     string `json:"group_id"`
+	TaskID      string `json:"task_id"`
+	EventType   string `json:"event_type"`
+	PayloadJSON string `json:"payload_json"`
+	ActorRole   string `json:"actor_role"`
+	CreatedAt   string `json:"created_at"`
+}
+
+// Observer 是 watch 会话的在线记录，用于看板展示 🟢 监听中 / ⚪ 已休眠。
+type Observer struct {
+	ObserverID    string `json:"observer_id"`
+	TaskID        string `json:"task_id"`
+	Kind          string `json:"kind"`
+	PID           int    `json:"pid"`
+	SessionID     string `json:"session_id"`
+	Status        string `json:"status"`
+	ConnectedAt   string `json:"connected_at"`
+	LastHeartbeat string `json:"last_heartbeat"`
+}
+
+// NotificationDelivery 是一条出站推送投递台账记录（保留最近 200 条）。
+type NotificationDelivery struct {
+	ID        int64  `json:"id"`
+	EventSeq  int64  `json:"event_seq"`
+	EventType string `json:"event_type"`
+	Channel   string `json:"channel"`
+	Target    string `json:"target"`
+	Success   bool   `json:"success"`
+	ErrorCode string `json:"error_code"`
+	ErrorMsg  string `json:"error_msg"`
+	CreatedAt string `json:"created_at"`
+}
