@@ -254,6 +254,11 @@ func arrayProp(description string) map[string]any {
 	}
 }
 
+// numProp 是数值属性的构造助手（上限阈值等整型入参）。
+func numProp(description string) map[string]any {
+	return map[string]any{"type": "integer", "description": description}
+}
+
 // decodeArgs 把工具参数解成结构体；空参数视为零值。
 func decodeArgs(raw json.RawMessage, out any) error {
 	if len(strings.TrimSpace(string(raw))) == 0 || string(raw) == "null" {

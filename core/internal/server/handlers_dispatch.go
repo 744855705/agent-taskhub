@@ -1,0 +1,277 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+
+	"github.com/744855705/agent-taskhub/core/internal/dag"
+	"github.com/744855705/agent-taskhub/core/internal/model"
+)
+
+// 消息投递渠道（/message 响应的 delivery_channel，同时作为审计口径）。
+const (
+	deliveryChannelSession   = "session"
+	deliveryChannelWatch     = "watch"
+	deliveryChannelEventOnly = "event_only"
+)
+
+// 架构师消息的三种投递模式（与 dag.architect_message 的 delivery_mode 取值一致）。
+const (
+	messageModeAuto    = "auto"
+	messageModeSession = "session"
+	messageModeWatch   = "watch"
+)
+
+// handleAddTask 在既有任务组下动态追加任务（v1.1 渐进式派发入口）。
+//
+// 只写数据库与事件：gated 模式下的开门必须由架构师显式调 /dispatch 完成，
+// 因此这里绝不创建 worktree、绝不广播 launch_session。
+func (s *Server) handleAddTask(w http.ResponseWriter, r *http.Request) {
+	var req createTaskRequest
+	if !s.readBody(w, r, &req) {
+		return
+	}
+	ctx := r.Context()
+	groupID := strings.TrimSpace(r.PathValue("id"))
+	task, seq, err := s.engine.AddTask(ctx, groupID, dag.CreateTaskInput{
+		TaskID:     strings.TrimSpace(req.TaskID),
+		Title:      req.Title,
+		TaskDir:    req.TaskDir,
+		DependsOn:  req.DependsOn,
+		MaxRejects: req.MaxRejects,
+		MaxReworks: req.MaxReworks,
+	})
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	s.publishNewEvents(ctx)
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"ok":      true,
+		"task":    task,
+		"task_id": task.TaskID,
+		"status":  string(task.Status),
+		"seq":     seq,
+	})
+}
+
+// handleDispatchGroup 组级门控派发：把 ready 且未绑定会话的任务按集成枝当前 HEAD 开门。
+//
+// 请求体可选 {"task_ids": [...]}；为空时自动选取组内所有 ready 且 session_id 为空的任务。
+func (s *Server) handleDispatchGroup(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TaskIDs []string `json:"task_ids"`
+	}
+	if !s.readBody(w, r, &req) {
+		return
+	}
+	ctx := r.Context()
+	groupID := strings.TrimSpace(r.PathValue("id"))
+	group, err := s.engine.GetGroup(ctx, groupID)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	targets := make([]string, 0, len(req.TaskIDs))
+	for _, raw := range req.TaskIDs {
+		if id := strings.TrimSpace(raw); id != "" {
+			targets = append(targets, id)
+		}
+	}
+	if len(targets) == 0 {
+		tasks, listErr := s.engine.ListTasks(ctx, groupID, string(model.StatusReady))
+		if listErr != nil {
+			s.writeErr(w, listErr)
+			return
+		}
+		for _, task := range tasks {
+			if strings.TrimSpace(task.SessionID) != "" {
+				continue
+			}
+			targets = append(targets, task.TaskID)
+		}
+	}
+	s.dispatchTasks(ctx, w, group, targets)
+}
+
+// handleDispatchTask 单任务门控派发：任务必须当前为 ready，否则 409。
+func (s *Server) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	task, err := s.engine.GetTask(ctx, taskID)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	if task.Status != model.StatusReady {
+		writeError(w, http.StatusConflict, "invalid_transition",
+			"dispatch requires ready, task "+taskID+" is "+string(task.Status))
+		return
+	}
+	group, err := s.engine.GetGroup(ctx, task.GroupID)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	s.dispatchTasks(ctx, w, group, []string{taskID})
+}
+
+// dispatchTasks 是组级/单任务派发共用的执行体：逐任务开树并在成功时广播 launch_session。
+//
+// 单个任务失败只降级为 warning，不影响同批其它任务已完成的派发。
+func (s *Server) dispatchTasks(ctx context.Context, w http.ResponseWriter, group *model.Group, targets []string) {
+	dispatched := make([]string, 0, len(targets))
+	warnings := make([]string, 0)
+	effective := ""
+	for _, taskID := range targets {
+		task, headSHA, err := s.ensureDispatchedWorktree(ctx, group, taskID)
+		if err != nil {
+			warnings = append(warnings, taskID+": "+err.Error())
+			continue
+		}
+		if effective == "" {
+			effective = headSHA
+		}
+		dispatched = append(dispatched, taskID)
+		s.launchTask(ctx, group, task)
+	}
+	s.publishNewEvents(ctx)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                    true,
+		"group_id":              group.GroupID,
+		"dispatched":            dispatched,
+		"effective_base_commit": effective,
+		"warnings":              warnings,
+	})
+}
+
+// handleArchitectMessage 让架构师在执行期自由发消息给执行端（消息本身不改任务状态）。
+//
+// 三种投递模式：session 强制队列注入用户对话；watch 只走 task SSE；auto 优先唤醒活跃
+// watch，无观察者时才直推已绑定会话。
+func (s *Server) handleArchitectMessage(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Message  string   `json:"message"`
+		Mode     string   `json:"mode"`
+		IssueIDs []string `json:"issue_ids"`
+	}
+	if !s.readBody(w, r, &req) {
+		return
+	}
+	message := strings.TrimSpace(req.Message)
+	if message == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "message must not be empty")
+		return
+	}
+	mode := strings.TrimSpace(req.Mode)
+	if mode == "" {
+		mode = messageModeAuto
+	}
+	switch mode {
+	case messageModeAuto, messageModeSession, messageModeWatch:
+	default:
+		writeError(w, http.StatusBadRequest, "bad_request", "mode must be auto, session or watch")
+		return
+	}
+	ctx := r.Context()
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	task, err := s.engine.GetTask(ctx, taskID)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	if mode == messageModeSession && strings.TrimSpace(task.SessionID) == "" {
+		writeError(w, http.StatusConflict, "no_session",
+			"task "+taskID+" has no bound session for mode=session")
+		return
+	}
+	issueIDs := trimNonEmpty(req.IssueIDs)
+	// 观察者在投递前采样：事件扇出后 watch 会立即以 rc=0 退出并摘除观察者，
+	// 事后判定会把 auto 误判成 session 直推，造成同一消息双投递。
+	watchActive := s.hub.watcherCount(taskID) > 0 || s.hasActiveObserver(ctx, taskID)
+	delivered := architectDeliveryText(task, issueIDs, message)
+	recorded, seq, err := s.engine.RecordArchitectMessage(ctx, taskID, delivered, mode, issueIDs)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	s.publishNewEvents(ctx)
+	channel := deliveryChannelEventOnly
+	switch mode {
+	case messageModeSession:
+		s.publishWakeWithMessage(recorded, eventTypeArchitectMessage, seq, delivered)
+		channel = deliveryChannelSession
+	case messageModeWatch:
+		channel = deliveryChannelWatch
+	default:
+		if watchActive {
+			channel = deliveryChannelWatch
+		} else if strings.TrimSpace(recorded.SessionID) != "" {
+			s.publishWakeWithMessage(recorded, eventTypeArchitectMessage, seq, delivered)
+			channel = deliveryChannelSession
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"task_id":          taskID,
+		"seq":              seq,
+		"delivery_channel": channel,
+		"session_id":       recorded.SessionID,
+		"issue_ids":        issueIDs,
+		"message":          delivered,
+	})
+}
+
+// architectDeliveryText 拼装真正发给执行端的正文：首行标识 + 授权边界提醒 + 架构师原文。
+//
+// 授权边界必须显式写出已批准的施工范围，否则执行端无法判断「哪些改动无需重新送审」，
+// 容易要么擅自扩面、要么把清单内的小修也停下来重走闸门。
+func architectDeliveryText(task *model.Task, issueIDs []string, message string) string {
+	var b strings.Builder
+	b.WriteString("[Architect 指示｜" + task.TaskID + "]")
+	if len(issueIDs) > 0 {
+		b.WriteString(" 关联问题: " + strings.Join(issueIDs, ", "))
+	}
+	b.WriteString("\n")
+	scope := approvedScopeFiles(task.ApprovedScopeJSON)
+	if len(scope) > 0 {
+		b.WriteString("已批准文件清单: " + strings.Join(scope, ", ") + "\n")
+	} else {
+		b.WriteString("已批准文件清单: （当前无已批准的施工范围）\n")
+	}
+	b.WriteString("授权边界：若本次调整仅涉及当前已批准清单内文件，可直接修改并更新主仓 delivery_report.md；" +
+		"若需改动清单外新文件，必须先补交 `taskhub submit-plan` 获批后再动手。\n\n")
+	b.WriteString(message)
+	return b.String()
+}
+
+// approvedScopeFiles 从 approved_scope_json 中取出已批准的文件清单。
+//
+// 快照可能为空或是历史脏值：解析失败一律退化为「无范围」，绝不把脏串写进给执行端的正文。
+func approvedScopeFiles(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	var plan model.PlanSubmission
+	if err := json.Unmarshal([]byte(trimmed), &plan); err != nil {
+		return nil
+	}
+	return trimNonEmpty(plan.Files)
+}
+
+// trimNonEmpty 去除首尾空白并丢弃空项，保持 nil/空切片语义一致。
+func trimNonEmpty(values []string) []string {
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}

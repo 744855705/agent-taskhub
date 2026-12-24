@@ -126,6 +126,11 @@ func (s *Server) replayPendingLaunches(ctx context.Context, w http.ResponseWrite
 			if strings.TrimSpace(task.SessionID) != "" {
 				continue
 			}
+			// gated 门控：只补推「已派发」的任务。未派发的 ready 任务必须继续等
+			// 架构师显式 dispatch，否则一次重连就能绕过门控提前开窗。
+			if group.DispatchMode != model.DispatchAuto && strings.TrimSpace(task.WorktreePath) == "" {
+				continue
+			}
 			payload, err := s.launchPayload(&group, &task)
 			if err != nil {
 				continue

@@ -19,6 +19,10 @@ import (
 const (
 	subscriberBuffer  = 512
 	observerKindWatch = "watch"
+
+	// eventTypeArchitectMessage 是架构师自由消息的审计事件类型；它不改任务状态，
+	// 但必须能单独唤醒执行端会话，因此在这里与其它事件常量并列声明。
+	eventTypeArchitectMessage = "architect_message"
 )
 
 // frame 是推给单个订阅者的一帧 SSE：event 名 + 已序列化的 data。
@@ -152,6 +156,8 @@ type eventData struct {
 	PlanRev            int             `json:"plan_rev,omitempty"`
 	Reason             string          `json:"reason"`
 	SessionID          string          `json:"session_id,omitempty"`
+	Message            string          `json:"message,omitempty"`
+	IssueIDs           []string        `json:"issue_ids,omitempty"`
 }
 
 // eventStatus 把事件类型映射成它造成的任务状态，watch 与看板都以此为准。
@@ -189,6 +195,10 @@ func eventStatus(eventType string) string {
 		return "escalated"
 	case "task_cancelled":
 		return "cancelled"
+	case eventTypeArchitectMessage:
+		// 与事件类型同名：watch 命中后必须原样输出 architect_message，
+		// 不得被任务当前状态覆盖（消息本身不产生状态跃迁）。
+		return eventTypeArchitectMessage
 	}
 	return ""
 }
@@ -254,6 +264,12 @@ func (s *Server) eventRecord(ctx context.Context, ev model.Event) eventData {
 			}
 		}
 	}
+	// architect_message 的正文与关联问题只存在于事件负载里：任务本身不保存消息，
+	// 因此必须从 payload 解析，watch 才能把原文交给执行端。
+	if ev.EventType == eventTypeArchitectMessage {
+		data.Message = payloadString(ev.PayloadJSON, "message")
+		data.IssueIDs = payloadStringSlice(ev.PayloadJSON, "issue_ids")
+	}
 	return data
 }
 
@@ -300,14 +316,23 @@ func (s *Server) maybeWake(ctx context.Context, ev model.Event) {
 
 // publishWake 向 launcher 与 ui 主题推送一条 wake_session。
 func (s *Server) publishWake(task *model.Task, status string, seq int64) {
+	s.publishWakeWithMessage(task, status, seq,
+		fmt.Sprintf("[%s] 状态已变为 %s，请执行 taskhub watch %s --since-seq %d 继续处理（任务组 %s）。",
+			task.TaskID, status, task.TaskID, seq, task.GroupID))
+}
+
+// publishWakeWithMessage 用调用方给定的正文推送 wake_session。
+//
+// 架构师自由消息必须原样投递，不能被「状态已变为 X」的模板替换掉，
+// 因此把正文抽成参数，状态唤醒与消息投递共用同一套通道与载荷形状。
+func (s *Server) publishWakeWithMessage(task *model.Task, status string, seq int64, message string) {
 	payload := map[string]any{
 		"task_id":    task.TaskID,
 		"group_id":   task.GroupID,
 		"session_id": task.SessionID,
 		"status":     status,
 		"seq":        seq,
-		"message": fmt.Sprintf("[%s] 状态已变为 %s，请执行 taskhub watch %s --since-seq %d 继续处理（任务组 %s）。",
-			task.TaskID, status, task.TaskID, seq, task.GroupID),
+		"message":    message,
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -468,6 +493,31 @@ func payloadString(raw, key string) string {
 		return str
 	}
 	return fmt.Sprint(value)
+}
+
+// payloadStringSlice 从事件 payload 中取一个字符串数组字段。
+//
+// JSON 反序列化后数组元素是 any，必须逐个断言：脏值直接丢弃而不是转成 "<nil>"，
+// 免得把畸形 issue_ids 原样透到 watch 的输出里。
+func payloadStringSlice(raw, key string) []string {
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(payloadOrEmpty(raw)), &fields); err != nil {
+		return nil
+	}
+	values, ok := fields[key].([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		if str, ok := value.(string); ok && strings.TrimSpace(str) != "" {
+			out = append(out, str)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // randomID 生成带前缀的随机标识（观察者 ID 等）。

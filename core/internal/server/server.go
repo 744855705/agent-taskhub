@@ -212,6 +212,10 @@ func (s *Server) routes() {
 	mux.HandleFunc("POST /api/v1/groups", s.guard(roleArchitect, s.handleCreateGroup))
 	mux.HandleFunc("GET /api/v1/groups", s.guardWithUICookie(roleAny, s.handleListGroups))
 	mux.HandleFunc("POST /api/v1/groups/{id}/start", s.guard(roleAny, s.handleStartGroup))
+	// v1.1 渐进门控派发：追加任务与显式派发均为 Architect 特权（执行器一律 403）。
+	mux.HandleFunc("POST /api/v1/groups/{id}/tasks", s.guard(roleArchitect, s.handleAddTask))
+	mux.HandleFunc("POST /api/v1/groups/{id}/dispatch", s.guardWithUICookie(roleArchitect, s.handleDispatchGroup))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/dispatch", s.guardWithUICookie(roleArchitect, s.handleDispatchTask))
 
 	// 任务读端点（Agent 仍须 Bearer Token；同源看板浏览器凭首页签发的 HttpOnly Cookie 读取）。
 	mux.HandleFunc("GET /api/v1/tasks", s.guardWithUICookie(roleAny, s.handleListTasks))
@@ -230,6 +234,13 @@ func (s *Server) routes() {
 	mux.HandleFunc("POST /api/v1/tasks/{id}/submit-verify", s.guard(roleAny, s.handleSubmitVerify))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/sandbox-approval", s.guard(roleAny, s.handleSandboxApproval))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/wake", s.guardWithUICookie(roleArchitect, s.handleWake))
+	// 架构师自由发消息：写审计事件 + 按 auto/session/watch 三模式投递；执行器一律 403。
+	mux.HandleFunc("POST /api/v1/tasks/{id}/message", s.guardWithUICookie(roleArchitect, s.handleArchitectMessage))
+	// 活文档与问题账本：两种角色都可读写（source 按调用角色自动判定）。
+	mux.HandleFunc("GET /api/v1/tasks/{id}/report", s.guardWithUICookie(roleAny, s.handleTaskReport))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/issues", s.guardWithUICookie(roleAny, s.handleListIssues))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/issues", s.guardWithUICookie(roleAny, s.handleAddIssue))
+	mux.HandleFunc("PATCH /api/v1/tasks/{id}/issues/{issue_id}", s.guardWithUICookie(roleAny, s.handleUpdateIssue))
 
 	// Architect 专用写端点：双闸门审批强制纯 Bearer Token；人工运维操作支持同源看板 Cookie。
 	mux.HandleFunc("POST /api/v1/tasks/{id}/approve-plan", s.guard(roleArchitect, s.handleApprovePlan))

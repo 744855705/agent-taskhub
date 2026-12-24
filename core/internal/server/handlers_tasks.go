@@ -16,12 +16,14 @@ import (
 
 // createGroupRequest 是 POST /api/v1/groups 的请求体（与 .tasks 的 group.json 同构）。
 type createGroupRequest struct {
-	GroupID           string              `json:"group_id"`
-	RepoPath          string              `json:"repo_path"`
-	BaseCommit        string              `json:"base_commit"`
-	IntegrationBranch string              `json:"integration_branch"`
-	Title             string              `json:"title"`
-	Tasks             []createTaskRequest `json:"tasks"`
+	GroupID           string `json:"group_id"`
+	RepoPath          string `json:"repo_path"`
+	BaseCommit        string `json:"base_commit"`
+	IntegrationBranch string `json:"integration_branch"`
+	Title             string `json:"title"`
+	// DispatchMode 为空时由引擎按 model.DispatchGated 建组。
+	DispatchMode string              `json:"dispatch_mode"`
+	Tasks        []createTaskRequest `json:"tasks"`
 }
 
 // createTaskRequest 是建组时的单个任务描述。
@@ -91,6 +93,7 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		BaseCommit:        req.BaseCommit,
 		IntegrationBranch: branch,
 		Title:             req.Title,
+		DispatchMode:      strings.TrimSpace(req.DispatchMode),
 		Tasks:             make([]dag.CreateTaskInput, 0, len(req.Tasks)),
 	}
 	for _, task := range req.Tasks {
@@ -146,7 +149,9 @@ func (s *Server) handleStartGroup(w http.ResponseWriter, r *http.Request) {
 	launched := make([]string, 0, len(ready))
 	warnings := make([]string, 0)
 	for _, task := range ready {
-		window, launchErr := s.ensureTaskWorktree(ctx, task.TaskID)
+		// start-group 只为首批无前置的 ready 任务开门，同样走带链式基线的派发路径：
+		// effective_base_commit 记录的是本次开门时刻集成枝的真实 HEAD。
+		window, _, launchErr := s.ensureDispatchedWorktree(ctx, group, task.TaskID)
 		if launchErr != nil {
 			warnings = append(warnings, task.TaskID+": "+launchErr.Error())
 			continue

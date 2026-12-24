@@ -30,6 +30,10 @@ const usage = `taskhub — 本地多智能体任务分发控制面
 任务组与双闸门:
   create-group --file <group.json>      注册 staged 任务组（architect.token）
   start-group <group_id>                启动任务组并开窗
+  add-task <group_id> (--file <task.json> | --task-id <id> --title <t> --task-dir <dir> [--depends-on <csv>])
+                                        动态追加任务（architect.token，不自动开窗）
+  dispatch <group_id> [--task <task_id>]
+                                        门控派发：给 ready 任务开 worktree 并推执行端
   claim <task_id> --executor <name> --session <id>
   submit-plan <task_id> --files <csv> --commands <csv> --summary <text> --rollback <text>
   approve-plan <task_id> --reason <text>
@@ -40,6 +44,10 @@ const usage = `taskhub — 本地多智能体任务分发控制面
   approve-delivery <task_id> --summary <text>
   resolve-escalation <task_id> --action retry|cancel --reason <text>
   cancel <task_id> --reason <text>
+  send <task_id> (--message <text> | --file <md>) [--mode auto|session|watch] [--issues <csv>]
+                                        架构师自由发消息（消息不改任务状态）
+  report <task_id>                      读取主仓 delivery_report.md 与问题账本
+  issue add|resolve|list ...            问题登记表读写（自动同步进交付报告）
   notify-test                           发送一条纯单向测试推送
 
 监听与 MCP:
@@ -82,6 +90,10 @@ func run(args []string) int {
 		return cmdCreateGroup(rest)
 	case "start-group":
 		return cmdStartGroup(rest)
+	case "add-task":
+		return cmdAddTask(rest)
+	case "dispatch":
+		return cmdDispatch(rest)
 	case "claim":
 		return cmdClaim(rest)
 	case "submit-plan":
@@ -102,6 +114,12 @@ func run(args []string) int {
 		return cmdResolveEscalation(rest)
 	case "cancel":
 		return cmdCancelTask(rest)
+	case "send":
+		return cmdSend(rest)
+	case "report":
+		return cmdReport(rest)
+	case "issue":
+		return cmdIssue(rest)
 	case "notify-test":
 		return cmdNotifyTest(rest)
 	case "watch":

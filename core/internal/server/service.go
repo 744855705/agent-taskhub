@@ -19,6 +19,12 @@ import (
 // leaseTTL 是开窗租约的有效期：同一实例可无限续租，异实例在该窗口内只会被拒一次。
 const leaseTTL = 30 * time.Minute
 
+// 主仓任务目录下的两份真值文件：架构师与执行端必须读写同一份。
+const (
+	taskFileName           = "TASK.md"
+	deliveryReportFileName = "delivery_report.md"
+)
+
 // leaseEntry 是一次 launch-lease 的持有记录。
 type leaseEntry struct {
 	instanceID string
@@ -90,23 +96,99 @@ func (s *Server) ensureTaskWorktree(ctx context.Context, taskID string) (*model.
 	if err := s.git.CreateWorktree(ctx, group.RepoPath, group.IntegrationBranch, branch, wtPath); err != nil {
 		return nil, err
 	}
-	if err := s.engine.SetTaskWorktree(ctx, task.TaskID, branch, wtPath); err != nil {
+	// 兜底建树（执行器直接 claim 尚未派发的任务）同样要落链式基线：
+	// 否则 launchPayload 与 report 只能一直回退到组 Base Commit，失去可回溯性。
+	headSHA, headErr := s.git.EnsureIntegrationBranch(ctx, group.RepoPath, group.IntegrationBranch, group.BaseCommit)
+	if headErr != nil {
+		s.logger.Printf("resolve integration head for %s: %v", task.TaskID, headErr)
+	}
+	if err := s.engine.SetTaskWorktreeWithBase(ctx, task.TaskID, branch, wtPath, headSHA); err != nil {
 		return nil, err
 	}
 	s.publishNewEvents(ctx)
 	return s.engine.GetTask(ctx, taskID)
 }
 
+// ensureDispatchedWorktree 是门控派发与 auto 自动派发共用的建树路径。
+//
+// 顺序不可交换：先取集成枝当前 HEAD，再建树，再把该 HEAD 记为任务的
+// effective_base_commit 并追加 task_dispatched 事件——执行端从哪一版开工必须可回溯。
+func (s *Server) ensureDispatchedWorktree(ctx context.Context, group *model.Group, taskID string) (*model.Task, string, error) {
+	task, err := s.engine.GetTask(ctx, taskID)
+	if err != nil {
+		return nil, "", err
+	}
+	headSHA, err := s.git.EnsureIntegrationBranch(ctx, group.RepoPath, group.IntegrationBranch, group.BaseCommit)
+	if err != nil {
+		return nil, "", err
+	}
+	wtPath := firstNonEmpty(task.WorktreePath, s.worktreeDir(group.RepoPath, task.TaskID))
+	branch := firstNonEmpty(task.BranchName, s.taskBranch(group, task.TaskID))
+	if err := s.git.CreateWorktree(ctx, group.RepoPath, group.IntegrationBranch, branch, wtPath); err != nil {
+		return nil, "", err
+	}
+	if err := s.engine.SetTaskWorktreeWithBase(ctx, taskID, branch, wtPath, headSHA); err != nil {
+		return nil, "", err
+	}
+	dispatched, _, err := s.engine.MarkTaskDispatched(ctx, taskID, headSHA)
+	if err != nil {
+		return nil, "", err
+	}
+	s.publishNewEvents(ctx)
+	return dispatched, headSHA, nil
+}
+
+// effectiveBaseCommit 返回任务实际开工的基线提交。
+//
+// 从 v1.0 迁移过来的历史行该列为空串，统一回退组 Base Commit，
+// 保证 launchPayload / report 永远给出一个可用基线而不是空值。
+func effectiveBaseCommit(group *model.Group, task *model.Task) string {
+	if trimmed := strings.TrimSpace(task.EffectiveBaseCommit); trimmed != "" {
+		return trimmed
+	}
+	if group == nil {
+		return ""
+	}
+	return group.BaseCommit
+}
+
+// repoTaskFilePath 拼出主仓任务目录内某个真值文件的绝对路径。
+//
+// 路径必须落在主仓而不是 worktree：worktree 合并后会被清理，
+// 真值文件若只存在那里，架构师就再也读不到执行端的报告。
+func repoTaskFilePath(group *model.Group, task *model.Task, name string) string {
+	if group == nil || task == nil {
+		return ""
+	}
+	dir := strings.TrimSpace(task.TaskDir)
+	if dir == "" {
+		return ""
+	}
+	if filepath.IsAbs(dir) {
+		return filepath.Join(dir, name)
+	}
+	if strings.TrimSpace(group.RepoPath) == "" {
+		return ""
+	}
+	return filepath.Join(group.RepoPath, dir, name)
+}
+
 // launchPayload 生成 launch_session 的 JSON 载荷（补推与实时推送共用同一份形状）。
+//
+// effective_base_commit 与两条主仓路径是 v1.1 的硬约束：执行端必须能直接读到
+// 「从哪一版开工」以及主仓里那份唯一的 TASK.md / delivery_report.md 真值文件。
 func (s *Server) launchPayload(group *model.Group, task *model.Task) ([]byte, error) {
 	return json.Marshal(map[string]any{
-		"task_id":       task.TaskID,
-		"group_id":      task.GroupID,
-		"title":         firstNonEmpty(task.Title, task.TaskID),
-		"worktree_path": task.WorktreePath,
-		"branch_name":   task.BranchName,
-		"seq":           task.LastSeq,
-		"prompt":        s.launchPrompt(task, group),
+		"task_id":               task.TaskID,
+		"group_id":              task.GroupID,
+		"title":                 firstNonEmpty(task.Title, task.TaskID),
+		"worktree_path":         task.WorktreePath,
+		"branch_name":           task.BranchName,
+		"seq":                   task.LastSeq,
+		"effective_base_commit": effectiveBaseCommit(group, task),
+		"task_md_path":          repoTaskFilePath(group, task, taskFileName),
+		"delivery_report_path":  repoTaskFilePath(group, task, deliveryReportFileName),
+		"prompt":                s.launchPrompt(task, group),
 	})
 }
 
@@ -124,13 +206,25 @@ func (s *Server) launchTask(ctx context.Context, group *model.Group, task *model
 // launchPrompt 是托管会话的开场指令：先认领，再只读规划送审，未获批前不得动代码。
 func (s *Server) launchPrompt(task *model.Task, group *model.Group) string {
 	return fmt.Sprintf("你是 TaskHub 托管的执行器会话，负责任务 %s（组 %s｜%s）。\n\n"+
+		"作业面：\n"+
+		"- Effective Base Commit: %s\n"+
+		"- worktree_path: %s\n"+
+		"- 主仓 TASK.md: %s\n"+
+		"- 主仓 delivery_report.md: %s\n\n"+
 		"请先加载 taskhub skill，然后依次执行：\n"+
 		"1. `taskhub claim %s --executor <你的名字> --session <本会话ID>`\n"+
 		"2. 只读规划：确认改动文件清单、构建/测试命令与回滚方式\n"+
 		"3. `taskhub submit-plan %s --files <csv> --commands <csv> --summary <摘要> --rollback <回滚方式>`\n"+
 		"4. `taskhub watch %s --since-seq <seq>` 等待 Architect 裁决\n\n"+
-		"未拿到 status=approved 与一次性 approval_id 之前，绝不修改任何文件。",
-		task.TaskID, group.GroupID, firstNonEmpty(group.Title, "-"), task.TaskID, task.TaskID, task.TaskID)
+		"未拿到 status=approved 与一次性 approval_id 之前，绝不修改任何文件。\n\n"+
+		"交付报告约定：完成时以及此后的每次调整，都必须就地更新主仓 %s"+
+		"（不要只写 worktree 内的副本，架构师与执行端共用这一份真值文件）。",
+		task.TaskID, group.GroupID, firstNonEmpty(group.Title, "-"),
+		effectiveBaseCommit(group, task), task.WorktreePath,
+		repoTaskFilePath(group, task, taskFileName),
+		repoTaskFilePath(group, task, deliveryReportFileName),
+		task.TaskID, task.TaskID, task.TaskID,
+		repoTaskFilePath(group, task, deliveryReportFileName))
 }
 
 // notifyEvent 触发一次单向推送；推送失败只记日志，绝不回滚已提交的状态跃迁。
@@ -225,9 +319,13 @@ type deliveryResult struct {
 	ConflictFiles []string `json:"conflict_files,omitempty"`
 	PatchPath     string   `json:"patch_path,omitempty"`
 	Unlocked      []string `json:"unlocked,omitempty"`
-	GroupDone     bool     `json:"group_done"`
-	Warnings      []string `json:"warnings,omitempty"`
-	Seq           int64    `json:"seq"`
+	// AwaitingDispatch 是 gated 模式下「已 ready 但等架构师显式派发」的下游任务，
+	// 与 Unlocked 分开列出，避免调用方把「已解锁」误当「已开窗」。
+	AwaitingDispatch []string `json:"awaiting_dispatch,omitempty"`
+	DispatchMode     string   `json:"dispatch_mode,omitempty"`
+	GroupDone        bool     `json:"group_done"`
+	Warnings         []string `json:"warnings,omitempty"`
+	Seq              int64    `json:"seq"`
 }
 
 // approveDelivery 编排终验通过与合并：BeginMerge → CommitAndMerge → 冲突返工 / 干净完成。
@@ -295,12 +393,22 @@ func (s *Server) approveDelivery(ctx context.Context, taskID, summary string) (*
 	// 逐一解锁下游并动态开窗：任一子树失败只降级为 warning，不推翻已完成的合并与完成态。
 	for _, downstream := range unlocked {
 		result.Unlocked = append(result.Unlocked, downstream.TaskID)
-		launched, launchErr := s.ensureTaskWorktree(ctx, downstream.TaskID)
-		if launchErr != nil {
-			result.Warnings = append(result.Warnings, fmt.Sprintf("%s: %v", downstream.TaskID, launchErr))
-			continue
+	}
+	// 派发模式决定下游是否自动开窗：gated（默认）只把任务留在 ready 等架构师显式
+	// dispatch，绝不建 worktree、绝不广播 launch_session，否则「门控」形同虚设。
+	if group.DispatchMode == model.DispatchAuto {
+		result.DispatchMode = model.DispatchAuto
+		for _, downstream := range unlocked {
+			launched, _, dispatchErr := s.ensureDispatchedWorktree(ctx, group, downstream.TaskID)
+			if dispatchErr != nil {
+				result.Warnings = append(result.Warnings, fmt.Sprintf("%s: %v", downstream.TaskID, dispatchErr))
+				continue
+			}
+			s.launchTask(ctx, group, launched)
 		}
-		s.launchTask(ctx, group, launched)
+	} else {
+		result.DispatchMode = model.DispatchGated
+		result.AwaitingDispatch = append(result.AwaitingDispatch, result.Unlocked...)
 	}
 	if err := s.exportIndex(ctx, group.RepoPath); err != nil {
 		result.Warnings = append(result.Warnings, ".tasks/INDEX.md: "+err.Error())

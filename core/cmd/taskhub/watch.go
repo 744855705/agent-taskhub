@@ -24,16 +24,20 @@ const (
 	statusDone         = "done"
 	statusCancelled    = "cancelled"
 	statusEscalated    = "escalated"
+	// statusArchitectMessage 是架构师自由消息的仲裁态：它不是任务状态，
+	// 但 watch 命中后必须同样以 rc=0 立刻退出，把消息正文交给执行端。
+	statusArchitectMessage = "architect_message"
 )
 
 // terminalStatuses 是 taskhub watch <task> 的判定集合（终态 + 裁决态）。
 var terminalStatuses = map[string]struct{}{
-	statusApproved:     {},
-	statusPlanRejected: {},
-	statusRework:       {},
-	statusDone:         {},
-	statusCancelled:    {},
-	statusEscalated:    {},
+	statusApproved:         {},
+	statusPlanRejected:     {},
+	statusRework:           {},
+	statusDone:             {},
+	statusCancelled:        {},
+	statusEscalated:        {},
+	statusArchitectMessage: {},
 }
 
 // groupWatchStatuses 是 taskhub watch-group 的关注集合。
@@ -56,17 +60,19 @@ type watchOptions struct {
 
 // eventRecord 是 SSE 帧与历史事件共用的记录结构。
 type eventRecord struct {
-	Seq        int64  `json:"seq"`
-	TaskID     string `json:"task_id"`
-	GroupID    string `json:"group_id"`
-	EventType  string `json:"event_type"`
-	Status     string `json:"status"`
-	TaskStatus string `json:"task_status"`
-	ApprovalID string `json:"approval_id"`
-	PatchPath  string `json:"patch_path"`
-	Reason     string `json:"reason"`
-	SessionID  string `json:"session_id"`
-	CreatedAt  string `json:"created_at"`
+	Seq        int64    `json:"seq"`
+	TaskID     string   `json:"task_id"`
+	GroupID    string   `json:"group_id"`
+	EventType  string   `json:"event_type"`
+	Status     string   `json:"status"`
+	TaskStatus string   `json:"task_status"`
+	ApprovalID string   `json:"approval_id"`
+	PatchPath  string   `json:"patch_path"`
+	Reason     string   `json:"reason"`
+	SessionID  string   `json:"session_id"`
+	CreatedAt  string   `json:"created_at"`
+	Message    string   `json:"message"`
+	IssueIDs   []string `json:"issue_ids"`
 }
 
 // effectiveStatus 优先取事件语义状态，缺失时退回任务当前状态。
@@ -360,6 +366,17 @@ func decisionPayload(record eventRecord, opts watchOptions) map[string]any {
 	}
 	if record.SessionID != "" {
 		payload["session_id"] = record.SessionID
+	}
+	if record.Message != "" {
+		payload["message"] = record.Message
+	}
+	if len(record.IssueIDs) > 0 {
+		payload["issue_ids"] = record.IssueIDs
+	}
+	// 架构师消息不是任务状态：末尾的权威状态确认会用任务当前状态覆盖 status，
+	// 这里直接短路返回，保证输出恒为 architect_message（契约要求不得被覆盖）。
+	if record.EventType == statusArchitectMessage {
+		return payload
 	}
 	if strings.HasPrefix(opts.filter, "group_id=") {
 		return payload

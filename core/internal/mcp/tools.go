@@ -21,6 +21,13 @@ func (s *Server) architectTools() []tool {
 		s.approveDeliveryTool(),
 		s.resolveEscalationTool(),
 		s.recoverTool(),
+		s.addTaskTool(),
+		s.dispatchTasksTool(),
+		s.sendTaskMessageTool(),
+		s.getTaskReportTool(),
+		s.addTaskIssueTool(),
+		s.updateTaskIssueTool(),
+		s.listTaskIssuesTool(),
 	}
 }
 
@@ -37,6 +44,10 @@ func (s *Server) executorTools() []tool {
 		s.submitPlanTool(),
 		s.startExecutionTool(),
 		s.submitVerifyTool(),
+		s.getTaskReportTool(),
+		s.addTaskIssueTool(),
+		s.updateTaskIssueTool(),
+		s.listTaskIssuesTool(),
 	}
 }
 
