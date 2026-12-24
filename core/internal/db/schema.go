@@ -117,6 +117,34 @@ var schema = []string{
 	PRIMARY KEY (task_id, issue_id)
 )`,
 	`CREATE INDEX IF NOT EXISTS idx_task_issues_task ON task_issues(task_id, status)`,
+	`CREATE TABLE IF NOT EXISTS task_runtime_state (
+	task_id                TEXT PRIMARY KEY REFERENCES tasks(task_id),
+	session_id             TEXT NOT NULL DEFAULT '',
+	runtime_status         TEXT NOT NULL DEFAULT 'unknown',
+	pending_input          TEXT NOT NULL DEFAULT '',
+	last_assistant_excerpt TEXT NOT NULL DEFAULT '',
+	last_error             TEXT NOT NULL DEFAULT '',
+	idle_since             TEXT NOT NULL DEFAULT '',
+	nudge_count            INTEGER NOT NULL DEFAULT 0,
+	stalled_emitted        INTEGER NOT NULL DEFAULT 0,
+	last_nudged_at         TEXT NOT NULL DEFAULT '',
+	last_heartbeat_at      TEXT NOT NULL DEFAULT '',
+	updated_at             TEXT NOT NULL DEFAULT ''
+)`,
+	`CREATE TABLE IF NOT EXISTS task_questions (
+	task_id        TEXT NOT NULL REFERENCES tasks(task_id),
+	question_id    TEXT NOT NULL,
+	group_id       TEXT NOT NULL DEFAULT '',
+	source         TEXT NOT NULL DEFAULT '',
+	questions_json TEXT NOT NULL DEFAULT '',
+	status         TEXT NOT NULL DEFAULT 'pending',
+	answers_json   TEXT NOT NULL DEFAULT '',
+	answer_text    TEXT NOT NULL DEFAULT '',
+	created_at     TEXT NOT NULL DEFAULT '',
+	answered_at    TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (task_id, question_id)
+)`,
+	`CREATE INDEX IF NOT EXISTS idx_task_questions_task ON task_questions(task_id, status)`,
 }
 
 // columnMigration 描述一条「旧库补列」动作：table 为表名，column 为列名。

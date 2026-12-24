@@ -28,6 +28,10 @@ func (s *Server) architectTools() []tool {
 		s.addTaskIssueTool(),
 		s.updateTaskIssueTool(),
 		s.listTaskIssuesTool(),
+		s.getSessionStateTool(),
+		s.nudgeTaskTool(),
+		s.listTaskQuestionsTool(),
+		s.answerQuestionTool(),
 	}
 }
 
@@ -48,6 +52,8 @@ func (s *Server) executorTools() []tool {
 		s.addTaskIssueTool(),
 		s.updateTaskIssueTool(),
 		s.listTaskIssuesTool(),
+		s.askQuestionTool(),
+		s.listTaskQuestionsTool(),
 	}
 }
 

@@ -18,12 +18,13 @@ import (
 // 任务状态字面量：与 core/internal/model 保持一致（CLI 不反向 import 领域包，避免把
 // 服务端实现细节耦合进脚本契约）。
 const (
-	statusApproved     = "approved"
-	statusPlanRejected = "plan_rejected"
-	statusRework       = "rework"
-	statusDone         = "done"
-	statusCancelled    = "cancelled"
-	statusEscalated    = "escalated"
+	statusApproved         = "approved"
+	statusPlanRejected     = "plan_rejected"
+	statusRework           = "rework"
+	statusDone             = "done"
+	statusCancelled        = "cancelled"
+	statusEscalated        = "escalated"
+	statusQuestionAnswered = "question_answered"
 	// statusArchitectMessage 是架构师自由消息的仲裁态：它不是任务状态，
 	// 但 watch 命中后必须同样以 rc=0 立刻退出，把消息正文交给执行端。
 	statusArchitectMessage = "architect_message"
@@ -37,15 +38,18 @@ var terminalStatuses = map[string]struct{}{
 	statusDone:             {},
 	statusCancelled:        {},
 	statusEscalated:        {},
+	statusQuestionAnswered: {},
 	statusArchitectMessage: {},
 }
 
 // groupWatchStatuses 是 taskhub watch-group 的关注集合。
 var groupWatchStatuses = map[string]struct{}{
-	"pending_approval": {},
-	"pending_verify":   {},
-	statusEscalated:    {},
-	"group_done":       {},
+	"pending_approval":  {},
+	"pending_verify":    {},
+	"executor_question": {},
+	"session_stalled":   {},
+	statusEscalated:     {},
+	"group_done":        {},
 }
 
 // watchOptions 汇总 watch 系列命令的参数。
@@ -60,19 +64,22 @@ type watchOptions struct {
 
 // eventRecord 是 SSE 帧与历史事件共用的记录结构。
 type eventRecord struct {
-	Seq        int64    `json:"seq"`
-	TaskID     string   `json:"task_id"`
-	GroupID    string   `json:"group_id"`
-	EventType  string   `json:"event_type"`
-	Status     string   `json:"status"`
-	TaskStatus string   `json:"task_status"`
-	ApprovalID string   `json:"approval_id"`
-	PatchPath  string   `json:"patch_path"`
-	Reason     string   `json:"reason"`
-	SessionID  string   `json:"session_id"`
-	CreatedAt  string   `json:"created_at"`
-	Message    string   `json:"message"`
-	IssueIDs   []string `json:"issue_ids"`
+	Seq         int64    `json:"seq"`
+	TaskID      string   `json:"task_id"`
+	GroupID     string   `json:"group_id"`
+	EventType   string   `json:"event_type"`
+	Status      string   `json:"status"`
+	TaskStatus  string   `json:"task_status"`
+	ApprovalID  string   `json:"approval_id"`
+	PatchPath   string   `json:"patch_path"`
+	Reason      string   `json:"reason"`
+	SessionID   string   `json:"session_id"`
+	CreatedAt   string   `json:"created_at"`
+	Message     string   `json:"message"`
+	IssueIDs    []string `json:"issue_ids"`
+	QuestionID  string   `json:"question_id"`
+	AnswerText  string   `json:"answer_text"`
+	AnswersJSON string   `json:"answers_json"`
 }
 
 // effectiveStatus 优先取事件语义状态，缺失时退回任务当前状态。
@@ -372,6 +379,20 @@ func decisionPayload(record eventRecord, opts watchOptions) map[string]any {
 	}
 	if len(record.IssueIDs) > 0 {
 		payload["issue_ids"] = record.IssueIDs
+	}
+	if record.QuestionID != "" {
+		payload["question_id"] = record.QuestionID
+	}
+	// question_answered 是执行端 watch 的裁决态：保留 status 原值并携带答复内容，
+	// 不得被任务当前状态覆盖（问答不改变任务主状态）。
+	if record.EventType == statusQuestionAnswered || record.effectiveStatus() == statusQuestionAnswered {
+		if record.AnswerText != "" {
+			payload["answer_text"] = record.AnswerText
+		}
+		if record.AnswersJSON != "" {
+			payload["answers_json"] = record.AnswersJSON
+		}
+		return payload
 	}
 	// 架构师消息不是任务状态：末尾的权威状态确认会用任务当前状态覆盖 status，
 	// 这里直接短路返回，保证输出恒为 architect_message（契约要求不得被覆盖）。

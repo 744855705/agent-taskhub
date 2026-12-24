@@ -158,6 +158,9 @@ type eventData struct {
 	SessionID          string          `json:"session_id,omitempty"`
 	Message            string          `json:"message,omitempty"`
 	IssueIDs           []string        `json:"issue_ids,omitempty"`
+	QuestionID         string          `json:"question_id,omitempty"`
+	AnswerText         string          `json:"answer_text,omitempty"`
+	AnswersJSON        string          `json:"answers_json,omitempty"`
 }
 
 // eventStatus 把事件类型映射成它造成的任务状态，watch 与看板都以此为准。
@@ -199,6 +202,14 @@ func eventStatus(eventType string) string {
 		// 与事件类型同名：watch 命中后必须原样输出 architect_message，
 		// 不得被任务当前状态覆盖（消息本身不产生状态跃迁）。
 		return eventTypeArchitectMessage
+	case "executor_question":
+		return "executor_question"
+	case "question_answered":
+		return "question_answered"
+	case "session_stalled":
+		return "session_stalled"
+	case "session_nudged":
+		return "session_nudged"
 	}
 	return ""
 }
@@ -270,6 +281,9 @@ func (s *Server) eventRecord(ctx context.Context, ev model.Event) eventData {
 		data.Message = payloadString(ev.PayloadJSON, "message")
 		data.IssueIDs = payloadStringSlice(ev.PayloadJSON, "issue_ids")
 	}
+	data.QuestionID = payloadString(ev.PayloadJSON, "question_id")
+	data.AnswerText = payloadString(ev.PayloadJSON, "answer_text")
+	data.AnswersJSON = payloadString(ev.PayloadJSON, "answers_json")
 	return data
 }
 

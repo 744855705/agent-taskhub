@@ -48,6 +48,12 @@ const usage = `taskhub — 本地多智能体任务分发控制面
                                         架构师自由发消息（消息不改任务状态）
   report <task_id>                      读取主仓 delivery_report.md 与问题账本
   issue add|resolve|list ...            问题登记表读写（自动同步进交付报告）
+  ask <task_id> --question <text> [--options <csv>]
+                                        执行端向架构师提问（executor.token）
+  answer <task_id> <question_id> (--answer <text> | --answers-json <json>) [--selected <csv>]
+                                        架构师答复托管提问（architect.token）
+  nudge <task_id> [--message <text>]   手动抽一下（architect.token，留空按状态生成催动语）
+  session-state <task_id>              查询任务实时运行态（运行态/末条摘要/抽动计数）
   notify-test                           发送一条纯单向测试推送
 
 监听与 MCP:
@@ -120,6 +126,14 @@ func run(args []string) int {
 		return cmdReport(rest)
 	case "issue":
 		return cmdIssue(rest)
+	case "ask":
+		return cmdAsk(rest)
+	case "answer":
+		return cmdAnswer(rest)
+	case "nudge":
+		return cmdNudge(rest)
+	case "session-state":
+		return cmdSessionState(rest)
 	case "notify-test":
 		return cmdNotifyTest(rest)
 	case "watch":

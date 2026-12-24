@@ -40,6 +40,12 @@ const (
 	eventIssueRecorded    = "issue_recorded"
 	eventIssueUpdated     = "issue_updated"
 	eventArchitectMessage = "architect_message"
+	// v1.2 新增事件：托管会话运行态、自动/手动抽动、停摆熔断与托管问答闭环。
+	eventSessionStateUpdated = "session_state_updated"
+	eventSessionNudged       = "session_nudged"
+	eventSessionStalled      = "session_stalled"
+	eventExecutorQuestion    = "executor_question"
+	eventQuestionAnswered    = "question_answered"
 )
 
 // Engine 是 DAG 状态机的唯一入口；零值不可用，必须经 NewEngine 构造。

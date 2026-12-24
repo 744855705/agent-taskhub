@@ -80,6 +80,9 @@ func (e *Engine) RecordArchitectMessage(ctx context.Context, taskID, message, de
 			return err
 		}
 		t.LastSeq = s
+		if err := resetRuntimeProgressTx(ctx, tx, taskID); err != nil {
+			return err
+		}
 		if err := touchTask(ctx, tx, t); err != nil {
 			return err
 		}

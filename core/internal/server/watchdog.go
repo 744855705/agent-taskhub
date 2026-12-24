@@ -1,0 +1,258 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/agent-taskhub/core/internal/notify"
+)
+
+// 看门狗默认参数（Options 为 0 时按环境变量 / 默认值回退）。
+const (
+	defaultWatchdogTick         = 5 * time.Second
+	defaultIdleGrace            = 25 * time.Second
+	defaultNudgeCooldown        = 60 * time.Second
+	defaultMaxAutoNudges        = 2
+	defaultBridgeSilenceTimeout = 10 * time.Minute
+)
+
+// watchdogConfig 是一次看门狗循环解析后的实际参数。
+type watchdogConfig struct {
+	tick                 time.Duration
+	idleGrace            time.Duration
+	nudgeCooldown        time.Duration
+	maxAutoNudges        int
+	bridgeSilenceTimeout time.Duration
+}
+
+// resolveWatchdogConfig 把 Options 的 0 值按环境变量再按默认值回退。
+func resolveWatchdogConfig(opts Options) watchdogConfig {
+	return watchdogConfig{
+		tick: firstPositiveDuration(opts.WatchdogTick,
+			envMilliseconds("TASKHUB_WATCHDOG_TICK_MS"), defaultWatchdogTick),
+		idleGrace: firstPositiveDuration(opts.IdleGrace,
+			envMilliseconds("TASKHUB_IDLE_GRACE_MS"), defaultIdleGrace),
+		nudgeCooldown: firstPositiveDuration(opts.NudgeCooldown,
+			envMilliseconds("TASKHUB_NUDGE_COOLDOWN_MS"), defaultNudgeCooldown),
+		maxAutoNudges: firstPositiveInt(opts.MaxAutoNudges,
+			envPositiveInt("TASKHUB_MAX_AUTO_NUDGES"), defaultMaxAutoNudges),
+		bridgeSilenceTimeout: firstPositiveDuration(opts.BridgeSilenceTimeout,
+			envMilliseconds("TASKHUB_BRIDGE_SILENCE_MS"), defaultBridgeSilenceTimeout),
+	}
+}
+
+// envMilliseconds 解析毫秒级环境变量；未设置或非法时返回 0（交由上层回退默认值）。
+func envMilliseconds(name string) time.Duration {
+	ms := envPositiveInt(name)
+	if ms <= 0 {
+		return 0
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+// envPositiveInt 解析正整数环境变量；非法值返回 0。
+func envPositiveInt(name string) int {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return 0
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value <= 0 {
+		return 0
+	}
+	return value
+}
+
+// firstPositiveDuration 返回第一个正数时长。
+func firstPositiveDuration(values ...time.Duration) time.Duration {
+	for _, value := range values {
+		if value > 0 {
+			return value
+		}
+	}
+	return 0
+}
+
+// firstPositiveInt 返回第一个正整数。
+func firstPositiveInt(values ...int) int {
+	for _, value := range values {
+		if value > 0 {
+			return value
+		}
+	}
+	return 0
+}
+
+// startWatchdog 启动后台防停摆巡检 goroutine；必须由 Server.Close 取消并等待退出。
+func (s *Server) startWatchdog() {
+	cfg := resolveWatchdogConfig(s.opts)
+	s.watchdogCfg = cfg
+	ctx, cancel := context.WithCancel(context.Background())
+	s.watchdogCancel = cancel
+	s.watchdogDone = make(chan struct{})
+	go func() {
+		defer close(s.watchdogDone)
+		ticker := time.NewTicker(cfg.tick)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.runWatchdogSweep(ctx)
+			}
+		}
+	}()
+}
+
+// runWatchdogSweep 巡检一轮活跃任务运行态。
+func (s *Server) runWatchdogSweep(ctx context.Context) {
+	states, err := s.store.ListActiveRuntimeStates(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.logger.Printf("watchdog list runtime states: %v", err)
+		}
+		return
+	}
+	now := time.Now().UTC()
+	for i := range states {
+		if ctx.Err() != nil {
+			return
+		}
+		s.checkWatchdogState(ctx, &states[i], now)
+	}
+}
+
+// watchdogTaskStatusEligible 判断任务是否处于执行端负责推进的状态。
+func watchdogTaskStatusEligible(status model.TaskStatus) bool {
+	switch status {
+	case model.StatusReady, model.StatusPlanning, model.StatusApproved,
+		model.StatusInProgress, model.StatusPlanRejected, model.StatusRework:
+		return true
+	}
+	return false
+}
+
+// checkWatchdogState 按契约 5 条准入条件检查单个任务并执行自动抽动或停摆熔断。
+func (s *Server) checkWatchdogState(ctx context.Context, state *model.TaskRuntimeState, now time.Time) {
+	if state == nil {
+		return
+	}
+	task, err := s.engine.GetTask(ctx, state.TaskID)
+	if err != nil {
+		return
+	}
+	if !watchdogTaskStatusEligible(task.Status) {
+		return
+	}
+	// 未绑定会话或 gated 模式下尚未派发开树的 ready 任务不做自动抽动，避免发出空 session_id 的 wake_session。
+	if strings.TrimSpace(task.SessionID) == "" ||
+		(task.Status == model.StatusReady && strings.TrimSpace(task.WorktreePath) == "") {
+		return
+	}
+	if s.hub.watcherCount(task.TaskID) > 0 || s.hasActiveObserver(ctx, task.TaskID) {
+		return
+	}
+	cfg := s.watchdogCfg
+
+	// 极端失联保底：已绑会话且心跳超时、尚未熔断 → 标 disconnected 并推一次 session_stalled。
+	if strings.TrimSpace(task.SessionID) != "" && strings.TrimSpace(state.LastHeartbeatAt) != "" && !state.StalledEmitted {
+		if heartbeat, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(state.LastHeartbeatAt)); parseErr == nil {
+			if now.Sub(heartbeat) >= cfg.bridgeSilenceTimeout {
+				reason := fmt.Sprintf("桥接心跳超过 %s 未更新（last_heartbeat_at=%s），标记会话失联", cfg.bridgeSilenceTimeout, state.LastHeartbeatAt)
+				s.stallSession(ctx, task, reason, true)
+				return
+			}
+		}
+	}
+
+	if state.RuntimeStatus != model.RuntimeIdle && state.RuntimeStatus != model.RuntimeError {
+		return
+	}
+	if strings.TrimSpace(state.PendingInput) != "" {
+		return
+	}
+	if !elapsedAtLeast(now, state.IdleSince, cfg.idleGrace) {
+		return
+	}
+	if strings.TrimSpace(state.LastNudgedAt) != "" && !elapsedAtLeast(now, state.LastNudgedAt, cfg.nudgeCooldown) {
+		return
+	}
+	if state.NudgeCount < cfg.maxAutoNudges {
+		message := autoNudgeMessage(task)
+		if strings.TrimSpace(message) == "" {
+			return
+		}
+		if _, seq, nudgeErr := s.engine.RecordNudge(ctx, task.TaskID, message, true); nudgeErr == nil {
+			s.publishNewEvents(ctx)
+			s.publishWakeWithMessage(task, string(task.Status), seq, message)
+		} else if ctx.Err() == nil {
+			s.logger.Printf("watchdog auto nudge %s: %v", task.TaskID, nudgeErr)
+		}
+		return
+	}
+	if !state.StalledEmitted {
+		reason := fmt.Sprintf("自动抽动已达上限 %d 次仍处于 %s（末条摘要：%s）",
+			state.NudgeCount, state.RuntimeStatus, firstNonEmptyText(state.LastAssistantExcerpt, "-"))
+		s.stallSession(ctx, task, reason, false)
+	}
+}
+
+// stallSession 记录停摆熔断并推 session_stalled；绝不回滚任何代码或 worktree。
+func (s *Server) stallSession(ctx context.Context, task *model.Task, reason string, markDisconnected bool) {
+	if task == nil {
+		return
+	}
+	if _, _, err := s.engine.RecordSessionStalled(ctx, task.TaskID, reason, markDisconnected); err != nil {
+		if ctx.Err() == nil {
+			s.logger.Printf("watchdog stall %s: %v", task.TaskID, err)
+		}
+		return
+	}
+	s.publishNewEvents(ctx)
+	if !markDisconnected {
+		s.notifyEvent(ctx, notify.EventEscalated, task.GroupID, task.TaskID, "会话停摆，需架构师介入", reason)
+	}
+}
+
+// elapsedAtLeast 判断 RFC3339 时间戳距今是否已达到阈值；空值/非法值返回 false。
+func elapsedAtLeast(now time.Time, stamp string, threshold time.Duration) bool {
+	parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(stamp))
+	if err != nil {
+		return false
+	}
+	return now.Sub(parsed) >= threshold
+}
+
+// autoNudgeMessage 按任务当前状态生成精准催动语（手动 nudge 留空时复用同一模板）。
+func autoNudgeMessage(task *model.Task) string {
+	if task == nil {
+		return ""
+	}
+	switch task.Status {
+	case model.StatusReady:
+		return fmt.Sprintf("检测到会话已停止但尚未认领任务。请立即执行 `taskhub claim %s`，完成只读规划后调用 `taskhub submit-plan` 送审。", task.TaskID)
+	case model.StatusPlanning, model.StatusPlanRejected:
+		return fmt.Sprintf("检测到会话已停止且尚未提交施工计划。常规范围内决策请按稳妥默认写入方案，立即调用 `taskhub submit-plan %s ...` 并后台挂 `taskhub watch`。", task.TaskID)
+	case model.StatusApproved:
+		return fmt.Sprintf("已获一次性授权 `approval_id=%s` 但会话未继续。请立即执行 `taskhub start-execution %s --approval-id %s` 开始施工。", task.ApprovalID, task.TaskID, task.ApprovalID)
+	case model.StatusInProgress, model.StatusRework:
+		return fmt.Sprintf("检测到会话已停止但尚未交验。若在授权范围内已完成，请更新主仓 `delivery_report.md` 并调用 `taskhub submit-verify %s`；若遇到真实规格阻塞，请调用 `taskhub ask` 向架构师提问。", task.TaskID)
+	}
+	return fmt.Sprintf("检测到任务 %s（状态 %s）会话已停止，请执行 `taskhub watch %s` 查看裁决并继续推进。", task.TaskID, task.Status, task.TaskID)
+}
+
+// firstNonEmptyText 返回第一个非空字符串（本文件内部辅助）。
+func firstNonEmptyText(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}

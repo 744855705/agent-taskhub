@@ -52,6 +52,12 @@ type Options struct {
 	ArchitectToken string
 	ExecutorToken  string
 	Logger         *log.Logger
+	// v1.2 看门狗参数；0 值按 TASKHUB_* 环境变量再按默认值回退。
+	WatchdogTick         time.Duration
+	IdleGrace            time.Duration
+	NudgeCooldown        time.Duration
+	MaxAutoNudges        int
+	BridgeSilenceTimeout time.Duration
 }
 
 // Server 持有一次守护进程运行期的全部组件。
@@ -73,6 +79,10 @@ type Server struct {
 	httpServer *http.Server
 	listener   net.Listener
 	closeOnce  sync.Once
+	// v1.2 看门狗生命周期句柄：Close 取消 context 并等待 goroutine 退出后才关库。
+	watchdogCfg    watchdogConfig
+	watchdogCancel context.CancelFunc
+	watchdogDone   chan struct{}
 }
 
 // New 打开数据库并组装服务；homeDir 下同时落 taskhub.db 与 notifiers.json。
@@ -137,6 +147,7 @@ func New(opts Options) (*Server, error) {
 		return nil, err
 	}
 	s.routes()
+	s.startWatchdog()
 	return s, nil
 }
 
@@ -163,6 +174,12 @@ func (s *Server) Notifier() *notify.Engine { return s.notifier }
 func (s *Server) Close() error {
 	var err error
 	s.closeOnce.Do(func() {
+		if s.watchdogCancel != nil {
+			s.watchdogCancel()
+		}
+		if s.watchdogDone != nil {
+			<-s.watchdogDone
+		}
 		if s.notifier != nil {
 			err = errors.Join(err, s.notifier.Stop())
 		}
@@ -241,6 +258,15 @@ func (s *Server) routes() {
 	mux.HandleFunc("GET /api/v1/tasks/{id}/issues", s.guardWithUICookie(roleAny, s.handleListIssues))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/issues", s.guardWithUICookie(roleAny, s.handleAddIssue))
 	mux.HandleFunc("PATCH /api/v1/tasks/{id}/issues/{issue_id}", s.guardWithUICookie(roleAny, s.handleUpdateIssue))
+
+	// v1.2 运行态上报/查询、手动抽动与托管问答闭环。
+	mux.HandleFunc("POST /api/v1/tasks/{id}/session-state", s.guard(roleAny, s.handlePostSessionState))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/session-state", s.guardWithUICookie(roleAny, s.handleGetSessionState))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/nudge", s.guardWithUICookie(roleArchitect, s.handleNudge))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/questions", s.guard(roleAny, s.handleCreateQuestion))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/questions", s.guardWithUICookie(roleAny, s.handleListQuestions))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/questions/{qid}", s.guardWithUICookie(roleAny, s.handleGetQuestion))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/questions/{qid}/answer", s.guardWithUICookie(roleArchitect, s.handleAnswerQuestion))
 
 	// Architect 专用写端点：双闸门审批强制纯 Bearer Token；人工运维操作支持同源看板 Cookie。
 	mux.HandleFunc("POST /api/v1/tasks/{id}/approve-plan", s.guard(roleArchitect, s.handleApprovePlan))

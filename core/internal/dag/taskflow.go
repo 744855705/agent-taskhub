@@ -50,6 +50,9 @@ func (e *Engine) ClaimTask(ctx context.Context, taskID, executor, sessionID stri
 			return err
 		}
 		t.LastSeq = s
+		if err := resetRuntimeProgressTx(ctx, tx, taskID); err != nil {
+			return err
+		}
 		if err := touchTask(ctx, tx, t); err != nil {
 			return err
 		}
@@ -166,6 +169,9 @@ func (e *Engine) SubmitPlan(ctx context.Context, taskID string, plan model.PlanS
 			return err
 		}
 		t.LastSeq = s
+		if err := resetRuntimeProgressTx(ctx, tx, taskID); err != nil {
+			return err
+		}
 		if err := touchTask(ctx, tx, t); err != nil {
 			return err
 		}
@@ -330,6 +336,9 @@ func (e *Engine) StartExecution(ctx context.Context, taskID, approvalID string) 
 			return err
 		}
 		t.LastSeq = s
+		if err := resetRuntimeProgressTx(ctx, tx, taskID); err != nil {
+			return err
+		}
 		if err := touchTask(ctx, tx, t); err != nil {
 			return err
 		}
@@ -369,6 +378,9 @@ func (e *Engine) SubmitVerify(ctx context.Context, taskID, deliveryReportPath, s
 			return err
 		}
 		t.LastSeq = s
+		if err := resetRuntimeProgressTx(ctx, tx, taskID); err != nil {
+			return err
+		}
 		if err := touchTask(ctx, tx, t); err != nil {
 			return err
 		}
