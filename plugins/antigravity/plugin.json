@@ -1,15 +1,16 @@
 {
   "name": "plan-and-verify",
   "displayName": "Plan & Verify · 规划拆包、双闸门托管与独立终验",
-  "version": "0.3.0",
-  "description": "Executor-agnostic architect workflow: decompose requirements into base-commit-anchored task groups (G001) and sequential task IDs (G001-T01) with zero-ambiguity specs, immutable acceptance judges, a .tasks/INDEX.md reverse-lookup ledger, taskhub-compatible staged group registration, dual-gate approval hosting (plan approval plus independent delivery verification), minimal-token blocker rescue with PATCH.md, and escalation handoff.",
+  "version": "0.4.0",
+  "description": "Executor-agnostic architect workflow: decompose requirements into base-commit-anchored task groups (G001) and sequential task IDs (G001-T01) with zero-ambiguity specs, immutable acceptance judges, a .tasks/INDEX.md reverse-lookup ledger; register group.json with dispatch_mode gated for progressive wave dispatch (taskhub add-task / taskhub dispatch) and chained Effective Base / Merge Commit; host dual-gate approval (plan approval plus independent delivery verification); maintain a living delivery_report.md with a taskhub:issues ledger (taskhub issue add / taskhub issue resolve); send free-form architect directives (taskhub send); rescue blocked executors with PATCH.md; and escalate when thresholds are hit.",
   "homepage": "https://github.com/744855705/agent-taskhub",
   "repository": "https://github.com/744855705/agent-taskhub",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "帮我拆解这个需求，产出无日期编号的 Group ID / Task ID / Base Commit、高精度 TASK.md 与不可改验收脚本并登记 .tasks/INDEX.md；若已安装 taskhub，生成 group.json 并注册为 staged 任务组",
-    "以架构师身份托管监听任务组 G001 的双闸门事件：收到 pending_approval 时对照 TASK.md 审批计划，收到 pending_verify 时在隔离 worktree 独立复跑裁判与护栏审查并终验",
-    "外部执行器在 G001-T01 触发熔断或终验返工，这是交接卡/报错，帮我定位根因、写 PATCH.md 并调用 taskhub 通知原会话返工",
-    "外部执行器已完成 G001-T01（或整组 G001），帮我独立复跑验收、核对护栏与核心 diff、更新索引并给出 PASS 或 REWORK 裁决"
+    "帮我拆解这个需求，产出无日期编号的 Group ID / Task ID / Base Commit、高精度 TASK.md 与不可改验收脚本并登记 .tasks/INDEX.md；若已安装 taskhub，生成带 dispatch_mode 的 group.json 并注册为 staged 任务组",
+    "以架构师身份托管监听任务组 G001 的双闸门事件：收到 pending_approval 时对照 TASK.md 审批计划；收到 pending_verify 时先在隔离 worktree 复读主仓 delivery_report.md 并独立复跑裁判与护栏审查",
+    "评审 G001-T01 时把发现的未处理问题用 taskhub issue add 登记进 delivery_report.md 活文档，需要执行端调整时用 taskhub send --message --issues 发自由对话指令",
+    "G001 上游任务已终验合入集成枝，帮我确认基线干净后调用 taskhub dispatch 渐进推送下一波就绪任务，或用 taskhub add-task 动态追加后续任务",
+    "外部执行器在 G001-T01 触发熔断或终验返工，这是交接卡/报错，帮我定位根因、写 PATCH.md、登记问题并用 taskhub send 通知原会话返工"
   ]
 }

@@ -114,7 +114,7 @@ h3 { font-size: 0.96rem; margin-bottom: 0.7rem; }
 .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; flex-wrap: wrap; margin-bottom: 1rem; }
 .inline-field { display: inline-flex; align-items: center; gap: 0.55rem; color: var(--muted); font-size: 0.84rem; }
 .inline-field select { min-width: 260px; }
-select, input[type="text"], input[type="password"], input[type="number"] {
+select, input[type="text"], input[type="password"], input[type="number"], textarea {
   background: #0d131e;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -123,8 +123,9 @@ select, input[type="text"], input[type="password"], input[type="number"] {
   outline: none;
   width: 100%;
 }
+textarea { resize: vertical; min-height: 76px; line-height: 1.5; }
 .inline-field select { width: auto; }
-select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(79, 140, 255, 0.16); }
+select:focus, input:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(79, 140, 255, 0.16); }
 .btn {
   border: 1px solid var(--line);
   background: var(--panel-2);
@@ -186,6 +187,9 @@ select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px r
 .group-title h2 { font-size: 1rem; }
 .group-id { font-family: ui-monospace, monospace; color: var(--accent-2); font-weight: 700; }
 .group-count { color: var(--muted); font-size: 0.8rem; white-space: nowrap; }
+.group-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 0.45rem; flex-wrap: wrap; }
+.dispatch-badge { display: inline-flex; align-items: center; padding: 0.14rem 0.48rem; border-radius: 999px; font-size: 0.72rem; border: 1px solid rgba(79, 140, 255, 0.45); background: var(--accent-bg); color: #b9d1ff; white-space: nowrap; }
+.dispatch-badge.dispatch-auto { border-color: rgba(61, 220, 151, 0.45); background: var(--ok-bg); color: #8ff0c6; }
 .group-meta { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; margin-top: 0.45rem; color: var(--muted); font-size: 0.78rem; }
 .group-meta code { color: #c3d2ea; background: rgba(255, 255, 255, 0.04); padding: 0.1rem 0.3rem; border-radius: 4px; word-break: break-all; }
 .dag-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; padding: 0.55rem 1rem; border-bottom: 1px solid var(--line-soft); background: rgba(11, 14, 20, 0.35); }
@@ -217,6 +221,7 @@ select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px r
 .status-badge.status-done { color: #a9c8ff; border-color: rgba(79, 140, 255, 0.45); background: var(--accent-bg); }
 .status-badge.status-ready { color: #b7c8df; }
 .status-badge.status-cancelled { color: #a99ab5; border-color: rgba(169, 154, 181, 0.4); }
+.status-badge.status-architect-message { color: #c9b6ff; border-color: rgba(155, 122, 255, 0.5); background: rgba(155, 122, 255, 0.16); }
 .task-meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.4rem 0.7rem; font-size: 0.78rem; }
 .meta-item { min-width: 0; display: flex; flex-direction: column; gap: 0.08rem; }
 .meta-item .meta-label { color: var(--faint); font-size: 0.7rem; }
@@ -232,6 +237,8 @@ select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px r
 .observer-offline { color: var(--faint); }
 .counters { color: #c8d5e8; }
 .escalation-reason { margin-top: 0.55rem; padding: 0.4rem 0.5rem; border-radius: 6px; background: var(--danger-bg); color: #ffb3b3; font-size: 0.76rem; word-break: break-word; }
+.issue-strip { margin-top: 0.55rem; padding: 0.4rem 0.5rem; border-radius: 6px; background: var(--warn-bg); border: 1px solid rgba(246, 183, 60, 0.35); color: #ffd98a; font-size: 0.76rem; word-break: break-word; }
+.issue-alert { color: #ffd98a; font-weight: 600; }
 
 .banner-unidirectional {
   display: flex;
@@ -318,6 +325,19 @@ tr:last-child td { border-bottom: none; }
 .timeline-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; font-size: 0.78rem; }
 .seq { color: var(--faint); font-family: ui-monospace, monospace; }
 .event-reason { margin-top: 0.3rem; color: #ffd1d1; font-size: 0.78rem; word-break: break-word; }
+.architect-message { margin-top: 0.4rem; padding: 0.48rem 0.58rem; border-radius: 8px; border: 1px solid rgba(155, 122, 255, 0.45); background: rgba(155, 122, 255, 0.13); color: #e6dcff; font-size: 0.8rem; white-space: pre-wrap; word-break: break-word; }
+.architect-message-issues { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; margin-top: 0.35rem; color: var(--muted); font-size: 0.76rem; }
+.issue-table { min-width: 860px; }
+.issue-table td { word-break: break-word; }
+.issue-status { display: inline-flex; padding: 0.1rem 0.42rem; border-radius: 999px; font-size: 0.72rem; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.issue-status-open { color: #ffd98a; border-color: rgba(246, 183, 60, 0.45); background: var(--warn-bg); }
+.issue-status-resolved { color: #8ff0c6; border-color: rgba(61, 220, 151, 0.45); background: var(--ok-bg); }
+.issue-status-wontfix { color: #a99ab5; border-color: rgba(169, 154, 181, 0.4); }
+.issue-form { margin-top: 0.9rem; padding-top: 0.8rem; border-top: 1px solid var(--line-soft); }
+.issue-form h4 { margin: 0 0 0.6rem; font-size: 0.86rem; color: var(--text); }
+.issue-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem 0.8rem; }
+.issue-resolution-cell { min-width: 170px; }
+.issue-resolution-input { padding: 0.34rem 0.5rem !important; font-size: 0.76rem; }
 .payload { margin-top: 0.35rem; }
 .payload summary, .history summary { cursor: pointer; color: var(--muted); font-size: 0.76rem; }
 .plan-latest { display: flex; flex-direction: column; gap: 0.55rem; }

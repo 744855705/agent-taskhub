@@ -316,3 +316,95 @@ func TestPreviewTaskFileGuardsTraversalAndSize(t *testing.T) {
 		t.Fatalf("big preview should be truncated to %d bytes: exists=%v truncated=%v len=%d err=%v", maxPreviewBytes, big.Exists, big.Truncated, len(big.Content), err)
 	}
 }
+
+// TestTaskDetailCarriesIssueLedgerAndChainedCommits 覆盖 v1.1 抽屉首屏契约：
+// detail 必须一次给出 issues 账本与链式 Effective Base / Merge Commit，
+// 且空账本要序列化成 [] 而不是 null，否则前端 forEach 会直接抛错。
+func TestTaskDetailCarriesIssueLedgerAndChainedCommits(t *testing.T) {
+	h := newHarness(t)
+	taskID := h.createGroup("G001")
+	cookie := fetchUICookie(t, h.http.URL)
+	detailURL := h.http.URL + "/api/v1/tasks/" + taskID + "/detail"
+
+	// 空账本：必须是 JSON 空数组，前端不会拿到 null。
+	code, raw, _ := uiGet(t, detailURL, cookie)
+	if code != http.StatusOK {
+		t.Fatalf("GET detail: got %d want 200 (%s)", code, string(raw))
+	}
+	if !strings.Contains(string(raw), `"issues":[]`) {
+		t.Fatalf("empty issue ledger must serialize to []: %s", string(raw))
+	}
+	var emptyDetail struct {
+		Issues         []model.TaskIssue `json:"issues"`
+		Patch          taskFilePreview   `json:"patch"`
+		DeliveryReport taskFilePreview   `json:"delivery_report"`
+	}
+	if err := json.Unmarshal(raw, &emptyDetail); err != nil {
+		t.Fatalf("decode empty detail response: %v (%s)", err, string(raw))
+	}
+	if len(emptyDetail.Issues) != 0 {
+		t.Fatalf("fresh task must have 0 issues, got %+v", emptyDetail.Issues)
+	}
+	if emptyDetail.Patch.Exists || emptyDetail.DeliveryReport.Exists {
+		t.Fatalf("previews should report exists=false before any file is written: patch=%+v report=%+v", emptyDetail.Patch, emptyDetail.DeliveryReport)
+	}
+
+	// 登记一条问题后，抽屉必须能读到同一条账本。
+	h.mustDo(http.MethodPost, "/api/v1/tasks/"+taskID+"/issues", testArchitectToken, map[string]any{
+		"severity": "blocker",
+		"location": "core/web/app.js:1",
+		"summary":  "detail 缺少问题账本",
+	}, http.StatusCreated)
+
+	code, raw, _ = uiGet(t, detailURL, cookie)
+	if code != http.StatusOK {
+		t.Fatalf("GET detail with issues: got %d want 200 (%s)", code, string(raw))
+	}
+	var detail struct {
+		OK                  bool              `json:"ok"`
+		TaskID              string            `json:"task_id"`
+		Events              []eventData       `json:"events"`
+		Approvals           []model.Approval  `json:"approvals"`
+		Patch               taskFilePreview   `json:"patch"`
+		DeliveryReport      taskFilePreview   `json:"delivery_report"`
+		Issues              []model.TaskIssue `json:"issues"`
+		EffectiveBaseCommit string            `json:"effective_base_commit"`
+		MergeCommit         string            `json:"merge_commit"`
+	}
+	if err := json.Unmarshal(raw, &detail); err != nil {
+		t.Fatalf("decode detail response: %v (%s)", err, string(raw))
+	}
+	if !detail.OK || detail.TaskID != taskID {
+		t.Fatalf("unexpected detail envelope: ok=%v task_id=%q", detail.OK, detail.TaskID)
+	}
+	if len(detail.Issues) != 1 {
+		t.Fatalf("detail must carry exactly 1 issue, got %+v", detail.Issues)
+	}
+	issue := detail.Issues[0]
+	if issue.IssueID != "ISS-01" || issue.Source != model.IssueSourceArchitect ||
+		issue.Severity != model.SeverityBlocker || issue.Status != model.IssueOpen ||
+		issue.Summary != "detail 缺少问题账本" {
+		t.Fatalf("unexpected issue payload: %+v", issue)
+	}
+
+	// 链式提交：尚未合并时 merge_commit 为空串，基线回退到组 Base Commit。
+	if detail.EffectiveBaseCommit != h.base {
+		t.Fatalf("effective_base_commit = %q want group base %q", detail.EffectiveBaseCommit, h.base)
+	}
+	if detail.MergeCommit != "" {
+		t.Fatalf("merge_commit should stay empty before merge, got %q", detail.MergeCommit)
+	}
+
+	// 既有字段不得被新字段挤掉。
+	if detail.Events == nil || detail.Approvals == nil {
+		t.Fatalf("legacy detail fields must stay arrays: events=%v approvals=%v", detail.Events, detail.Approvals)
+	}
+	// 登记问题会同步主仓 delivery_report.md 锚点块，预览必须看得见新账本。
+	if detail.Patch.Exists {
+		t.Fatalf("patch preview should stay absent, got %+v", detail.Patch)
+	}
+	if !detail.DeliveryReport.Exists || !strings.Contains(detail.DeliveryReport.Content, "ISS-01") ||
+		!strings.Contains(detail.DeliveryReport.Content, "taskhub:issues:start") {
+		t.Fatalf("delivery_report preview should mirror the new issue ledger: %+v", detail.DeliveryReport)
+	}
+}

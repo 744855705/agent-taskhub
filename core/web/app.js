@@ -6,7 +6,8 @@
     "group_created", "group_started", "group_done", "task_claimed", "task_unlocked",
     "task_updated", "plan_submitted", "plan_approved", "plan_rejected", "execution_started",
     "verify_submitted", "rework_requested", "merge_started", "merge_reverted", "task_done",
-    "task_escalated", "task_cancelled", "wake_session", "launch_session"
+    "task_escalated", "task_cancelled", "wake_session", "launch_session",
+    "task_added", "task_dispatched", "architect_message", "issue_recorded", "issue_updated"
   ];
   var STATUS_LABELS = {
     staged: "已登记", blocked: "阻塞", ready: "就绪", planning: "规划中",
@@ -14,13 +15,21 @@
     in_progress: "执行中", pending_verify: "待验收", rework: "返工中",
     merging: "合并中", done: "已完成", escalated: "需人工处理", cancelled: "已终止"
   };
-  var requestSeq = { board: 0, drawer: 0, notifier: 0, deliveries: 0, health: 0 };
+  var DISPATCH_MODE_LABELS = { gated: "门控逐波推送", auto: "自动推送" };
+  var MESSAGE_MODE_LABELS = { auto: "auto（自动选择通道）", session: "session（强制注入用户对话）" };
+  var ISSUE_STATUS_LABELS = { open: "未处理", resolved: "已解决", wontfix: "不修（保留记录）" };
+  var ISSUE_SOURCE_LABELS = { architect: "架构师", executor: "执行端" };
+  var ISSUE_SEVERITY_LABELS = { blocker: "阻塞", suggestion: "建议", deferred: "延后" };
+  var requestSeq = { board: 0, drawer: 0, notifier: 0, deliveries: 0, health: 0, issues: 0 };
+  // boardIssueLimit 限制看板预取问题账本的并发面：本地控制台任务量有限，
+  // 但仓库很多时仍要防止一次刷新打爆 SQLite 读连接。
+  var boardIssueLimit = 60;
   var state = {
     groups: [], tasks: [], observers: [], notifierConfig: null,
     selectedTaskId: null, drawerTask: null, drawerGroup: null,
     qrScode: "", qrPollTimer: null, qrPolling: false,
     refreshTimer: null, toastTimer: null, eventSource: null,
-    activeTab: "board"
+    activeTab: "board", issues: [], issueBusy: false, messageBusy: false
   };
 
   function byId(id) {
@@ -90,6 +99,47 @@
       case "cancelled": return "cancelled";
       default: return "ready";
     }
+  }
+
+  function dispatchModeLabel(mode) {
+    return DISPATCH_MODE_LABELS[mode] || DISPATCH_MODE_LABELS.gated;
+  }
+
+  // effectiveBase 复用后端口径：任务未记录链式基线时回退任务组 Base Commit，
+  // 保证卡片与抽屉永远给出一个可用基线而不是空值。
+  function effectiveBase(task, group) {
+    var own = String((task && task.effective_base_commit) || "").trim();
+    if (own) { return own; }
+    return String((group && group.base_commit) || "");
+  }
+
+  function issueLabel(labels, value, fallback) {
+    var key = String(value == null ? "" : value);
+    return labels[key] || key || fallback;
+  }
+
+  // openIssues 只统计 open 状态：resolved / wontfix 属于已闭环记录，
+  // 继续算进「未处理」会让看板永远显示有告警。
+  function openIssues(list) {
+    return (Array.isArray(list) ? list : []).filter(function (issue) {
+      return String(issue.status || "") === "open";
+    });
+  }
+
+  function issuesForTask(taskId) {
+    return state.issues.filter(function (issue) {
+      return String(issue.task_id || "") === String(taskId || "");
+    });
+  }
+
+  // dispatchableTasks 判定「可门控推送」：仅有前置已满足的 ready 任务，
+  // 且尚未建树（worktree_path 为空）才算待在门外，避免重复开树。
+  function dispatchableTasks(groupId) {
+    return state.tasks.filter(function (task) {
+      return task.group_id === groupId &&
+        task.status === "ready" &&
+        !String(task.worktree_path || "").trim();
+    });
   }
 
   async function api(path, options) {
@@ -208,11 +258,43 @@
       hideNotice("board-error");
       renderRepoFilter();
       renderBoard();
+      void loadBoardIssues(seq);
       if (state.selectedTaskId) { void refreshDrawer(state.selectedTaskId, true); }
     } catch (err) {
       if (seq !== requestSeq.board) { return; }
       showNotice("board-error", "看板加载失败：" + err.message, "error");
     }
+  }
+
+  // loadBoardIssues 为当前可见任务预取问题账本，供卡片展示「未处理问题」。
+  //
+  // 失败一律降级为「无问题」而不是弹错：问题账本只是看板增强信息，
+  // 不能因为它拉取失败就让整块任务全景变成错误态。
+  async function loadBoardIssues(boardSeq) {
+    var seq = ++requestSeq.issues;
+    var visible = visibleGroups().map(function (group) { return group.group_id; });
+    var targets = state.tasks.filter(function (task) {
+      return visible.indexOf(task.group_id) !== -1;
+    }).slice(0, boardIssueLimit);
+    if (!targets.length) {
+      state.issues = [];
+      if (seq === requestSeq.issues && boardSeq === requestSeq.board) { renderBoard(); }
+      return;
+    }
+    var collected = [];
+    var results = await Promise.all(targets.map(function (task) {
+      return api("/api/v1/tasks/" + encodeURIComponent(task.task_id) + "/issues").catch(function () {
+        return null;
+      });
+    }));
+    results.forEach(function (payload) {
+      if (payload && Array.isArray(payload.issues)) {
+        Array.prototype.push.apply(collected, payload.issues);
+      }
+    });
+    if (seq !== requestSeq.issues || boardSeq !== requestSeq.board) { return; }
+    state.issues = collected;
+    renderBoard();
   }
 
   function repoLabel(repo) {
@@ -287,7 +369,13 @@
     var maxReject = Number(task.max_rejects) || 3;
     var maxRework = Number(task.max_reworks) || 3;
     var cls = statusClass(task.status);
-    var baseCommit = escapeHtml(group.base_commit || "—");
+    var baseCommit = escapeHtml(effectiveBase(task, group) || "—");
+    var mergeCommit = String(task.merge_commit || "").trim();
+    var mergeHtml = mergeCommit ? renderMeta("Merge Commit", `<code>${escapeHtml(mergeCommit)}</code>`) : "";
+    var openCount = openIssues(issuesForTask(task.task_id)).length;
+    var issueHtml = openCount > 0
+      ? `<div class="issue-strip">⚠ 未处理问题 ${openCount} 条（在任务详情抽屉中登记与处理）</div>`
+      : "";
     var branch = escapeHtml(task.branch_name || "—");
     var sessionId = escapeHtml(task.session_id || "未绑定");
     return `<article class="task-card status-border-${cls}" data-task-id="${escapeHtml(task.task_id)}" tabindex="0" role="button" aria-label="查看任务 ${escapeHtml(task.task_id)} 详情">
@@ -296,13 +384,15 @@
         <span class="status-badge status-${cls}" title="${escapeHtml(task.status || "")}">${escapeHtml(statusLabel(task.status))}</span>
       </div>
       <div class="task-meta-grid">
-        ${renderMeta("Base Commit", `<code>${baseCommit}</code>`)}
+        ${renderMeta("Effective Base", `<code>${baseCommit}</code>`)}
+        ${mergeHtml}
         ${renderMeta("worktree 分支", `<code>${branch}</code>`)}
         ${renderMeta("会话 ID", `<code>${sessionId}</code>`)}
         ${renderMeta("观察者状态", `<span class="${observing ? "observer-online" : "observer-offline"}">${observerText}</span>`)}
         ${renderMeta("打回 / 返工", `<span class="counters">打回 ${rejectCount}/${maxReject} · 返工 ${reworkCount}/${maxRework}</span>`)}
       </div>
       <div class="dep-row"><span class="label">depends_on</span>${depHtml}</div>
+      ${issueHtml}
       ${task.escalation_reason ? `<div class="escalation-reason">⚠ ${escapeHtml(task.escalation_reason)}</div>` : ""}
     </article>`;
   }
@@ -318,17 +408,25 @@
     var cards = tasks.map(function (task) {
       return renderTaskCard(task, group, taskMap, onlineTasks);
     }).join("");
+    var mode = String(group.dispatch_mode || "gated");
+    var readyCount = dispatchableTasks(group.group_id).length;
+    var dispatchButton = readyCount > 0
+      ? `<button class="btn btn-primary" type="button" data-dispatch-group="${escapeHtml(group.group_id)}">推送就绪任务（${readyCount}）</button>`
+      : "";
     return `<section class="group-card" data-group-id="${escapeHtml(group.group_id)}">
       <header class="group-head">
         <div>
-          <div class="group-title"><span class="group-id">${escapeHtml(group.group_id)}</span><h2>${escapeHtml(group.title || group.group_id)}</h2><span class="status-badge">${escapeHtml(group.status || "")}</span></div>
+          <div class="group-title"><span class="group-id">${escapeHtml(group.group_id)}</span><h2>${escapeHtml(group.title || group.group_id)}</h2><span class="status-badge">${escapeHtml(group.status || "")}</span><span class="dispatch-badge dispatch-${escapeHtml(mode)}">${escapeHtml(dispatchModeLabel(mode))}</span></div>
           <p class="group-meta">
             <span>仓库 <code>${escapeHtml(group.repo_path || "—")}</code></span>
             <span>Base Commit <code>${escapeHtml(group.base_commit || "—")}</code></span>
             <span>集成枝 <code>${escapeHtml(group.integration_branch || "—")}</code></span>
           </p>
         </div>
-        <span class="group-count">${tasks.length} 个任务</span>
+        <div class="group-actions">
+          <span class="group-count">${tasks.length} 个任务</span>
+          ${dispatchButton}
+        </div>
       </header>
       ${edges.length ? `<div class="dag-strip"><span class="dag-label">DAG 依赖</span>${edges.join("")}</div>` : ""}
       <div class="task-grid">${cards || `<div class="empty">该组暂无任务</div>`}</div>
@@ -368,6 +466,8 @@
     document.body.classList.add("no-scroll");
     byId("detail-summary").innerHTML = `<p class="muted">加载中…</p>`;
     byId("detail-actions").classList.add("hidden");
+    byId("detail-message").innerHTML = `<p class="muted">加载中…</p>`;
+    byId("detail-issues").innerHTML = `<p class="muted">加载中…</p>`;
     byId("detail-timeline").innerHTML = `<p class="muted">加载中…</p>`;
     byId("detail-approvals").innerHTML = `<p class="muted">加载中…</p>`;
     byId("detail-patch").innerHTML = `<p class="muted">加载中…</p>`;
@@ -420,12 +520,17 @@
     var depList = Array.isArray(task.depends_on) && task.depends_on.length ? task.depends_on.map(function (dep) { return escapeHtml(dep); }).join("、") : "无";
     var maxReject = Number(task.max_rejects) || 3;
     var maxRework = Number(task.max_reworks) || 3;
+    var baseValue = effectiveBase(task, group) || "—";
+    var mergeValue = String(task.merge_commit || detail.merge_commit || "").trim();
+    var issueCount = openIssues(detail.issues).length;
     byId("detail-summary").innerHTML = `
       <div class="detail-grid">
         ${renderDetailItem("Task ID", `<code>${escapeHtml(task.task_id)}</code>`)}
         ${renderDetailItem("所属任务组", `<code>${escapeHtml(task.group_id || "—")}</code>`)}
         ${renderDetailItem("当前状态", `<span class="status-badge status-${statusClass(task.status)}">${escapeHtml(statusLabel(task.status))}</span>`)}
-        ${renderDetailItem("Base Commit", `<code>${escapeHtml(group.base_commit || "—")}</code>`)}
+        ${renderDetailItem("Effective Base Commit", `<code>${escapeHtml(baseValue)}</code>`)}
+        ${mergeValue ? renderDetailItem("Merge Commit", `<code>${escapeHtml(mergeValue)}</code>`) : ""}
+        ${renderDetailItem("未处理问题", issueCount > 0 ? `<span class="issue-alert">⚠ ${issueCount} 条 open</span>` : "无")}
         ${renderDetailItem("worktree 分支", `<code>${escapeHtml(task.branch_name || "—")}</code>`)}
         ${renderDetailItem("worktree 路径", `<code>${escapeHtml(task.worktree_path || "—")}</code>`)}
         ${renderDetailItem("绑定的会话 ID", `<code>${escapeHtml(task.session_id || "未绑定")}</code>`)}
@@ -435,10 +540,217 @@
       </div>
       ${task.escalation_reason ? `<div class="escalation-reason">⚠ 升级原因：${escapeHtml(task.escalation_reason)}</div>` : ""}`;
     renderDrawerActions(task, group);
+    renderMessagePanel(task);
+    renderIssueSection(task, detail.issues);
     byId("detail-timeline").innerHTML = renderTimeline(detail.events);
     byId("detail-approvals").innerHTML = renderApprovals(detail.approvals);
     byId("detail-patch").innerHTML = renderPreview(detail.patch, "暂无 PATCH.md");
     byId("detail-report").innerHTML = renderPreview(detail.delivery_report, "暂无 delivery_report.md");
+  }
+
+  function renderMessagePanel(task) {
+    var box = byId("detail-message");
+    if (!box) { return; }
+    var sessionBound = !!String(task.session_id || "").trim();
+    var options = ["auto", "session"].map(function (mode) {
+      var disabled = mode === "session" && !sessionBound ? " disabled" : "";
+      return `<option value="${mode}"${disabled}>${escapeHtml(MESSAGE_MODE_LABELS[mode] || mode)}</option>`;
+    }).join("");
+    box.innerHTML = `
+      <label class="form-row" for="detail-message-text">
+        <span>消息正文（自动附带已批准文件清单与授权边界提醒）</span>
+        <textarea id="detail-message-text" rows="3" placeholder="例如：请按 ISS-01 修正并在当前已批准清单内直接调整，完成后更新 delivery_report.md"></textarea>
+      </label>
+      <label class="form-row" for="detail-message-mode">
+        <span>投递模式${sessionBound ? "" : "（当前任务未绑定会话，session 模式不可用）"}</span>
+        <select id="detail-message-mode">${options}</select>
+      </label>
+      <div id="detail-message-status" class="notice hidden" role="status"></div>
+      <div class="form-actions">
+        <button id="detail-message-send" class="btn btn-primary" type="button">发送给执行会话</button>
+      </div>
+      <p class="hint">消息不改变任务状态；执行端按「仅已批准清单内可直接改、清单外新文件先 submit-plan 补申」的边界处理。</p>`;
+  }
+
+  function renderIssueSection(task, issues) {
+    var box = byId("detail-issues");
+    if (!box) { return; }
+    var list = Array.isArray(issues) ? issues : [];
+    var rows = list.length ? list.map(function (issue) {
+      var issueId = String(issue.issue_id || "");
+      var status = String(issue.status || "open");
+      var open = status === "open";
+      var resolutionCell = open
+        ? `<input type="text" class="issue-resolution-input" data-issue-resolution="${escapeHtml(issueId)}" placeholder="处理说明（可选）">`
+        : `<span>${escapeHtml(issue.resolution || "—")}</span>`;
+      var actionCell = open
+        ? `<button class="btn btn-warning" type="button" data-issue-action="resolve" data-issue-id="${escapeHtml(issueId)}">标记已解决</button>`
+        : `<span class="muted">已闭环</span>`;
+      return `<tr data-issue-id="${escapeHtml(issueId)}">
+        <td><code>${escapeHtml(issueId || "—")}</code></td>
+        <td>${escapeHtml(issueLabel(ISSUE_SOURCE_LABELS, issue.source, "—"))}</td>
+        <td>${escapeHtml(issueLabel(ISSUE_SEVERITY_LABELS, issue.severity, "—"))}</td>
+        <td>${escapeHtml(issue.location || "—")}</td>
+        <td>${escapeHtml(issue.summary || "—")}</td>
+        <td><span class="issue-status issue-status-${escapeHtml(status)}">${escapeHtml(issueLabel(ISSUE_STATUS_LABELS, status, status))}</span></td>
+        <td class="issue-resolution-cell">${resolutionCell}</td>
+        <td>${actionCell}</td>
+      </tr>`;
+    }).join("") : `<tr><td colspan="8" class="empty-cell">暂无问题记录</td></tr>`;
+    box.innerHTML = `
+      <div class="table-wrap">
+        <table class="issue-table">
+          <thead>
+            <tr>
+              <th>ID</th><th>来源</th><th>级别</th><th>位置</th><th>摘要</th><th>状态</th><th>处理说明</th><th>操作</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+      <div class="issue-form">
+        <h4>登记问题</h4>
+        <div class="issue-form-grid">
+          <label class="form-row" for="issue-severity">
+            <span>级别</span>
+            <select id="issue-severity">
+              <option value="blocker">blocker（阻塞）</option>
+              <option value="suggestion" selected>suggestion（建议）</option>
+              <option value="deferred">deferred（延后）</option>
+            </select>
+          </label>
+          <label class="form-row" for="issue-location">
+            <span>位置（可选）</span>
+            <input id="issue-location" type="text" placeholder="如 core/web/app.js:120">
+          </label>
+        </div>
+        <label class="form-row" for="issue-summary">
+          <span>问题摘要</span>
+          <input id="issue-summary" type="text" placeholder="一句话描述问题与期望调整">
+        </label>
+        <div id="detail-issue-status" class="notice hidden" role="status"></div>
+        <div class="form-actions">
+          <button id="detail-issue-add" class="btn btn-primary" type="button">登记问题</button>
+        </div>
+        <p class="hint">登记后立即写入主仓 delivery_report.md 的锚点问题表；来源由当前调用角色自动判定。</p>
+      </div>`;
+  }
+
+  function setBusy(button, busy) {
+    if (button) { button.disabled = busy; }
+  }
+
+  async function dispatchGroup(groupId, button) {
+    if (!groupId) { return; }
+    setBusy(button, true);
+    try {
+      var result = await api("/api/v1/groups/" + encodeURIComponent(groupId) + "/dispatch", {
+        method: "POST",
+        body: {}
+      });
+      var dispatched = result && Array.isArray(result.dispatched) ? result.dispatched : [];
+      var warnings = result && Array.isArray(result.warnings) ? result.warnings : [];
+      if (dispatched.length) {
+        showToast("已推送 " + dispatched.length + " 个就绪任务" + (warnings.length ? "（含 " + warnings.length + " 条警告）" : ""), "ok");
+      } else {
+        showToast("没有可推送的就绪任务" + (warnings.length ? "：" + warnings[0] : ""), warnings.length ? "error" : "ok");
+      }
+      await loadBoard();
+    } catch (err) {
+      showToast("推送就绪任务失败：" + err.message, "error");
+    } finally {
+      setBusy(button, false);
+    }
+  }
+
+  async function sendArchitectMessage(button) {
+    var taskId = state.selectedTaskId;
+    if (!taskId) { return; }
+    var textarea = byId("detail-message-text");
+    var modeSelect = byId("detail-message-mode");
+    var text = textarea ? textarea.value.trim() : "";
+    if (!text) {
+      showToast("消息正文不能为空", "error");
+      return;
+    }
+    var mode = modeSelect ? modeSelect.value : "auto";
+    if (state.messageBusy) { return; }
+    state.messageBusy = true;
+    setBusy(button, true);
+    try {
+      var result = await api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/message", {
+        method: "POST",
+        body: { message: text, mode: mode }
+      });
+      var channel = result && result.delivery_channel ? result.delivery_channel : "unknown";
+      showToast("消息已发送（投递通道：" + channel + "）", "ok");
+      if (textarea) { textarea.value = ""; }
+      await Promise.all([loadBoard(), refreshDrawer(taskId, true)]);
+    } catch (err) {
+      showToast("发送消息失败：" + err.message, "error");
+    } finally {
+      state.messageBusy = false;
+      setBusy(button, false);
+    }
+  }
+
+  async function addIssue(button) {
+    var taskId = state.selectedTaskId;
+    if (!taskId) { return; }
+    var summaryEl = byId("issue-summary");
+    var locationEl = byId("issue-location");
+    var severityEl = byId("issue-severity");
+    var summary = summaryEl ? summaryEl.value.trim() : "";
+    if (!summary) {
+      showToast("问题摘要不能为空", "error");
+      return;
+    }
+    if (state.issueBusy) { return; }
+    state.issueBusy = true;
+    setBusy(button, true);
+    try {
+      var result = await api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/issues", {
+        method: "POST",
+        body: {
+          severity: severityEl ? severityEl.value : "suggestion",
+          location: locationEl ? locationEl.value.trim() : "",
+          summary: summary
+        }
+      });
+      var issueId = result && result.issue && result.issue.issue_id ? result.issue.issue_id : "";
+      showToast("已登记问题" + (issueId ? " " + issueId : ""), "ok");
+      await Promise.all([loadBoard(), refreshDrawer(taskId, true)]);
+    } catch (err) {
+      showToast("登记问题失败：" + err.message, "error");
+    } finally {
+      state.issueBusy = false;
+      setBusy(button, false);
+    }
+  }
+
+  async function resolveIssue(button) {
+    var taskId = state.selectedTaskId;
+    var issueId = button ? button.getAttribute("data-issue-id") : "";
+    if (!taskId || !issueId) { return; }
+    var scope = byId("detail-issues");
+    var input = scope ? scope.querySelector('.issue-resolution-input[data-issue-resolution="' + issueId.replace(/"/g, "") + '"]') : null;
+    var resolution = input && input.value.trim() ? input.value.trim() : "网页端标记已解决";
+    if (state.issueBusy) { return; }
+    state.issueBusy = true;
+    setBusy(button, true);
+    try {
+      await api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/issues/" + encodeURIComponent(issueId), {
+        method: "PATCH",
+        body: { status: "resolved", resolution: resolution }
+      });
+      showToast("问题 " + issueId + " 已标记为解决", "ok");
+      await Promise.all([loadBoard(), refreshDrawer(taskId, true)]);
+    } catch (err) {
+      showToast("标记已解决失败：" + err.message, "error");
+    } finally {
+      state.issueBusy = false;
+      setBusy(button, false);
+    }
   }
 
   function renderDrawerActions(task, group) {
@@ -468,14 +780,34 @@
     return `<ol class="timeline">${events.map(function (ev) {
       var cls = statusClass(ev.status);
       var payload = ev.payload && typeof ev.payload === "object" ? JSON.stringify(ev.payload, null, 2) : "{}";
+      var eventType = String(ev.event_type || "event");
+      var isArchitectMessage = eventType === "architect_message";
+      // architect_message 的正文与关联问题只存在事件负载/专用字段里：
+      // 看板必须把它当作高亮的人机对话而不是普通状态跃迁，否则执行端收到的指令
+      // 会被淹没在折叠的 payload 里。
+      var msgBody = "";
+      var msgIssueIds = [];
+      if (isArchitectMessage) {
+        var rawPayload = ev.payload && typeof ev.payload === "object" ? ev.payload : {};
+        msgBody = String(ev.message || rawPayload.message || "");
+        msgIssueIds = Array.isArray(ev.issue_ids) ? ev.issue_ids :
+          (Array.isArray(rawPayload.issue_ids) ? rawPayload.issue_ids : []);
+        var issueHtml = msgIssueIds.length
+          ? `<div class="architect-message-issues">关联问题：${msgIssueIds.map(function (id) {
+              return `<span class="chip">${escapeHtml(id)}</span>`;
+            }).join("")}</div>`
+          : "";
+        msgBody = `<div class="architect-message">${escapeHtml(msgBody || "（空消息）")}</div>${issueHtml}`;
+      }
       return `<li class="timeline-item">
         <span class="timeline-dot status-${cls}"></span>
         <div class="timeline-head">
           <span class="seq">#${escapeHtml(ev.seq)}</span>
-          <span class="status-badge status-${cls}">${escapeHtml(ev.event_type || "event")}</span>
+          <span class="status-badge status-${cls}${isArchitectMessage ? " status-architect-message" : ""}">${escapeHtml(eventType)}</span>
           <span class="muted">${escapeHtml(formatTime(ev.created_at))}</span>
           <span class="muted">角色：${escapeHtml(ev.actor_role || "—")}</span>
         </div>
+        ${msgBody}
         ${ev.reason ? `<p class="event-reason">原因：${escapeHtml(ev.reason)}</p>` : ""}
         ${ev.task_status ? `<p class="hint">当前任务状态：${escapeHtml(statusLabel(ev.task_status))}</p>` : ""}
         <details class="payload"><summary>事件载荷</summary><pre class="preview small">${escapeHtml(payload)}</pre></details>
@@ -902,6 +1234,11 @@
     byId("board-refresh").addEventListener("click", function () { void loadBoard(); });
     byId("repo-filter").addEventListener("change", function () { renderBoard(); });
     byId("groups").addEventListener("click", function (event) {
+      var dispatchBtn = event.target.closest("button[data-dispatch-group]");
+      if (dispatchBtn) {
+        void dispatchGroup(dispatchBtn.getAttribute("data-dispatch-group"), dispatchBtn);
+        return;
+      }
       var card = event.target.closest(".task-card");
       if (card) { openDrawer(card.getAttribute("data-task-id")); }
     });
@@ -956,6 +1293,16 @@
       } finally {
         button.disabled = false;
       }
+    });
+    byId("detail-message").addEventListener("click", function (event) {
+      var sendBtn = event.target.closest("#detail-message-send");
+      if (sendBtn) { void sendArchitectMessage(sendBtn); }
+    });
+    byId("detail-issues").addEventListener("click", function (event) {
+      var addBtn = event.target.closest("#detail-issue-add");
+      if (addBtn) { void addIssue(addBtn); return; }
+      var resolveBtn = event.target.closest("button[data-issue-action='resolve']");
+      if (resolveBtn) { void resolveIssue(resolveBtn); }
     });
     byId("notify-save-all").addEventListener("click", function () { void saveNotifierConfig(); });
     byId("webhook-save").addEventListener("click", function () { void saveNotifierConfig(); });

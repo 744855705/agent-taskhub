@@ -48,6 +48,13 @@ taskhub request-rework <TaskID> --patch .tasks/<group-dir>/<task-dir>/PATCH.md -
 - 该命令通知观察者，并由托管链路唤醒对应执行会话读取 `PATCH.md`；`--patch` 必须指向真实存在的 `PATCH.md`。
 - 若 `taskhub` 未安装、服务不可达或当前任务状态不允许返工：记录真实报错，保留第 5 节的**手动粘贴续跑话术**作为回退；不要回滚已完成且无问题的改动，也不要伪造状态。
 
+### 5.1 与问题账本 / 自由对话指令衔接（v1.1）
+
+- **登记问题**：定位到的任何阻塞或非阻塞问题（含非阻塞建议）统一用 `taskhub issue add <TaskID> --severity <blocker|suggestion|deferred> --location <文件:行号> --summary "<问题>"` 登记进主仓 `delivery_report.md` 活文档；
+- **自由发消息**：`PATCH.md` 落盘后，除 `taskhub request-rework` 外，可用 `taskhub send <TaskID> --message "<最小修正指令>" --issues ISS-01` 直接向执行会话发自由对话指令（`--mode auto|session|watch`）；
+- **授权边界**：执行端仅可在原批准清单（`approved_scope`）内直改并更新主仓 `delivery_report.md`；需触碰清单外新文件必须先补交 `taskhub submit-plan` 获批，并调用 `taskhub issue resolve <TaskID> <ISS-xx> --resolution "<说明>"` 把已解决项标为 `resolved`，严禁覆盖架构师登记的未处理问题行；
+- **协作纪律**：凡落在 `TASK.md` 允许范围与明确目标内的常规工程细节（如补自测、同步文档版本号），执行端不得停下向人工提问，直接按稳妥默认值写入方案送审或记入 `delivery_report.md` 问题表；只有真正遇到规格冲突/越界阻塞时才发架构师裁决，不打断人工。
+
 ### 5. 输出 1 句可直接粘贴的续跑话术
 给用户简短说明根因（≤5 行），并给出可直接发回给执行器原会话的 1 句话：
 

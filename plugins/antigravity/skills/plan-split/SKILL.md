@@ -86,6 +86,7 @@ description: >-
   "group_id": "G001",
   "repo_path": "/absolute/path/to/repository",
   "base_commit": "4e82f15",
+  "dispatch_mode": "gated",
   "integration_branch": "taskhub/G001",
   "title": "任务组一句话目标",
   "tasks": [
@@ -102,6 +103,7 @@ description: >-
 ```
 
    - `repo_path` 必须指向当前仓库绝对路径；`base_commit` 沿用本组锚定的短哈希；`task_dir` 为相对仓库根的任务目录；`depends_on` 写前置 `Task ID` 列表（任务组依赖图不得有环或未知依赖）。
+   - `dispatch_mode` 取 `"gated"`（默认，门控逐波推送）或 `"auto"`（前置全部 `done` 后自动派发）。默认为 `gated` 时，下游 `ready` 任务不会自动开窗，必须等架构师确认上游已合入集成枝后显式调用 `taskhub dispatch <GroupID>` 才开门。
    - `integration_branch` 可省略，由核心默认生成 `taskhub/<GroupID>`；`max_rejects` / `max_reworks` 可省略，默认 3，超过阈值自动转 `escalated`。
 2. **注册为 `staged` 任务组**：
 
@@ -112,19 +114,28 @@ taskhub create-group --file .tasks/<GroupID>-<group-slug>/group.json
    成功后任务组初始状态为 `staged`（任务尚未开工，主分支不改动）；若返回 DAG 环、重复 ID 或路径错误，先修正 `group.json` / 任务包再重试，不要绕过校验。
 3. **给出极简触发指令并衔接后台托管监听**：
 
-```bash
-# 架构师侧：后台挂起托管监听，等待双闸门事件（不要前台阻塞对话）
-taskhub watch-group <GroupID> --role architect
+   ```bash
+   # 架构师侧：后台挂起托管监听，等待双闸门事件（不要前台阻塞对话）
+   taskhub watch-group <GroupID> --role architect
 
-# 主对话 / 用户侧：在确认任务包后触发任务组开跑
-taskhub start-group <GroupID>
-```
+   # 主对话 / 用户侧：在确认任务包后触发任务组开跑
+   taskhub start-group <GroupID>
+   ```
 
    - `taskhub start-group <GroupID>` 是主对话 / 用户侧的唯一极简触发指令；建议先挂好后端托管监听，或触发后立刻挂起。`watch-group` 支持 `--since-seq <N>` 续接与 `--timeout 3600`，即使事件先发生也会回扫历史，不会漏审。
    - `watch-group` 收到 `pending_approval` / `pending_verify` / `escalated` 后，按 `verify-audit` 技能的「架构师双闸门托管闭环」章节处理；不要在执行器侧自批状态。
+   - **渐进式门控推送（v1.1）**：`gated` 模式下按波次推进，不提前开下游空窗：
+     - 后续波次任务可在组活跃期间动态追加：`taskhub add-task <GroupID> --file <task.json>`（或 `--task-id <id> --title <t> --task-dir <dir> [--depends-on <csv>]`），追加只落库与事件，不自动开树；
+     - 确认上游任务已通过终验并合入集成枝、基线干净后，再显式派发下一波：`taskhub dispatch <GroupID>`（或只推单个任务 `taskhub dispatch <GroupID> --task <TaskID>`）；
+     - 每个任务开工时核心会按集成枝当前 HEAD 记录链式 `effective_base_commit`（与上游 `merge_commit` 串联），验收时对照 `Effective Base Commit` / `Merge Commit` 核对交付报告。
 4. **环境未安装 `taskhub` 或服务不可用时的平滑回退**：
    - 不要阻塞拆包，也不要报错失败；跳过 `group.json` 注册、监听与触发，保留 `.tasks/` 与 `.tasks/INDEX.md` 作为唯一真值源，继续按第 6 节输出**纯手动 `.tasks/` 粘贴模式**派发话术。
    - 后续安装 `taskhub` 后，可复用已生成的 `group.json` 重新执行 `taskhub create-group --file ...` 补注册。
+
+### 5.1 协作纪律（不打断人工，v1.1）
+
+- **常规工程细节自行按稳妥默认值推进**：凡落在 `TASK.md` 允许范围与明确目标内的常规工程细节（如补自测、同步文档版本号），执行端不得停下向人工提问，直接按稳妥默认值写入方案送审，或记入 `delivery_report.md` 的问题表；
+- **只有真正遇到规格冲突/越界阻塞时才提问**：托管模式下发给架构师裁决（写进计划摘要或登记 blocker 问题），不打断人工。
 
 ### 6. 输出极简「可复制派发话术」
 在最终回复中，给用户：

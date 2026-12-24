@@ -20,7 +20,7 @@ flowchart LR
 ```
 
 - **`core/`**：单二进制 `taskhub`，包含 SQLite WAL 持久层、DAG 状态机、双闸门审批、`git worktree` 真并行与安全合并、HTTP/SSE 服务、内嵌 Web 控制台、单向推送引擎、CLI 与分角色 MCP。
-- **`plugins/antigravity/`**：Architect 侧插件 `plan-and-verify`（v0.3.0），提供 `plan-split`、`rescue-patch`、`verify-audit` 三个技能。插件保持 100% 执行器无关，只通过中立的 `taskhub` 协议协作。
+- **`plugins/antigravity/`**：Architect 侧插件 `plan-and-verify`（v0.4.0），提供 `plan-split`、`rescue-patch`、`verify-audit` 三个技能；v0.4.0 覆盖渐进门控推送（`taskhub dispatch` / `taskhub add-task`）、架构师自由发消息（`taskhub send`）与 `delivery_report.md` 活文档问题账本（`taskhub issue add` / `taskhub issue resolve`）。插件保持 100% 执行器无关，只通过中立的 `taskhub` 协议协作。
 - **`plugins/dsh-taskhub-bridge/`**：DeepSeek Harness 桥接插件（Web + Windows/Linux/macOS Desktop 通用），接收 `launch_session` / `wake_session` 事件，在防重复开窗租约下创建顶层同级普通对话并投递任务指令。
 - **`dsh-kit/`**：配套同步到 DSH 的 `taskhub` Skill 与规则指引。
 - **`scripts/`**：Linux/macOS 与 Windows 的交叉编译、一键安装和脚本自测。
@@ -142,7 +142,7 @@ mkdir -p "$HOME/.gemini/config/plugins"
 ln -s "<仓库>/plugins/antigravity" "$HOME/.gemini/config/plugins/plan-and-verify"
 ```
 
-完成后重启或刷新 Antigravity，即可看到 `plan-and-verify`（v0.3.0）的三个技能：
+完成后重启或刷新 Antigravity，即可看到 `plan-and-verify`（v0.4.0）的三个技能：
 
 - **`plan-split`**：实查基线后拆分组与任务，产出 `TASK.md`、不可改验收脚本与 `.tasks/INDEX.md`；生成 `group.json` 并调用 `taskhub create-group --file ...` 注册为 `staged`。
 - **`rescue-patch`**：按 `Task ID` 定位熔断任务，写入 `PATCH.md` 并更新 `.tasks/INDEX.md`，随后调用 `taskhub request-rework <TaskID> --patch ... --reason ...` 唤醒对应执行会话。
@@ -245,7 +245,50 @@ TaskHub 明确区分两条授权通道，二者互不继承：
 - **`escalated` 人工处置**：在看板中点击置顶的红色「需人工处理」任务，可在抽屉查看事件时间线、审批历史、`PATCH.md` 与 `delivery_report.md`；`escalated` 任务提供「放行重试」「终止任务」「复制集成枝合并命令」等人工操作。对应 CLI 为 `taskhub resolve-escalation <TaskID> --action retry|cancel --reason ...`。
 - **集成枝保护主分支**：任务组集成枝为 `taskhub/<GroupID>`，主分支在整个托管周期内不被自动修改；整组终验完成后由人工审查合入。
 
-## 10. 开发验证
+## 10. v1.1 渐进门控推送、自由发消息与活文档问题账本
+
+### 10.1 渐进门控推送（`gated` / `add-task` / `dispatch`）
+
+- 任务组默认 `dispatch_mode: "gated"`（可在 `group.json` 显式配置，也支持 `"auto"` 自动派发）：下游 `ready` 任务不会自动开树，必须等架构师确认上一波已合入集成枝、基线干净后显式推送：
+
+  ```bash
+  # 活跃组动态追加后续波次任务（仅落库与事件，不自动开树）
+  taskhub add-task <GroupID> --file .tasks/<GroupID>-<slug>/<TaskID>-<slug>/task.json
+  # 也可用 --task-id/--title/--task-dir/--depends-on 直接追加
+  taskhub add-task <GroupID> --task-id G002-T03 --title "..." --task-dir .tasks/... --depends-on G002-T02
+  # 确认基线干净后，显式派发下一波就绪任务（或只推单个任务）
+  taskhub dispatch <GroupID>
+  taskhub dispatch <GroupID> --task <TaskID>
+  ```
+
+- 每次派发都会记录链式提交：`effective_base_commit`（集成枝当前 HEAD，串联上游 `merge_commit`）与任务 `merge_commit`；任务卡片、抽屉与交付报告均展示 `Effective Base Commit` / `Merge Commit`，可从任一任务回溯「从哪一版开工」。
+
+### 10.2 架构师自由发消息（`taskhub send`）
+
+- 架构师可在执行期间向执行端发送自由对话指令，不改变任务状态：
+
+  ```bash
+  taskhub send <TaskID> --message "请按 ISS-01 在已批准清单内修正" --issues ISS-01
+  taskhub send <TaskID> --file .tasks/<...>/DIRECTIVE.md --mode session
+  ```
+
+- 投递模式：`auto`（默认，优先活跃 `watch`，否则直推已绑定会话）、`session`（强制注入用户对话）、`watch`（只走任务 SSE 事件）。消息会以 `architect_message` 事件进入时间线，并自动附带已批准文件清单与授权边界提醒（清单内可直接改，清单外新文件先 `submit-plan` 补申）。
+
+### 10.3 统一活文档 `delivery_report.md` 与问题账本
+
+- 执行端在主仓 `<repo>/<task_dir>/delivery_report.md` 维护统一 5 区块活文档，其中问题登记表位于 `<!-- taskhub:issues:start -->` / `<!-- taskhub:issues:end -->` 锚点块内，由 TaskHub 与 SQLite `task_issues` 双向同步；
+- 架构师/执行端可用 CLI 与网页控制台登记、查询与解决 `ISS-xx` 问题：
+
+  ```bash
+  taskhub issue add <TaskID> --severity blocker --location core/x.go:12 --summary "..."
+  taskhub issue list <TaskID> --status open
+  taskhub issue resolve <TaskID> <ISS-01> --resolution "已在当前清单内修复"
+  taskhub report <TaskID>       # 读取交付报告与问题账本
+  ```
+
+- Web 控制台升级：任务组卡片展示 `dispatch_mode` 徽章与「推送就绪任务」按钮；任务卡片展示 `Effective Base` / `Merge Commit` 与未处理问题提示；详情抽屉新增「直接给执行会话发消息」与「未处理问题登记表（Issues）」，支持网页登记问题、一键标记已解决并实时刷新 `delivery_report.md` 只读预览。
+
+## 11. 开发验证
 
 ```bash
 # 构建脚本、安装脚本 dry-run 与校验和自测
@@ -256,7 +299,7 @@ python3 scripts/test_scripts.py
 node --test plugins/dsh-taskhub-bridge/test/bridge.test.mjs
 ```
 
-## 11. 常见问题
+## 12. 常见问题
 
 - **`taskhub: command not found`**：确认 `~/.local/bin`（Windows 为 `%USERPROFILE%\.local\bin`）已加入 PATH，或直接使用完整路径运行。
 - **插件安装失败**：`dsh plugin --profile <web|desktop> add` 的路径必须指向存在 `package.json`、`cordis.patch.yml` 与 `lib/index.js` 的 `plugins/dsh-taskhub-bridge` 目录；复制脚本打印的绝对路径。

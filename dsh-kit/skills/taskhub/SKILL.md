@@ -39,10 +39,13 @@ description: TaskHub 托管任务执行 skill。当对话由 TaskHub 桥接插�
 
 ```bash
 taskhub start-group G001        # 校验 DAG 无环、建集成枝 taskhub/G001、按前置全 done 动态开窗
+taskhub add-task G001 --file .tasks/G001-<slug>/G001-T02-task.json   # gated 组动态追加后续波次任务（仅落库，不自动开树）
+taskhub dispatch G001           # gated 门控：确认上游已合入集成枝、基线干净后显式推送下一波就绪任务
 ```
 
 - 开跑前把任务拆成「Agent 执行」与「人工操作」两类，人工操作不进审批链。
 - `start-group` 返回 `blocked` 说明存在未完成前置：**不要强推**，等上游 `done` 后重跑。
+- `gated` 模式下 `ready` 下游任务不会自动开窗：必须等架构师显式 `taskhub dispatch <GroupID>`（或单任务 `--task <TaskID>`）才开树；`add-task` 只追加记录与依赖，不会绕过门控。
 - 执行器侧不要自己调 `start-group`。
 
 ## 3. 同级任务对话标准闭环（严格按序，每步只做一件事）
@@ -117,6 +120,16 @@ taskhub watch <TaskID> --since-seq <N> --timeout 3600
 
 - 交付报告与 `.dsh/` 记录落盘 → 在对话里回一段简短总结（改了什么、验证结果、回滚方式）。
 - 关单由 Architect 的 `approve-delivery` 触发自动合入 `taskhub/<GroupID>`；执行器**不要**自己合并、不要切分支、不要 `git commit`。
+
+## 3.1 响应架构师自由消息（`architect_message` / 直接对话指令）
+
+托管会话在后台 `watch` 或注入的用户对话里可能收到 `architect_message` 事件（由 `taskhub send` 发出，消息本身**不改变任务状态**）。收到后按以下边界处理：
+
+- **A3 授权边界**：仅当本次调整落在已批准的 `approved_scope`（原批准文件清单）内，才可直接修改并原地更新主仓 `delivery_report.md`；凡需改动清单外新文件，必须先回步骤 3 补交 `taskhub submit-plan` 获批后再动手，严禁借自由消息擅自扩大改动面。
+- **按关联问题处理**：消息正文自带「已批准文件清单 + 授权边界」提醒与 `issue_ids`，逐项回应关联 `ISS-xx`；不要把自由消息当成新的审批单或 `approval_id`。
+- **活文档维护（5 区块）**：主仓 `<repo>/<task_dir>/delivery_report.md` 必须持续维护为统一双向活文档——① 元信息与链式 `Effective Base Commit` / `Merge Commit`；② 执行结果与改动/实测清单；③ `<!-- taskhub:issues:start --> ... <!-- taskhub:issues:end -->` 未处理问题登记表；④ 多轮修订日志 `Rev 1`/`Rev 2`…；⑤ 回滚方式与过程留档路径。每轮修订**原地更新**该文件，严禁另起新报告文件。
+- **标记已解决**：已修复项调用 `taskhub issue resolve <TaskID> <ISS-xx> --resolution "<处理说明>"` 标为 `resolved`；**严禁覆盖或删除架构师登记的未处理问题行**（锚点块由 TaskHub 自动同步）。
+- **协作纪律**：凡落在 `TASK.md` 允许范围与明确目标内的常规工程细节（如补自测、同步文档版本号），不得停下向人工提问，直接按稳妥默认值写入方案送审或记入 `delivery_report.md` 问题表；只有真正遇到规格冲突/越界阻塞时才提问，托管模式下发给架构师裁决（写进计划摘要或登记 blocker 问题），不打断人工。
 
 ## 4. 断联降级三态（绝不回滚）
 

@@ -32,12 +32,23 @@ taskhub watch-group <GroupID> --role architect
    - 合规 → `taskhub approve-plan <TaskID> --reason "<放行依据>"` 放行；
    - 偏题、超范围、遗漏护栏或验收要求 → `taskhub reject-plan <TaskID> --reason "<打回原因>"` 打回并说明原因。
 2. **`pending_verify`（第二道闸门：独立终验）**：
+   - 先读主仓 `delivery_report.md`（或 `taskhub report <TaskID>`），核对链式 `Effective Base Commit` / `Merge Commit`、执行端自述与验收证据；
    - 直接在任务隔离的 `worktree_path` 复跑裁判脚本与护栏 diff 审查（核对 `Base Commit`、禁改清单和越界文件）；
+   - 扫描/审阅发现的任何未处理问题（含非阻塞建议）统一用 `taskhub issue add <TaskID> --severity <blocker|suggestion|deferred> --location <位置> --summary "<问题>"` 登记进活文档；
+   - 需要执行端调整时，支持用 `taskhub send <TaskID> --message "<调整指令>" --issues ISS-01` 直接发自由对话指令（遵循「原批准清单内直改、触碰清单外新文件先补交 `submit-plan`」授权边界）；
    - 通过 → `taskhub approve-delivery <TaskID> --summary "<终验摘要>"`，由核心自动合入集成枝并解锁下游；
    - 不通过 → 在任务目录写入 `PATCH.md`，并调用 `taskhub request-rework <TaskID> --patch <PATCH.md 路径> --reason "<返工原因>"`。
 3. **`escalated` 或业务需求冲突**：
    - 同一任务计划打回或终验返工 **> 3 次**触发 `escalated`，或出现需求冲突时，**立刻停下**，不要自动放行或继续打回；
    - 向用户列明 `TaskID`、触发原因、证据与可选处置，交由人工拍板。
+4. **渐进推送下一波（`gated` 模式）**：
+   - 确认上游已合入集成枝、基线干净后，再调 `taskhub dispatch <GroupID>` 渐进推送下一波后置任务（单任务可用 `taskhub dispatch <GroupID> --task <TaskID>`）；
+   - 活跃组需要追加后续波次任务时用 `taskhub add-task <GroupID> --file <task.json>`（或 `--task-id/--title/--task-dir/--depends-on`），追加只落库不自动开树，不要绕过门控提前开窗。
+
+### 架构师侧协作纪律（v1.1）
+
+- 凡落在 `TASK.md` 允许范围与明确目标内的常规工程细节（如补自测、同步文档版本号），执行端不得停下向人工提问，直接按稳妥默认值写入方案送审，或记入 `delivery_report.md` 问题表；
+- 只有真正遇到规格冲突/越界阻塞时才提问，托管模式下发给架构师裁决（写进计划摘要或登记 blocker 问题），不打断人工。
 
 > 托管事件处理与下面的独立终验步骤共享同一套证据标准；`watch-group` 超时或无事件时保持现状，不回滚已有成果。
 

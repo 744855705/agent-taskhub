@@ -125,13 +125,24 @@ func (s *Server) handleTaskDetail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_path", err.Error())
 		return
 	}
+	// issues 与链式提交是 v1.1 抽屉首页必需的只读字段：抽屉一次取全后
+	// 才能同时渲染「未处理问题登记表」与 Effective Base / Merge Commit，
+	// 避免首屏再发一轮 /issues 请求造成闪烁。
+	issues, err := s.engine.ListIssues(ctx, task.TaskID, "")
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":              true,
-		"task_id":         task.TaskID,
-		"events":          events,
-		"approvals":       approvals,
-		"patch":           patch,
-		"delivery_report": report,
+		"ok":                    true,
+		"task_id":               task.TaskID,
+		"events":                events,
+		"approvals":             approvals,
+		"patch":                 patch,
+		"delivery_report":       report,
+		"issues":                issues,
+		"effective_base_commit": effectiveBaseCommit(group, task),
+		"merge_commit":          task.MergeCommit,
 	})
 }
 
