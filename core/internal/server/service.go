@@ -182,6 +182,7 @@ func (s *Server) launchPayload(group *model.Group, task *model.Task) ([]byte, er
 		"task_id":               task.TaskID,
 		"group_id":              task.GroupID,
 		"title":                 firstNonEmpty(task.Title, task.TaskID),
+		"repo_path":             group.RepoPath,
 		"worktree_path":         task.WorktreePath,
 		"branch_name":           task.BranchName,
 		"seq":                   task.LastSeq,
@@ -207,8 +208,9 @@ func (s *Server) launchTask(ctx context.Context, group *model.Group, task *model
 func (s *Server) launchPrompt(task *model.Task, group *model.Group) string {
 	return fmt.Sprintf("你是 TaskHub 托管的执行器会话，负责任务 %s（组 %s｜%s）。\n\n"+
 		"作业面：\n"+
-		"- Effective Base Commit: %s\n"+
-		"- worktree_path: %s\n"+
+		"- 锚定主工作区 repo_path: %s（本会话归属主工作区以共用项目记忆，但业务代码严禁改动主仓工作树）\n"+
+		"- Effective Base Commit: %s（以此为当前任务真实基线）\n"+
+		"- 隔离代码目录 worktree_path: %s（所有代码改动与测试均必须在此目录内执行）\n"+
 		"- 主仓 TASK.md: %s\n"+
 		"- 主仓 delivery_report.md: %s\n\n"+
 		"请先加载 taskhub skill，然后依次执行：\n"+
@@ -220,6 +222,7 @@ func (s *Server) launchPrompt(task *model.Task, group *model.Group) string {
 		"交付报告约定：完成时以及此后的每次调整，都必须就地更新主仓 %s"+
 		"（不要只写 worktree 内的副本，架构师与执行端共用这一份真值文件）。",
 		task.TaskID, group.GroupID, firstNonEmpty(group.Title, "-"),
+		group.RepoPath,
 		effectiveBaseCommit(group, task), task.WorktreePath,
 		repoTaskFilePath(group, task, taskFileName),
 		repoTaskFilePath(group, task, deliveryReportFileName),
