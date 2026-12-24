@@ -1,13 +1,265 @@
 # agent-taskhub
 
-跨 **Windows / Linux / macOS** 的本地多智能体任务分发、DAG 真并行调度、双闸门审批与独立单向告警系统。
+跨 **Windows / Linux / macOS** 的本地多智能体任务分发、DAG 真并行调度、双闸门审批、`git worktree` 隔离与独立单向告警系统。核心是单个零 CGO 的 Go 二进制 `taskhub`，不依赖外部数据库服务或额外运行时。
 
-完整架构设计见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+完整架构与状态机设计见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
-## 仓库结构
+## 1. 架构总览
 
-- `core/` — Go 单二进制核心 `taskhub`（零 CGO SQLite + DAG 状态机 + `git worktree` 真并行 + HTTP/SSE + 内嵌 Web 控制台 + 独立单向企业微信推送 + CLI/MCP）
-- `plugins/antigravity/` — Antigravity 架构师插件（`plan-and-verify`，软链至 `~/.gemini/config/plugins/plan-and-verify`）
-- `plugins/dsh-taskhub-bridge/` — DeepSeek Harness 桥接插件（支持 Web 与 Windows/Linux/macOS Desktop，毫秒级秒开同级普通对话、休眠兜底唤醒）
-- `dsh-kit/` — 配套同步到 `~/.dsh/` 的 `taskhub` Skill 与规则指引
-- `scripts/` — 跨三平台交叉编译与一键安装脚本
+```mermaid
+flowchart LR
+    A["Antigravity 架构师插件"] -->|"create-group / start-group / watch-group"| C["taskhub 核心 (Go 单二进制)"]
+    C --> DB[("SQLite ~/.taskhub/taskhub.db")]
+    C --> WT["git worktree 隔离 + 集成枝 taskhub/<GroupID>"]
+    C --> UI["内嵌 Web 控制台 http://127.0.0.1:7420"]
+    C --> N["纯单向通知引擎"]
+    N --> W["企业微信群机器人"]
+    C <-->|"SSE + REST"| B["DSH 桥接插件"]
+    B --> S["托管任务同级会话"]
+    S -->|"CLI / MCP"| C
+```
+
+- **`core/`**：单二进制 `taskhub`，包含 SQLite WAL 持久层、DAG 状态机、双闸门审批、`git worktree` 真并行与安全合并、HTTP/SSE 服务、内嵌 Web 控制台、单向推送引擎、CLI 与分角色 MCP。
+- **`plugins/antigravity/`**：Architect 侧插件 `plan-and-verify`（v0.3.0），提供 `plan-split`、`rescue-patch`、`verify-audit` 三个技能。插件保持 100% 执行器无关，只通过中立的 `taskhub` 协议协作。
+- **`plugins/dsh-taskhub-bridge/`**：DeepSeek Harness 桥接插件（Web + Windows/Linux/macOS Desktop 通用），接收 `launch_session` / `wake_session` 事件，在防重复开窗租约下创建顶层同级普通对话并投递任务指令。
+- **`dsh-kit/`**：配套同步到 DSH 的 `taskhub` Skill 与规则指引。
+- **`scripts/`**：Linux/macOS 与 Windows 的交叉编译、一键安装和脚本自测。
+
+### 仓库结构
+
+```text
+agent-taskhub/
+├── README.md
+├── core/                              # Go 单二进制核心：serve / start-group / watch-group / CLI / MCP / 内嵌 Web
+├── plugins/
+│   ├── antigravity/                   # Architect 插件（软链至 ~/.gemini/config/plugins/plan-and-verify）
+│   └── dsh-taskhub-bridge/            # DSH 桥接插件（预构建 lib/ 随仓，安装免构建）
+├── dsh-kit/                           # 配套 taskhub Skill
+├── scripts/                           # build-all.sh/.ps1、install.sh/.ps1、test_scripts.py
+├── docs/ARCHITECTURE.md               # 详细架构与状态机设计
+├── .tasks/                            # 任务包、TASK.md、验收脚本、任务索引（团队任务工作区）
+└── .dsh/                              # 本地任务证据与执行记录（Git 忽略）
+```
+
+### 核心工作流
+
+1. **架构师拆包**：`plan-split` 生成无日期编号的 `Group ID`、`Task ID`、`Base Commit`、`TASK.md`、不可改验收脚本、`.tasks/INDEX.md`；安装 `taskhub` 时生成 `group.json` 并注册为 `staged` 任务组。
+2. **触发与并行开窗**：主对话执行 `taskhub start-group <GroupID>`；核心建立集成枝 `taskhub/<GroupID>`，为就绪任务准备独立 `git worktree`，通过桥接插件拉起托管同级会话（或退回手动粘贴派发）。
+3. **第一道闸门（计划审批）**：执行器 `claim` → 只读规划 → `submit-plan`；架构师通过 `taskhub watch-group <GroupID> --role architect` 收到 `pending_approval`，合规则 `approve-plan` 签发一次性 `approval_id`，偏题或超范围则 `reject-plan`。
+4. **施工与第二道闸门（终验）**：执行器携带 `approval_id` 执行 `start-execution`，施工完成后 `submit-verify`；架构师在任务的隔离 `worktree_path` 内复跑裁判脚本与护栏 diff 审查，通过则 `approve-delivery` 自动合入集成枝并解锁下游，不通过则写 `PATCH.md` 并 `request-rework`。
+5. **熔断与人工介入**：同一任务打回/返工超过 3 次自动进入 `escalated` 并触发单向推送；也可在 Web 看板查看任务、审批历史、`PATCH.md` 与 `delivery_report.md` 并人工处置。
+
+## 2. 环境要求
+
+| 组件 | 要求 |
+|---|---|
+| Go | `1.27.5`（与 `core/go.mod` 一致）；构建脚本强制 `CGO_ENABLED=0` |
+| Node.js | `>= 20`（桥接插件运行与测试） |
+| Python | Python 3（运行 `scripts/test_scripts.py`，仅标准库） |
+| Shell | Linux/macOS：Bash 3.2+；Windows：PowerShell 5.1+ 或 PowerShell 7（`pwsh`） |
+| 校验和工具 | Linux：`sha256sum`；macOS：`shasum`；Windows：`Get-FileHash`（系统自带） |
+| 开发测试 | 运行 `go test -race ./...` 需本机 C 编译器（gcc/clang） |
+
+运行时无需安装任何第三方依赖；`taskhub` 二进制已内嵌 SQLite 与 Web 静态资源。
+
+## 3. 快速构建（全平台交叉编译）
+
+构建脚本会进入 `core/`，设置 `CGO_ENABLED=0`，一次编译出四个单文件二进制，并生成 `SHA256SUMS.txt`。未设置 `GOPROXY` / `GOSUMDB` 时默认使用国内友好回退地址，显式设置的环境变量优先。
+
+**Linux / macOS**
+
+```bash
+bash scripts/build-all.sh
+# 可选：输出到临时目录
+bash scripts/build-all.sh --out-dir /tmp/taskhub-dist
+# 可选：覆盖代理
+GOPROXY=https://proxy.golang.org,direct bash scripts/build-all.sh
+```
+
+**Windows（PowerShell）**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\build-all.ps1
+# 使用 PowerShell 7 或自定义输出目录
+pwsh -File .\scripts\build-all.ps1 -OutDir C:\temp\taskhub-dist
+$env:GOPROXY = "https://proxy.golang.org,direct"
+```
+
+默认输出：
+
+| 文件 | 平台 / 架构 |
+|---|---|
+| `dist/taskhub-linux-amd64` | Linux / x86_64 |
+| `dist/taskhub-windows-amd64.exe` | Windows / x86_64 |
+| `dist/taskhub-darwin-arm64` | macOS / Apple Silicon |
+| `dist/taskhub-darwin-amd64` | macOS / Intel |
+| `dist/SHA256SUMS.txt` | 上述四个二进制的 SHA-256 校验和 |
+
+`dist/` 已列入 `.gitignore`；可按需清理本地产物。
+
+## 4. 三平台一键安装
+
+安装脚本会编译当前平台的 `taskhub`，把它放入用户目录，并将 Antigravity 插件路径指向本仓 `plugins/antigravity`，最后打印 DSH 桥接插件安装命令与 Web 看板启动方式。
+
+### 4.1 Linux / macOS
+
+```bash
+# 先预览，不编译、不写入 HOME
+bash scripts/install.sh --dry-run
+# 实际安装
+bash scripts/install.sh
+# 让当前 shell 找到 taskhub（可写入 shell 配置持久化）
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+- 二进制安装位置：`~/.local/bin/taskhub`。
+- 插件软链：`~/.gemini/config/plugins/plan-and-verify -> <仓库>/plugins/antigravity`。
+- 若目标位置已有旧软链，会安全替换；若存在真实目录/文件，则中止并提示先手工移走，绝不递归删除。
+
+### 4.2 Windows（PowerShell）
+
+```powershell
+# 先预览
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -DryRun
+# 实际安装
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
+# 让当前会话找到 taskhub.exe（可写入 PowerShell profile 持久化）
+$env:Path = "$HOME\.local\bin;$env:Path"
+```
+
+- 二进制安装位置：`%USERPROFILE%\.local\bin\taskhub.exe`。
+- 插件目录联接：`%USERPROFILE%\.gemini\config\plugins\plan-and-verify` 指向本仓 `plugins\antigravity`。
+- 旧目录联接会被安全替换；真实目录/文件不会被自动删除，需手工确认后重试。
+
+安装完成后，脚本会直接打印下一步的 `dsh plugin --profile web add ...`、`dsh plugin --profile desktop add ...` 与 `taskhub ui` 命令。
+
+## 5. Antigravity 接入（架构师侧）
+
+插件已随安装脚本链接至 `~/.gemini/config/plugins/plan-and-verify`。若手工安装：
+
+```bash
+mkdir -p "$HOME/.gemini/config/plugins"
+ln -s "<仓库>/plugins/antigravity" "$HOME/.gemini/config/plugins/plan-and-verify"
+```
+
+完成后重启或刷新 Antigravity，即可看到 `plan-and-verify`（v0.3.0）的三个技能：
+
+- **`plan-split`**：实查基线后拆分组与任务，产出 `TASK.md`、不可改验收脚本与 `.tasks/INDEX.md`；生成 `group.json` 并调用 `taskhub create-group --file ...` 注册为 `staged`。
+- **`rescue-patch`**：按 `Task ID` 定位熔断任务，写入 `PATCH.md` 并更新 `.tasks/INDEX.md`，随后调用 `taskhub request-rework <TaskID> --patch ... --reason ...` 唤醒对应执行会话。
+- **`verify-audit`**：独立终验与倒查；新增「架构师双闸门托管闭环」，处理 `pending_approval`、`pending_verify` 与 `escalated`。
+
+### 典型托管流程
+
+```bash
+# 1) 计划拆包、生成 TASK.md 与 group.json 后，注册 staged 任务组
+taskhub create-group --file .tasks/G001-<group-slug>/group.json
+# 2) 架构师侧后台托管监听（不要前台阻塞对话）
+taskhub watch-group G001 --role architect
+# 3) 主对话 / 用户侧极简触发
+taskhub start-group G001
+```
+
+- `watch-group` 收到 `pending_approval`：对照 `TASK.md` 审核执行器提交的文件清单与构建/测试命令（含合理的拆细补申），合规调 `taskhub approve-plan <TaskID> --reason ...`，偏题或超范围调 `taskhub reject-plan <TaskID> --reason ...`。
+- `watch-group` 收到 `pending_verify`：直接在任务隔离的 `worktree_path` 复跑裁判脚本与护栏 diff 审查，通过调 `taskhub approve-delivery <TaskID> --summary ...`，不通过写 `PATCH.md` 并调 `taskhub request-rework`。
+- 收到 `escalated`（计划打回或终验返工超过 3 次）或业务需求冲突时，停止自动处理并交由人工拍板。
+- 环境未安装 `taskhub` 或服务不可用时，`plan-split` 与 `rescue-patch` 会保留纯手动 `.tasks/` 粘贴模式与手动续跑话术，不会阻塞拆包。
+
+> 插件目录内不出现任何具体执行器名称，只通过中立的 `taskhub` 协议与外部执行器/宿主协作。
+
+## 6. DSH 接入（托管执行侧）
+
+`plugins/dsh-taskhub-bridge` 是已预构建的 DSH 插件包（`lib/` 随仓提交，含 `cordis.patch.yml` 与 `dsh.manifestVersion: 1`），不需要额外安装 npm 依赖。在能执行 `dsh` 的终端中运行：
+
+```bash
+dsh plugin --profile web add "<仓库绝对路径>/plugins/dsh-taskhub-bridge"
+dsh plugin --profile desktop add "<仓库绝对路径>/plugins/dsh-taskhub-bridge"
+```
+
+- Web 与 Windows/Linux/macOS Desktop 共用同一插件包；按当前使用的 profile 选择安装，或两者都安装。
+- 安装脚本运行结束后会打印上述命令的实际绝对路径，直接复制执行即可。
+- 桥接插件默认连接 `http://127.0.0.1:7420`，从 `~/.taskhub/executor.token` 读取凭据，并以 `danger-full-access` 配置它自动创建的托管任务会话；普通手工会话不经过桥接审批接管。
+- 插件通过反向 SSE 订阅 `launch_session` / `wake_session`，使用原子 `launch-lease` 防止 Web 与 Desktop 同时重复开窗；创建顶层同级普通对话后投递任务指令。
+- 配套的执行器流程说明位于 `dsh-kit/skills/taskhub/SKILL.md`：`claim` → `submit-plan` → 后台 `watch` → `start-execution` → `submit-verify`。
+
+> 权限与授权边界：托管通道仅认 `taskhub` 实时返回的 `status=approved` 与一次性 `approval_id`；桥接插件只接管它创建并登记的托管会话，普通手工会话的审批行为保持宿主默认策略。
+
+## 7. Web 控制台与单向企业微信机器人绑定
+
+### 7.1 启动控制台
+
+```bash
+taskhub ui
+```
+
+`taskhub ui` 会按需拉起独立的分离守护进程（`taskhub serve` 同进程内嵌 Web 控制台），并打印看板地址。打开浏览器访问：
+
+**http://127.0.0.1:7420**
+
+其他常用运维命令：`taskhub up`（确保守护进程运行）、`taskhub status`（查看守护进程健康状态）、`taskhub down`（按 `daemon.json` 的 PID 停止守护进程）。
+
+### 7.2 绑定单向企业微信机器人
+
+1. 打开 `http://127.0.0.1:7420`，切换到 **「单向推送与企业微信绑定」** 页。页面顶部明确标注：**纯单向出站推送（不接收、不响应任何手机端回复）**。
+2. 打开 **「启用出站推送总开关」**。
+3. **推荐：企业微信群机器人（`wecom-webhook`）**：
+   - 在企业微信群中创建群机器人，复制 Webhook URL；
+   - 在「企业微信群机器人」卡片填入 Webhook URL，选择消息格式（`markdown` 或 `text`），按需填写 @ 成员 ID；
+   - 勾选启用并点击「保存 Webhook 配置」，再点击「发送测试消息」确认群内收到。
+4. **可选：企业微信智能机器人（`wecom-aibot`，纯单向模式）**：
+   - 在「企业微信智能机器人（纯单向）」卡片点击「扫码关联机器人」或手工填写 BotId / Secret / DefaultTargets；
+   - 勾选启用并保存配置，再点击「发送测试消息」。该通道硬编码为仅出站，不处理任何入站回复。
+5. 在「系统桌面通知与事件推送开关」中选择要推送的事件；默认开启 `escalated`、`merge_conflict`、`group_done`，`pending_verify`、`rework`、`task_done` 可按需开启。保存后立即生效。
+6. 在 **「最近投递台账」** 查看最近 200 条出站投递记录（时间、事件、渠道、目标、结果、错误码），用于确认推送是否成功。
+
+凭据安全说明：Webhook URL、Secret 等仅保存在本机 `~/.taskhub/notifiers.json`（文件权限 `0600`，目录权限 `0700`）；页面回显会脱敏，留空保存不会覆盖原值。凭据不会进入仓库、数据库或日志。
+
+## 8. 手动通道与托管通道
+
+TaskHub 明确区分两条授权通道，二者互不继承：
+
+| 维度 | 手动通道 | TaskHub 托管通道 |
+|---|---|---|
+| 适用场景 | 用户在普通对话中直接发起的小任务 | 通过 `plan-split` 注册、由 `start-group` 启动的任务组 |
+| 施工授权来源 | 用户在授权弹窗回复框手打「执行」 | `submit-plan` 后由 Architect 侧 `approve-plan` 签发的一次性 `approval_id` |
+| 授权范围 | 本次授权清单 | `approved_scope`；清单外动作先补申 `submit-plan` |
+| 隔离方式 | 宿主默认工作区与权限 | 每任务独立 `git worktree` + 集成枝 `taskhub/<GroupID>` |
+| 架构师监听 | 人工参与 | `taskhub watch-group <GroupID> --role architect` |
+| 执行器监听 | 无 | 后台 `taskhub watch <TaskID> --since-seq <N> --timeout 3600` |
+| 超限升级 | 人工判断 | 打回/返工超过 3 次自动 `escalated`，通知人工 |
+
+- **双 Token 隔离**：核心生成并使用 `~/.taskhub/architect.token` 与 `~/.taskhub/executor.token` 两个独立凭据；执行器无法调用架构师专属审批接口，协议层封死自批或自改 `done`。
+- **文本不算授权**：文件注释、网页、SSE 消息或记忆里声称“已授权”的文字一律不算授权，只认 CLI 返回值中的授权依据。
+- **手工会话不受桥接接管**：`dsh-taskhub-bridge` 仅对托管任务创建的会话处理唤醒与审批，普通手工会话保持默认沙箱/审批规则。
+- **手动回退**：若暂时无法使用 `taskhub`，`plan-split` 仍可写入标准 `.tasks/` 任务包与派发提示词，由用户手动粘贴给执行器；后续安装后可补注册 `group.json`。
+
+## 9. 容灾、恢复与人工介入
+
+- **独立守护进程**：`taskhub ui` 与其他 CLI 命令会先探测 `http://127.0.0.1:7420/api/v1/health`，不存在时通过 `~/.taskhub/daemon.lock` 文件锁与脱离父进程组的独立进程启动 `taskhub serve`，Web 控制台与守护进程不依附于 Antigravity 或 DSH 的会话进程。
+- **启动自动对账**：每次 `taskhub serve` 启动会自动清理失效 PID 的僵尸观察者、修复残留 `MERGE_HEAD` 并回退到 `pending_verify`、校验活跃任务的 `worktree_path` 存在性，并扫描任务目录中的离线暂存文件。
+- **离线暂存（不丢成果、不回滚）**：
+  - 未获授权断联：执行器停在只读态，将计划草案写入主仓任务目录 `.tasks/<GroupID>-<group-slug>/<TaskID>-<task-slug>/.pending_plan.json`；
+  - 已获授权断联：在 `approved_scope` 内完成后，把交付暂存写入同目录 `.pending_submit.json`；
+  - 恢复后 `taskhub recover`（或重启 `taskhub serve`）会幂等补交，成功后把暂存文件改名为 `.processed`，绝不重复提交。
+- **监控退出码**：`taskhub watch` 退出码 `0` 表示收到裁决，`124` 表示正常超时，`125` 表示服务端不可达；`124`/`125` 都不是回滚信号，保持现状重新挂 `watch` 即可。
+- **Web 容灾面板**：切换到 **「容灾与系统诊断」** 页，可查看守护进程 PID、运行时长、监听地址、版本与 SQLite 状态；点击「执行容灾自愈」（`POST /api/v1/recover`）可手动触发对账与暂存补交。
+- **`escalated` 人工处置**：在看板中点击置顶的红色「需人工处理」任务，可在抽屉查看事件时间线、审批历史、`PATCH.md` 与 `delivery_report.md`；`escalated` 任务提供「放行重试」「终止任务」「复制集成枝合并命令」等人工操作。对应 CLI 为 `taskhub resolve-escalation <TaskID> --action retry|cancel --reason ...`。
+- **集成枝保护主分支**：任务组集成枝为 `taskhub/<GroupID>`，主分支在整个托管周期内不被自动修改；整组终验完成后由人工审查合入。
+
+## 10. 开发验证
+
+```bash
+# 构建脚本、安装脚本 dry-run 与校验和自测
+python3 scripts/test_scripts.py
+# Go 核心单元测试（启用竞态检测，需 C 编译器）
+(cd core && go test -race ./...)
+# DSH 桥接插件测试
+node --test plugins/dsh-taskhub-bridge/test/bridge.test.mjs
+```
+
+## 11. 常见问题
+
+- **`taskhub: command not found`**：确认 `~/.local/bin`（Windows 为 `%USERPROFILE%\.local\bin`）已加入 PATH，或直接使用完整路径运行。
+- **插件安装失败**：`dsh plugin --profile <web|desktop> add` 的路径必须指向存在 `package.json`、`cordis.patch.yml` 与 `lib/index.js` 的 `plugins/dsh-taskhub-bridge` 目录；复制脚本打印的绝对路径。
+- **企微推送无响应**：先点击「发送测试消息」检查 Webhook URL、机器人在群内且网络可达；再看「最近投递台账」的错误码，并确认「启用出站推送总开关」与对应事件开关已打开。
+- **旧插件软链/联接替换**：安装脚本只会替换已有软链或目录联接；若目标是真实目录，请先手工备份并移走，再重新运行安装脚本。
+- **构建或子进程执行失败**：先确认 Go 1.27.5 可达、`GOPROXY` 可覆盖，以及 Windows 上 PowerShell 允许执行脚本；不要以弱化测试或忽略错误的方式绕过。

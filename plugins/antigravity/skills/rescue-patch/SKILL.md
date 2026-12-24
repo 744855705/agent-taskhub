@@ -4,9 +4,10 @@ description: >-
   Diagnose a blocked or failing external coding executor using minimal tokens
   from its Task ID (e.g. G001-T02), handoff card, failure log, or current git diff,
   then write a concise targeted PATCH.md inside the task directory, update
-  .tasks/INDEX.md, and output a 1-line copy-paste resume prompt. Use this skill
-  when an external executor hits a circuit breaker, fails tests repeatedly,
-  reports a spec conflict, or gets stuck mid-task.
+  .tasks/INDEX.md, and when the neutral taskhub CLI is available notify observers
+  and wake the matching executor session with request-rework. Output a 1-line
+  copy-paste resume prompt. Use this skill when an external executor hits a circuit
+  breaker, fails tests repeatedly, reports a spec conflict, or gets stuck mid-task.
 ---
 
 # Rescue & Patch：极低额度熔断救场
@@ -37,7 +38,17 @@ description: >-
 
 随后在 `.tasks/INDEX.md` 中将该 `Task ID` 的状态更新为 `patched`（不删历史行）。
 
-### 4. 输出 1 句可直接粘贴的续跑话术
+### 4. 同步通知观察者并唤醒执行会话（`taskhub` 可用时）
+在 `PATCH.md` 已写入且 `.tasks/INDEX.md` 已更新后，调用：
+
+```bash
+taskhub request-rework <TaskID> --patch .tasks/<group-dir>/<task-dir>/PATCH.md --reason "<一句话返工原因>"
+```
+
+- 该命令通知观察者，并由托管链路唤醒对应执行会话读取 `PATCH.md`；`--patch` 必须指向真实存在的 `PATCH.md`。
+- 若 `taskhub` 未安装、服务不可达或当前任务状态不允许返工：记录真实报错，保留第 5 节的**手动粘贴续跑话术**作为回退；不要回滚已完成且无问题的改动，也不要伪造状态。
+
+### 5. 输出 1 句可直接粘贴的续跑话术
 给用户简短说明根因（≤5 行），并给出可直接发回给执行器原会话的 1 句话：
 
 ```text

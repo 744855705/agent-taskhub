@@ -1,14 +1,15 @@
 {
   "name": "plan-and-verify",
-  "displayName": "Plan & Verify · 规划拆包与验收",
-  "version": "0.2.0",
-  "description": "High-leverage architect-executor workflow: decompose requirements into base-commit-anchored task groups (G001) and sequential task IDs (G001-T01) with zero-ambiguity specs, immutable acceptance judges, .tasks/INDEX.md reverse-lookup ledger, minimal-token blocker rescue, and independent audit.",
-  "homepage": "https://github.com/744855705/plan-and-verify",
-  "repository": "https://github.com/744855705/plan-and-verify",
+  "displayName": "Plan & Verify · 规划拆包、双闸门托管与独立终验",
+  "version": "0.3.0",
+  "description": "Executor-agnostic architect workflow: decompose requirements into base-commit-anchored task groups (G001) and sequential task IDs (G001-T01) with zero-ambiguity specs, immutable acceptance judges, a .tasks/INDEX.md reverse-lookup ledger, taskhub-compatible staged group registration, dual-gate approval hosting (plan approval plus independent delivery verification), minimal-token blocker rescue with PATCH.md, and escalation handoff.",
+  "homepage": "https://github.com/744855705/agent-taskhub",
+  "repository": "https://github.com/744855705/agent-taskhub",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "帮我拆解这个需求，按新任务组（Group ID + Task ID）产出高精度 TASK.md、不可改验收脚本并登记 .tasks/INDEX.md",
-    "外部执行器在 G001-T01 触发熔断，这是它的交接卡/报错，帮我定位根因并出 PATCH.md",
-    "外部执行器已完成 G001-T01（或整组 G001），帮我独立复跑验收、核对护栏与核心 diff 并更新索引"
+    "帮我拆解这个需求，产出无日期编号的 Group ID / Task ID / Base Commit、高精度 TASK.md 与不可改验收脚本并登记 .tasks/INDEX.md；若已安装 taskhub，生成 group.json 并注册为 staged 任务组",
+    "以架构师身份托管监听任务组 G001 的双闸门事件：收到 pending_approval 时对照 TASK.md 审批计划，收到 pending_verify 时在隔离 worktree 独立复跑裁判与护栏审查并终验",
+    "外部执行器在 G001-T01 触发熔断或终验返工，这是交接卡/报错，帮我定位根因、写 PATCH.md 并调用 taskhub 通知原会话返工",
+    "外部执行器已完成 G001-T01（或整组 G001），帮我独立复跑验收、核对护栏与核心 diff、更新索引并给出 PASS 或 REWORK 裁决"
   ]
 }

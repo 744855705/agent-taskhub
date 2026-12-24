@@ -6,13 +6,40 @@ description: >-
   Base Commit, or task directory: resolve via .tasks/INDEX.md, check Base Commit
   and immutable guardrail files for zero tampering, re-run acceptance and
   regression tests fresh, inspect core git diffs and delivery reports, update
-  .tasks/INDEX.md, and issue a clear PASS or REWORK verdict. Use this skill
-  whenever the user asks to verify, review, accept, or trace back a task or group.
+  .tasks/INDEX.md, and issue a clear PASS or REWORK verdict. Also covers the
+  architect-side taskhub watch-group dual-gate loop: approve or reject plans,
+  verify deliveries inside the task worktree_path, and hand escalations to a human.
+  Use this skill whenever the user asks to verify, review, accept, or trace back
+  a task or group.
 ---
 
 # Verify & Audit：独立终验、护栏审计与任务倒查
 
 你当前扮演**独立验收裁判（Verifier）**。**绝不轻信执行器的自述报告**——所有结论必须基于你亲自执行的命令、真实 `git diff` 与代码审读。
+
+## 架构师双闸门托管闭环
+
+当任务组通过 `taskhub` 注册并启动后，架构师侧在后台运行：
+
+```bash
+taskhub watch-group <GroupID> --role architect
+```
+
+（可用 `--since-seq <N>` 续接事件、`--timeout 3600`；应作为后台托管监听，不阻塞前台对话。）收到事件按以下规则处理：
+
+1. **`pending_approval`（第一道闸门：计划审批）**：
+   - 对照该任务 `TASK.md` 核查执行器提交的文件清单与构建/测试命令，包括执行过程中合理的拆细补申；
+   - 合规 → `taskhub approve-plan <TaskID> --reason "<放行依据>"` 放行；
+   - 偏题、超范围、遗漏护栏或验收要求 → `taskhub reject-plan <TaskID> --reason "<打回原因>"` 打回并说明原因。
+2. **`pending_verify`（第二道闸门：独立终验）**：
+   - 直接在任务隔离的 `worktree_path` 复跑裁判脚本与护栏 diff 审查（核对 `Base Commit`、禁改清单和越界文件）；
+   - 通过 → `taskhub approve-delivery <TaskID> --summary "<终验摘要>"`，由核心自动合入集成枝并解锁下游；
+   - 不通过 → 在任务目录写入 `PATCH.md`，并调用 `taskhub request-rework <TaskID> --patch <PATCH.md 路径> --reason "<返工原因>"`。
+3. **`escalated` 或业务需求冲突**：
+   - 同一任务计划打回或终验返工 **> 3 次**触发 `escalated`，或出现需求冲突时，**立刻停下**，不要自动放行或继续打回；
+   - 向用户列明 `TaskID`、触发原因、证据与可选处置，交由人工拍板。
+
+> 托管事件处理与下面的独立终验步骤共享同一套证据标准；`watch-group` 超时或无事件时保持现状，不回滚已有成果。
 
 ## 支持入口（验收与倒查通用）
 - 用户可直接给 **`Task ID`**（如 `G001-T02`）、**`Group ID`**（如 `G001`，验收或倒查整组）、**`Base Commit`** 或目录路径；

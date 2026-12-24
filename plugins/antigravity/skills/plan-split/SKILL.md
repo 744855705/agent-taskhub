@@ -5,8 +5,10 @@ description: >-
   task group (G001) and one or more sequential high-precision, zero-ambiguity task
   packages (.tasks/<GroupID>-<group-slug>/<TaskID>-<task-slug>/TASK.md) plus
   immutable acceptance verification scripts, a global .tasks/INDEX.md lookup ledger,
-  and copy-paste dispatch prompts for an external low-cost coding executor. Use this
-  skill whenever the user asks to plan, split, spec out, or delegate implementation
+  and copy-paste dispatch prompts for an external low-cost coding executor. When the
+  neutral taskhub CLI is available, also generate group.json, register the group as
+  staged, and show the minimal start-group and background watch-group commands. Use
+  this skill whenever the user asks to plan, split, spec out, or delegate implementation
   work to another agent or lower-cost executor to save execution quota.
 ---
 
@@ -31,6 +33,7 @@ description: >-
 
 ### 1. 证据先行：实查仓库现状与基线（严禁凭记忆猜）
 在起草任何规格前，用只读工具核实：
+
 - 当前 `git rev-parse --short HEAD` 与 `git status --porcelain`，并扫描 `.tasks/INDEX.md` 与 `.tasks/G*/` 确定本次 `Group ID` 与 `Base Commit`；
 - 目录结构、语言与运行时版本、已有依赖（禁止在规格中隐式引入未安装的第三方包，除非需求明确要求安装）；
 - 与本次需求直接相关的真实文件路径、现有函数/类/路由签名、数据表或配置结构；
@@ -73,15 +76,70 @@ description: >-
    - 试跑 1 条核心测试确认它在当前基线下**按预期失败**（且不是因为路径或 import 错误崩溃），并确认既有兼容测试当前保持通过；
    - 不在任务包里写任何业务实现代码。
 
-### 5. 输出极简「可复制派发话术」
+### 5. 与 `taskhub` 协作，注册 `staged` 任务组并托管监听（可选）
+若环境已安装中立的 `taskhub` CLI（可用 `command -v taskhub` 探测）且本地服务可用，则在任务包落盘、`.tasks/INDEX.md` 更新之后继续：
+
+1. **生成 `group.json`**：放在组目录 `.tasks/<GroupID>-<group-slug>/group.json`，字段与本仓 `POST /api/v1/groups` 契约同构，例如：
+
+```json
+{
+  "group_id": "G001",
+  "repo_path": "/absolute/path/to/repository",
+  "base_commit": "4e82f15",
+  "integration_branch": "taskhub/G001",
+  "title": "任务组一句话目标",
+  "tasks": [
+    {
+      "task_id": "G001-T01",
+      "title": "子任务一句话目标",
+      "task_dir": ".tasks/G001-<group-slug>/G001-T01-<task-slug>/",
+      "depends_on": [],
+      "max_rejects": 3,
+      "max_reworks": 3
+    }
+  ]
+}
+```
+
+   - `repo_path` 必须指向当前仓库绝对路径；`base_commit` 沿用本组锚定的短哈希；`task_dir` 为相对仓库根的任务目录；`depends_on` 写前置 `Task ID` 列表（任务组依赖图不得有环或未知依赖）。
+   - `integration_branch` 可省略，由核心默认生成 `taskhub/<GroupID>`；`max_rejects` / `max_reworks` 可省略，默认 3，超过阈值自动转 `escalated`。
+2. **注册为 `staged` 任务组**：
+
+```bash
+taskhub create-group --file .tasks/<GroupID>-<group-slug>/group.json
+```
+
+   成功后任务组初始状态为 `staged`（任务尚未开工，主分支不改动）；若返回 DAG 环、重复 ID 或路径错误，先修正 `group.json` / 任务包再重试，不要绕过校验。
+3. **给出极简触发指令并衔接后台托管监听**：
+
+```bash
+# 架构师侧：后台挂起托管监听，等待双闸门事件（不要前台阻塞对话）
+taskhub watch-group <GroupID> --role architect
+
+# 主对话 / 用户侧：在确认任务包后触发任务组开跑
+taskhub start-group <GroupID>
+```
+
+   - `taskhub start-group <GroupID>` 是主对话 / 用户侧的唯一极简触发指令；建议先挂好后端托管监听，或触发后立刻挂起。`watch-group` 支持 `--since-seq <N>` 续接与 `--timeout 3600`，即使事件先发生也会回扫历史，不会漏审。
+   - `watch-group` 收到 `pending_approval` / `pending_verify` / `escalated` 后，按 `verify-audit` 技能的「架构师双闸门托管闭环」章节处理；不要在执行器侧自批状态。
+4. **环境未安装 `taskhub` 或服务不可用时的平滑回退**：
+   - 不要阻塞拆包，也不要报错失败；跳过 `group.json` 注册、监听与触发，保留 `.tasks/` 与 `.tasks/INDEX.md` 作为唯一真值源，继续按第 6 节输出**纯手动 `.tasks/` 粘贴模式**派发话术。
+   - 后续安装 `taskhub` 后，可复用已生成的 `group.json` 重新执行 `taskhub create-group --file ...` 补注册。
+
+### 6. 输出极简「可复制派发话术」
 在最终回复中，给用户：
-1. 极简任务组摘要：`Group ID`、`Base Commit`、子任务清单（文件路径用可点击链接）、串/并行顺序与 `.tasks/INDEX.md` 链接；
+
+1. 极简任务组摘要：`Group ID`、`Base Commit`、子任务清单（文件路径用可点击链接）、串/并行顺序与 `.tasks/INDEX.md` 链接；若已注册并用 `taskhub` 托管，附 `staged` 状态、后台监听命令与 `taskhub start-group <GroupID>` 触发指令。
 2. **每条独立可复制的派发提示词块**（不提本插件、不提 Antigravity，只给执行器最干净的入口指令，直接带上 `Group ID` 与 `Task ID` 便于执行器原样沿用）：
 
 ```text
 请读取 .tasks/<GroupID>-<group-slug>/<TaskID>-<task-slug>/TASK.md（任务组 <GroupID>，任务 ID <TaskID>），按要求规划与实施。
 ```
 
-若有多条任务，按执行顺序编号列出，并在末尾附一句：
+   若有多条任务，按执行顺序编号列出，并在末尾附一句：
+
 - 中途若执行器触发熔断卡住，直接告诉我任务编号（如 `救场 <TaskID>`）并贴上交接卡/报错即可出 `PATCH.md`；
 - 完成后直接叫我验收（如 `验收 <TaskID>` 或 `验收 <GroupID>`）。
+
+- **使用 `taskhub` 托管时**：主对话只需输出 `taskhub start-group <GroupID>` 触发；后台托管监听保持 `taskhub watch-group <GroupID> --role architect`，无需逐条手动粘贴。
+- **手动 `.tasks/` 模式**：逐条复制上面的提示词块粘贴给外部执行器即可。
