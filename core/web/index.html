@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <link rel="icon" href="data:,">
+  <title>TaskHub 控制台</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">TH</div>
+      <div>
+        <h1>TaskHub 本地控制台</h1>
+        <p class="subtitle">多仓库任务全景 · 单向推送 · 容灾诊断</p>
+      </div>
+    </div>
+    <div class="top-status">
+      <span id="sse-status" class="status-pill status-wait">SSE 连接中…</span>
+      <button id="global-refresh" class="btn btn-ghost" type="button">刷新当前页</button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="控制台功能">
+    <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="board">任务全景与 DAG</button>
+    <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="notify">单向推送与企业微信绑定</button>
+    <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="disaster">容灾与系统诊断</button>
+  </nav>
+
+  <main class="shell">
+    <section id="tab-board" class="tab-panel active" role="tabpanel" aria-label="任务全景与 DAG">
+      <div class="toolbar">
+        <label class="inline-field" for="repo-filter">
+          <span>多仓库筛选</span>
+          <select id="repo-filter">
+            <option value="">全部仓库</option>
+          </select>
+        </label>
+        <button id="board-refresh" class="btn" type="button">刷新任务</button>
+      </div>
+
+      <div class="stats" id="stats">
+        <div class="stat stat-escalated" id="stat-escalated">
+          <span class="stat-label">🔴 需人工处理 (escalated)</span>
+          <strong id="count-escalated">0</strong>
+        </div>
+        <div class="stat">
+          <span class="stat-label">⏳ 待审批/待验收</span>
+          <strong id="count-pending">0</strong>
+        </div>
+        <div class="stat">
+          <span class="stat-label">🟢 真并行执行中</span>
+          <strong id="count-running">0</strong>
+        </div>
+        <div class="stat">
+          <span class="stat-label">🔵 就绪/阻塞</span>
+          <strong id="count-ready">0</strong>
+        </div>
+        <div class="stat">
+          <span class="stat-label">✅ 已完成</span>
+          <strong id="count-done">0</strong>
+        </div>
+      </div>
+
+      <div id="board-error" class="notice error hidden" role="alert"></div>
+      <div id="groups" class="groups"></div>
+      <div id="board-empty" class="empty hidden">暂无任务组。创建任务组后会自动显示在这里。</div>
+    </section>
+
+    <section id="tab-notify" class="tab-panel" role="tabpanel" aria-label="单向推送与企业微信绑定">
+      <div class="banner-unidirectional">
+        <span class="banner-icon" aria-hidden="true">📤</span>
+        <div>
+          <strong>纯单向出站推送（不接收、不响应任何手机端回复）</strong>
+          <p>企业微信群机器人（wecom-webhook）与智能机器人（wecom-aibot）仅用于 TaskHub 出站通知，页面不会发送任何回复，也不解析入站消息。</p>
+        </div>
+      </div>
+
+      <div id="notifier-error" class="notice error hidden" role="alert"></div>
+      <div id="notifier-save-status" class="notice ok hidden" role="status"></div>
+
+      <div class="toolbar">
+        <label class="switch">
+          <input type="checkbox" id="notify-enabled">
+          <span>启用出站推送总开关</span>
+        </label>
+        <button type="button" id="notify-save-all" class="btn btn-primary">保存全部设置</button>
+      </div>
+
+      <div class="grid-2">
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <h2>企业微信群机器人</h2>
+              <p class="muted">wecom-webhook · 群 Webhook 出站</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="webhook-enabled">
+              <span>启用</span>
+            </label>
+          </div>
+          <label class="form-row" for="webhook-url">
+            <span>Webhook URL</span>
+            <input id="webhook-url" type="text" autocomplete="off" placeholder="已配置的地址将脱敏显示">
+            <small id="webhook-url-hint" class="hint">凭据仅保存在本机，留空保存不会覆盖原值</small>
+          </label>
+          <label class="form-row" for="webhook-msg-type">
+            <span>消息格式</span>
+            <select id="webhook-msg-type">
+              <option value="markdown">markdown</option>
+              <option value="text">text</option>
+            </select>
+          </label>
+          <label class="form-row" for="webhook-mentions">
+            <span>可选 @成员</span>
+            <input id="webhook-mentions" type="text" placeholder="多个成员 ID 用逗号或换行分隔">
+          </label>
+          <div class="form-actions">
+            <button id="webhook-save" class="btn btn-primary" type="button">保存 Webhook 配置</button>
+            <button id="webhook-test" class="btn" type="button">发送测试消息</button>
+          </div>
+        </section>
+
+        <form class="card" id="aibot-form" autocomplete="off">
+          <div class="card-head">
+            <div>
+              <h2>企业微信智能机器人（纯单向）</h2>
+              <p class="muted">wecom-aibot · 仅出站，禁用入站回复</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="aibot-enabled">
+              <span>启用</span>
+            </label>
+          </div>
+          <div class="qr-panel">
+            <div class="qr-actions">
+              <button id="aibot-qr-start" class="btn btn-primary" type="button">扫码关联机器人</button>
+              <span class="hint">调用企微生成二维码并在页面内渲染，每 2 秒自动轮询绑定结果</span>
+            </div>
+            <div id="aibot-qr-box" class="qr-box hidden">
+              <div id="aibot-qr-svg" class="qr-svg" aria-label="企业微信扫码二维码"></div>
+              <p id="aibot-qr-status" class="qr-status">等待二维码…</p>
+            </div>
+          </div>
+          <label class="form-row" for="aibot-bot-id">
+            <span>BotId</span>
+            <input id="aibot-bot-id" type="text" autocomplete="off" placeholder="扫码后自动填充，也可手工填写">
+          </label>
+          <label class="form-row" for="aibot-secret">
+            <span>Secret</span>
+            <input id="aibot-secret" type="password" autocomplete="new-password" placeholder="已配置的密钥将脱敏显示">
+            <small id="aibot-secret-hint" class="hint">凭据仅保存在本机，留空保存不会覆盖原密钥</small>
+          </label>
+          <label class="form-row" for="aibot-default-targets">
+            <span>DefaultTargets</span>
+            <input id="aibot-default-targets" type="text" placeholder="默认目标会话，多个用逗号分隔">
+          </label>
+          <div class="known-targets">
+            <span class="label">已学习到的 KnownTargets</span>
+            <div id="aibot-known-targets" class="chip-row"><span class="muted">暂无</span></div>
+          </div>
+          <div class="form-actions">
+            <button id="aibot-save" class="btn btn-primary" type="button">保存机器人配置</button>
+            <button id="aibot-test" class="btn" type="button">发送测试消息</button>
+          </div>
+        </form>
+      </div>
+
+      <section class="card full">
+        <div class="card-head">
+          <div>
+            <h2>系统桌面通知与事件推送开关</h2>
+            <p class="muted">仅以下事件会触发出站推送，保存后立即生效</p>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="system-enabled">
+            <span>系统桌面通知（system）</span>
+          </label>
+        </div>
+        <div class="events-grid">
+          <label class="check-card">
+            <input type="checkbox" id="event-escalated" data-event="escalated">
+            <span><strong>escalated</strong><small>需人工处理（高优先级告警）</small></span>
+          </label>
+          <label class="check-card">
+            <input type="checkbox" id="event-merge_conflict" data-event="merge_conflict">
+            <span><strong>merge_conflict</strong><small>合并冲突退回返工</small></span>
+          </label>
+          <label class="check-card">
+            <input type="checkbox" id="event-group_done" data-event="group_done">
+            <span><strong>group_done</strong><small>任务组全部完成</small></span>
+          </label>
+          <label class="check-card">
+            <input type="checkbox" id="event-task_done" data-event="task_done">
+            <span><strong>task_done</strong><small>单个任务完成并合入集成枝</small></span>
+          </label>
+          <label class="check-card">
+            <input type="checkbox" id="event-pending_verify" data-event="pending_verify">
+            <span><strong>pending_verify</strong><small>任务提交终验</small></span>
+          </label>
+          <label class="check-card">
+            <input type="checkbox" id="event-rework" data-event="rework">
+            <span><strong>rework</strong><small>终验驳回需要返工</small></span>
+          </label>
+        </div>
+      </section>
+
+      <section class="card full">
+        <div class="card-head">
+          <div>
+            <h2>最近投递台账</h2>
+            <p class="muted">GET /api/v1/notifiers/deliveries · 最近 200 条出站记录</p>
+          </div>
+          <button id="deliveries-refresh" class="btn" type="button">刷新台账</button>
+        </div>
+        <div id="deliveries-error" class="notice error hidden" role="alert"></div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>时间</th>
+                <th>事件</th>
+                <th>渠道</th>
+                <th>目标</th>
+                <th>结果</th>
+                <th>错误码</th>
+              </tr>
+            </thead>
+            <tbody id="deliveries-body">
+              <tr><td colspan="6" class="empty-cell">加载中…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+
+    <section id="tab-disaster" class="tab-panel" role="tabpanel" aria-label="容灾与系统诊断">
+      <div class="grid-2">
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <h2>守护进程与 SQLite 状态</h2>
+              <p class="muted">GET /api/v1/health</p>
+            </div>
+            <button id="health-refresh" class="btn" type="button">刷新状态</button>
+          </div>
+          <dl class="kv">
+            <div><dt>运行状态</dt><dd id="health-ok">—</dd></div>
+            <div><dt>守护进程 PID</dt><dd id="health-pid">—</dd></div>
+            <div><dt>运行时长</dt><dd id="health-uptime">—</dd></div>
+            <div><dt>监听地址</dt><dd id="health-addr">—</dd></div>
+            <div><dt>版本</dt><dd id="health-version">—</dd></div>
+            <div><dt>SQLite 状态</dt><dd id="health-sqlite">检测中…</dd></div>
+          </dl>
+          <p class="hint" id="health-updated"></p>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <h2>容灾自愈</h2>
+              <p class="muted">POST /api/v1/recover · 摘除僵尸观察者、修复残留合并态、补交离线暂存</p>
+            </div>
+          </div>
+          <button id="recover-btn" class="btn btn-danger" type="button">执行容灾自愈</button>
+          <div id="recover-error" class="notice error hidden" role="alert"></div>
+          <pre id="recover-result" class="preview">尚未执行容灾自愈。</pre>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
+  <aside id="drawer" class="drawer" aria-hidden="true" aria-label="任务详情">
+    <header class="drawer-head">
+      <div>
+        <p class="eyebrow">任务详情</p>
+        <h2 id="drawer-title">—</h2>
+      </div>
+      <button id="drawer-close" class="icon-btn" type="button" aria-label="关闭详情">✕</button>
+    </header>
+    <div id="drawer-content" class="drawer-content">
+      <section id="detail-summary" class="card">加载中…</section>
+      <section id="detail-actions" class="card hidden"></section>
+      <section class="card">
+        <h3>状态流转时间线</h3>
+        <div id="detail-timeline"></div>
+      </section>
+      <section class="card">
+        <h3>最近一次计划与审批历史</h3>
+        <div id="detail-approvals"></div>
+      </section>
+      <section class="card">
+        <h3>PATCH.md 只读预览</h3>
+        <div id="detail-patch"></div>
+      </section>
+      <section class="card">
+        <h3>delivery_report.md 只读预览</h3>
+        <div id="detail-report"></div>
+      </section>
+    </div>
+  </aside>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+</body>
+</html>

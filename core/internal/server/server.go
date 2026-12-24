@@ -218,6 +218,8 @@ func (s *Server) routes() {
 	mux.HandleFunc("GET /api/v1/tasks/{id}", s.guardWithUICookie(roleAny, s.handleGetTask))
 	mux.HandleFunc("GET /api/v1/tasks/{id}/files", s.guardWithUICookie(roleAny, s.handleTaskFiles))
 	mux.HandleFunc("GET /api/v1/tasks/{id}/events", s.guardWithUICookie(roleAny, s.handleTaskEvents))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/detail", s.guardWithUICookie(roleAny, s.handleTaskDetail))
+	mux.HandleFunc("GET /api/v1/observers", s.guardWithUICookie(roleAny, s.handleObservers))
 
 	// 执行器与架构师均可调用的任务流转端点。
 	mux.HandleFunc("POST /api/v1/tasks/{id}/launch-lease", s.guard(roleAny, s.handleLaunchLease))
@@ -253,6 +255,9 @@ func (s *Server) routes() {
 	mux.HandleFunc("GET /api/v1/notifiers/wecom-aibot/qr/poll", s.guardLocalUI(roleArchitect, s.handleQRPoll))
 	mux.HandleFunc("GET /api/v1/notifiers/deliveries", s.guardLocalUI(roleArchitect, s.handleDeliveries))
 
+	// 内嵌控制台的本地静态资源；首页仍由 handleIndex 签发 UI Cookie。
+	mux.HandleFunc("GET /app.css", s.handleWebAsset("app.css", "text/css; charset=utf-8"))
+	mux.HandleFunc("GET /app.js", s.handleWebAsset("app.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("/", s.handleIndex)
 	s.mux = mux
 }
@@ -287,10 +292,16 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 			SameSite: http.SameSiteStrictMode,
 		})
 	}
+	index, err := web.FS.ReadFile("index.html")
+	if err != nil {
+		s.logger.Printf("read embedded index: %v", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "embedded console unavailable")
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(web.IndexHTML)
+	_, _ = w.Write(index)
 }
 
 // writeJSON 统一 JSON 输出。
