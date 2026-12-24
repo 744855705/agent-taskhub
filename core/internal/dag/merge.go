@@ -96,6 +96,8 @@ func (e *Engine) CompleteTask(ctx context.Context, taskID, commitSHA string) (co
 			return fmt.Errorf("%w: complete requires merging or pending_verify, task %s is %s", model.ErrInvalidTransition, taskID, t.Status)
 		}
 		t.Status = model.StatusDone
+		// 合并提交是链式推进下一波任务的基线来源，必须随 done 一起持久化。
+		t.MergeCommit = commitSHA
 		s, err := appendEventTx(ctx, tx, t.GroupID, t.TaskID, eventTaskDone, eventPayload(
 			"commit", commitSHA,
 		), "system")

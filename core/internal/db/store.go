@@ -90,14 +90,70 @@ func (s *Store) applyPragmas() error {
 	return nil
 }
 
-// migrate 幂等建表；DDL 与索引全部 IF NOT EXISTS，重启不会被破坏。
+// migrate 幂等建表并补齐旧库缺失列；全部步骤可重复执行，重启不会被破坏。
+//
+// 顺序很关键：先跑完整 CREATE TABLE IF NOT EXISTS（新库一次到位），再对照 PRAGMA table_info
+// 为 v1.0 旧库补列。补列只做 ADD COLUMN，绝不重建表、绝不改写既有行，因此不会丢数据。
 func (s *Store) migrate() error {
 	for _, stmt := range schema {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return fmt.Errorf("db: migrate: %w (statement: %s)", err, stmt)
 		}
 	}
+	return s.addMissingColumns()
+}
+
+// addMissingColumns 按 columnMigrations 为已存在的旧表补列，已存在则跳过。
+//
+// 每一列都单独 Detect→ALTER，因此「已升级过的库」再打开时全部命中跳过，天然幂等；
+// 逐条执行也便于在报错里精确定位到是哪张表的哪一列失败。
+func (s *Store) addMissingColumns() error {
+	for _, m := range columnMigrations {
+		present, err := s.hasColumn(m.table, m.column)
+		if err != nil {
+			return err
+		}
+		if present {
+			continue
+		}
+		stmt := "ALTER TABLE " + m.table + " ADD COLUMN " + m.column + " " + m.ddl
+		if _, err := s.db.Exec(stmt); err != nil {
+			return fmt.Errorf("db: migrate: %w (statement: %s)", err, stmt)
+		}
+	}
 	return nil
+}
+
+// hasColumn 用 PRAGMA table_info 判断 table 是否已有 column 列。
+//
+// PRAGMA table_info 不接受参数占位符，表名只能拼接；这里的表名全部来自代码内常量，
+// 不含外部输入，不存在注入面。
+func (s *Store) hasColumn(table, column string) (bool, error) {
+	rows, err := s.db.Query("PRAGMA table_info(" + table + ");")
+	if err != nil {
+		return false, fmt.Errorf("db: read table_info of %s: %w", table, err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			colType   string
+			notNull   int
+			dfltValue sql.NullString
+			pk        int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+			return false, fmt.Errorf("db: scan table_info of %s: %w", table, err)
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("db: iterate table_info of %s: %w", table, err)
+	}
+	return false, nil
 }
 
 // Close 关闭底层连接。

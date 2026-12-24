@@ -12,7 +12,8 @@ import (
 const taskColumns = `task_id, group_id, title, task_dir, status, worktree_path, branch_name,
 	executor, session_id, plan_rev, approval_id, approved_scope_json, patch_path,
 	delivery_report_path, reject_count, rework_count, max_rejects, max_reworks,
-	last_seq, escalation_reason, created_at, updated_at`
+	last_seq, escalation_reason, effective_base_commit, merge_commit, report_rev,
+	created_at, updated_at`
 
 // rowScanner 抽象 *sql.Row 与 *sql.Rows 的扫描能力，让单行与多行读取共用一套 scan。
 type rowScanner interface {
@@ -26,7 +27,8 @@ func scanTask(sc rowScanner) (*model.Task, error) {
 		&t.WorktreePath, &t.BranchName, &t.Executor, &t.SessionID, &t.PlanRev,
 		&t.ApprovalID, &t.ApprovedScopeJSON, &t.PatchPath, &t.DeliveryReportPath,
 		&t.RejectCount, &t.ReworkCount, &t.MaxRejects, &t.MaxReworks,
-		&t.LastSeq, &t.EscalationReason, &t.CreatedAt, &t.UpdatedAt)
+		&t.LastSeq, &t.EscalationReason, &t.EffectiveBaseCommit, &t.MergeCommit,
+		&t.ReportRev, &t.CreatedAt, &t.UpdatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("dag: scan task: %w", err)
 	}
@@ -81,13 +83,15 @@ func updateTaskTx(ctx context.Context, tx *sql.Tx, t *model.Task) error {
 		  branch_name = ?, executor = ?, session_id = ?, plan_rev = ?, approval_id = ?,
 		  approved_scope_json = ?, patch_path = ?, delivery_report_path = ?,
 		  reject_count = ?, rework_count = ?, max_rejects = ?, max_reworks = ?,
-		  last_seq = ?, escalation_reason = ?, updated_at = ?
+		  last_seq = ?, escalation_reason = ?, effective_base_commit = ?,
+		  merge_commit = ?, report_rev = ?, updated_at = ?
 		WHERE task_id = ?`,
 		t.GroupID, t.Title, t.TaskDir, string(t.Status), t.WorktreePath,
 		t.BranchName, t.Executor, t.SessionID, t.PlanRev, t.ApprovalID,
 		t.ApprovedScopeJSON, t.PatchPath, t.DeliveryReportPath,
 		t.RejectCount, t.ReworkCount, t.MaxRejects, t.MaxReworks,
-		t.LastSeq, t.EscalationReason, t.UpdatedAt, t.TaskID)
+		t.LastSeq, t.EscalationReason, t.EffectiveBaseCommit, t.MergeCommit,
+		t.ReportRev, t.UpdatedAt, t.TaskID)
 	if err != nil {
 		return fmt.Errorf("dag: update task %s: %w", t.TaskID, err)
 	}
@@ -119,15 +123,19 @@ func appendEventTx(ctx context.Context, tx *sql.Tx, groupID, taskID, eventType, 
 func getGroupTx(ctx context.Context, tx *sql.Tx, groupID string) (*model.Group, error) {
 	var g model.Group
 	err := tx.QueryRowContext(ctx,
-		`SELECT group_id, repo_path, base_commit, integration_branch, title, status, created_at, updated_at
+		`SELECT group_id, repo_path, base_commit, integration_branch, title, status, dispatch_mode, created_at, updated_at
 		 FROM groups WHERE group_id = ?`, groupID).
 		Scan(&g.GroupID, &g.RepoPath, &g.BaseCommit, &g.IntegrationBranch, &g.Title,
-			&g.Status, &g.CreatedAt, &g.UpdatedAt)
+			&g.Status, &g.DispatchMode, &g.CreatedAt, &g.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("%w: group %s", model.ErrNotFound, groupID)
 		}
 		return nil, fmt.Errorf("dag: get group %s: %w", groupID, err)
+	}
+	// 旧库刚补列的历史行可能为空串，统一回退为默认派发模式。
+	if g.DispatchMode == "" {
+		g.DispatchMode = model.DispatchGated
 	}
 	return &g, nil
 }

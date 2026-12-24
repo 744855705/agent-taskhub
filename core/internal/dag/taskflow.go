@@ -81,6 +81,32 @@ func (e *Engine) SetTaskWorktree(ctx context.Context, taskID, branchName, worktr
 	})
 }
 
+// SetTaskWorktreeWithBase 在记录 worktree 分支与路径的同时写入链式基线。
+//
+// 与 SetTaskWorktree 的区别只在于多持久化一个 effective_base_commit：链式推进时
+// 该基线是上游任务的 merge_commit（而非组的 Base Commit），任务从哪一版开工必须可回溯。
+func (e *Engine) SetTaskWorktreeWithBase(ctx context.Context, taskID, branchName, worktreePath, effectiveBaseCommit string) error {
+	return e.mutate(ctx, func(tx *sql.Tx) error {
+		t, err := getTaskTx(ctx, tx, taskID)
+		if err != nil {
+			return err
+		}
+		t.BranchName = branchName
+		t.WorktreePath = worktreePath
+		if effectiveBaseCommit != "" {
+			t.EffectiveBaseCommit = effectiveBaseCommit
+		}
+		if _, err := appendEventTx(ctx, tx, t.GroupID, t.TaskID, eventTaskUpdated, eventPayload(
+			"branch_name", branchName,
+			"worktree_path", worktreePath,
+			"effective_base_commit", effectiveBaseCommit,
+		), "system"); err != nil {
+			return err
+		}
+		return touchTask(ctx, tx, t)
+	})
+}
+
 // BindSession 记录桥接插件创建并绑定的同级会话 ID。
 func (e *Engine) BindSession(ctx context.Context, taskID, sessionID string) error {
 	if strings.TrimSpace(sessionID) == "" {
@@ -331,10 +357,13 @@ func (e *Engine) SubmitVerify(ctx context.Context, taskID, deliveryReportPath, s
 			return fmt.Errorf("%w: submit verify requires in_progress or approved, task %s is %s", model.ErrInvalidTransition, taskID, t.Status)
 		}
 		t.DeliveryReportPath = deliveryReportPath
+		// 每次提交终验都算一次报告版本：被驳回后重交时 rev 递增，便于区分是第几稿。
+		t.ReportRev++
 		t.Status = model.StatusPendingVerify
 		s, err := appendEventTx(ctx, tx, t.GroupID, t.TaskID, eventVerifySubmitted, eventPayload(
 			"delivery_report_path", deliveryReportPath,
 			"summary", summary,
+			"report_rev", strconv.Itoa(t.ReportRev),
 		), "executor")
 		if err != nil {
 			return err

@@ -24,6 +24,15 @@ func (e *Engine) CreateGroup(ctx context.Context, in CreateGroupInput) (*model.G
 	if _, err := validateDAG(in.Tasks); err != nil {
 		return nil, nil, err
 	}
+	// 派发模式是组的固定属性：空值取默认 gated（逐波次人工确认），
+	// 显式传入非 gated/auto 一律拒绝，避免脏值落库后无法判定派发语义。
+	dispatchMode := strings.TrimSpace(in.DispatchMode)
+	if dispatchMode == "" {
+		dispatchMode = model.DispatchGated
+	}
+	if !model.IsValidDispatchMode(dispatchMode) {
+		return nil, nil, fmt.Errorf("%w: unknown dispatch mode %q", model.ErrInvalidTransition, in.DispatchMode)
+	}
 
 	var (
 		group model.Group
@@ -59,6 +68,7 @@ func (e *Engine) CreateGroup(ctx context.Context, in CreateGroupInput) (*model.G
 			IntegrationBranch: branch,
 			Title:             in.Title,
 			Status:            model.GroupStaged,
+			DispatchMode:      dispatchMode,
 			CreatedAt:         now,
 			UpdatedAt:         now,
 		}
@@ -94,6 +104,7 @@ func (e *Engine) CreateGroup(ctx context.Context, in CreateGroupInput) (*model.G
 			"base_commit", in.BaseCommit,
 			"task_count", strconv.Itoa(len(tasks)),
 			"integration_branch", branch,
+			"dispatch_mode", dispatchMode,
 		), "architect")
 		return err
 	})
@@ -179,7 +190,7 @@ func (e *Engine) ListGroups(ctx context.Context, repoPath string) ([]model.Group
 	if err := e.ready(); err != nil {
 		return nil, err
 	}
-	const cols = `SELECT group_id, repo_path, base_commit, integration_branch, title, status, created_at, updated_at FROM groups`
+	const cols = `SELECT group_id, repo_path, base_commit, integration_branch, title, status, dispatch_mode, created_at, updated_at FROM groups`
 	query := cols + ` ORDER BY group_id`
 	args := []any{}
 	if strings.TrimSpace(repoPath) != "" {
@@ -195,8 +206,12 @@ func (e *Engine) ListGroups(ctx context.Context, repoPath string) ([]model.Group
 	for rows.Next() {
 		var g model.Group
 		if err := rows.Scan(&g.GroupID, &g.RepoPath, &g.BaseCommit, &g.IntegrationBranch,
-			&g.Title, &g.Status, &g.CreatedAt, &g.UpdatedAt); err != nil {
+			&g.Title, &g.Status, &g.DispatchMode, &g.CreatedAt, &g.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("dag: scan group: %w", err)
+		}
+		// 旧库补列后理论上不会出现空值；仍兜底回退 gated，避免空串逃过上层判定。
+		if g.DispatchMode == "" {
+			g.DispatchMode = model.DispatchGated
 		}
 		out = append(out, g)
 	}
@@ -209,10 +224,10 @@ func (e *Engine) ListGroups(ctx context.Context, repoPath string) ([]model.Group
 // insertGroupTx 写入任务组行。
 func insertGroupTx(ctx context.Context, tx *sql.Tx, g model.Group) error {
 	_, err := tx.ExecContext(ctx,
-		`INSERT INTO groups (group_id, repo_path, base_commit, integration_branch, title, status, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO groups (group_id, repo_path, base_commit, integration_branch, title, status, dispatch_mode, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		g.GroupID, g.RepoPath, g.BaseCommit, g.IntegrationBranch, g.Title,
-		string(g.Status), g.CreatedAt, g.UpdatedAt)
+		string(g.Status), normalizeDispatchMode(g.DispatchMode), g.CreatedAt, g.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("dag: insert group %s: %w", g.GroupID, err)
 	}
@@ -223,9 +238,9 @@ func insertGroupTx(ctx context.Context, tx *sql.Tx, g model.Group) error {
 func updateGroupTx(ctx context.Context, tx *sql.Tx, g model.Group) error {
 	_, err := tx.ExecContext(ctx,
 		`UPDATE groups SET repo_path = ?, base_commit = ?, integration_branch = ?,
-		   title = ?, status = ?, updated_at = ? WHERE group_id = ?`,
+		   title = ?, status = ?, dispatch_mode = ?, updated_at = ? WHERE group_id = ?`,
 		g.RepoPath, g.BaseCommit, g.IntegrationBranch, g.Title, string(g.Status),
-		g.UpdatedAt, g.GroupID)
+		normalizeDispatchMode(g.DispatchMode), g.UpdatedAt, g.GroupID)
 	if err != nil {
 		return fmt.Errorf("dag: update group %s: %w", g.GroupID, err)
 	}

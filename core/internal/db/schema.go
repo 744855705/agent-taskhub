@@ -6,7 +6,9 @@ package db
 //   - events.seq 用 AUTOINCREMENT，保证全局严格单调且删除后不复用（审计流水不能回头号）；
 //   - 依赖关系独立成 task_deps 关联表，tasks 表不冗余存 JSON，避免两处真值；
 //   - approvals 用自增 id 作为行主键、approval_id 作为业务单号：送审时业务单号尚未签发，
-//     只有 Architect 裁决通过才写入唯一非空 approval_id（部分唯一索引允许多个空值）。
+//     只有 Architect 裁决通过才写入唯一非空 approval_id（部分唯一索引允许多个空值）；
+//   - v1.1 新增列同时登记在 columnMigrations 中：CREATE TABLE IF NOT EXISTS 不会为已存在的
+//     旧表补列，必须靠 ALTER TABLE 兜底，才能让 v1.0 建出的库平滑升级。
 var schema = []string{
 	`CREATE TABLE IF NOT EXISTS groups (
 	group_id           TEXT PRIMARY KEY,
@@ -15,6 +17,7 @@ var schema = []string{
 	integration_branch TEXT NOT NULL DEFAULT '',
 	title              TEXT NOT NULL DEFAULT '',
 	status             TEXT NOT NULL DEFAULT '',
+	dispatch_mode      TEXT NOT NULL DEFAULT 'gated',
 	created_at         TEXT NOT NULL DEFAULT '',
 	updated_at         TEXT NOT NULL DEFAULT ''
 )`,
@@ -39,6 +42,9 @@ var schema = []string{
 	max_reworks          INTEGER NOT NULL DEFAULT 0,
 	last_seq             INTEGER NOT NULL DEFAULT 0,
 	escalation_reason    TEXT NOT NULL DEFAULT '',
+	effective_base_commit TEXT NOT NULL DEFAULT '',
+	merge_commit         TEXT NOT NULL DEFAULT '',
+	report_rev           INTEGER NOT NULL DEFAULT 0,
 	created_at           TEXT NOT NULL DEFAULT '',
 	updated_at           TEXT NOT NULL DEFAULT ''
 )`,
@@ -96,4 +102,40 @@ var schema = []string{
 	error_msg   TEXT NOT NULL DEFAULT '',
 	created_at  TEXT NOT NULL DEFAULT ''
 )`,
+	`CREATE TABLE IF NOT EXISTS task_issues (
+	task_id     TEXT NOT NULL REFERENCES tasks(task_id),
+	issue_id    TEXT NOT NULL,
+	group_id    TEXT NOT NULL DEFAULT '',
+	source      TEXT NOT NULL DEFAULT '',
+	severity    TEXT NOT NULL DEFAULT '',
+	location    TEXT NOT NULL DEFAULT '',
+	summary     TEXT NOT NULL DEFAULT '',
+	status      TEXT NOT NULL DEFAULT '',
+	resolution  TEXT NOT NULL DEFAULT '',
+	created_at  TEXT NOT NULL DEFAULT '',
+	updated_at  TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (task_id, issue_id)
+)`,
+	`CREATE INDEX IF NOT EXISTS idx_task_issues_task ON task_issues(task_id, status)`,
+}
+
+// columnMigration 描述一条「旧库补列」动作：table 为表名，column 为列名。
+//
+// ddl 是该列的完整定义（不含 ADD COLUMN 关键字），必须与 schema 中 CREATE TABLE 的定义
+// 保持一致；带 DEFAULT 是为了让已存在的历史行在补列后立刻有确定取值而不是 NULL。
+type columnMigration struct {
+	table  string
+	column string
+	ddl    string
+}
+
+// columnMigrations 是 v1.1 起新增列的回填清单。
+//
+// CREATE TABLE IF NOT EXISTS 对已存在的旧表是空操作，不会补列；因此每次打开库都要对照
+// PRAGMA table_info 把缺失的列 ALTER 进来，才能让 v1.0 建出的 taskhub.db 平滑升级。
+var columnMigrations = []columnMigration{
+	{table: "groups", column: "dispatch_mode", ddl: "TEXT NOT NULL DEFAULT 'gated'"},
+	{table: "tasks", column: "effective_base_commit", ddl: "TEXT NOT NULL DEFAULT ''"},
+	{table: "tasks", column: "merge_commit", ddl: "TEXT NOT NULL DEFAULT ''"},
+	{table: "tasks", column: "report_rev", ddl: "INTEGER NOT NULL DEFAULT 0"},
 }

@@ -10,8 +10,10 @@ type Group struct {
 	IntegrationBranch string      `json:"integration_branch"`
 	Title             string      `json:"title"`
 	Status            GroupStatus `json:"status"`
-	CreatedAt         string      `json:"created_at"`
-	UpdatedAt         string      `json:"updated_at"`
+	// DispatchMode 取值见 DispatchGated/DispatchAuto；旧库迁移后为 "gated"。
+	DispatchMode string `json:"dispatch_mode"`
+	CreatedAt    string `json:"created_at"`
+	UpdatedAt    string `json:"updated_at"`
 }
 
 // Task 是单个任务的全量状态快照。
@@ -40,8 +42,15 @@ type Task struct {
 	MaxReworks         int        `json:"max_reworks"`
 	LastSeq            int64      `json:"last_seq"`
 	EscalationReason   string     `json:"escalation_reason"`
-	CreatedAt          string     `json:"created_at"`
-	UpdatedAt          string     `json:"updated_at"`
+	// EffectiveBaseCommit 记录本任务实际的基线提交：链式推进时等于上游任务的
+	// merge_commit，首次派发时等于组 Base Commit，保证「从哪一版开工」可回溯。
+	EffectiveBaseCommit string `json:"effective_base_commit"`
+	// MergeCommit 记录本任务合并回集成分支后的提交 SHA（done 后才有值）。
+	MergeCommit string `json:"merge_commit"`
+	// ReportRev 是交付报告提交次数，每次 SubmitVerify 自增，便于识别被驳回后重交。
+	ReportRev int    `json:"report_rev"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
 }
 
 // PlanSubmission 是执行器提交的施工计划（双闸门第一道闸门的输入）。

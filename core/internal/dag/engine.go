@@ -33,6 +33,13 @@ const (
 	eventTaskEscalated   = "task_escalated"
 	eventTaskCancelled   = "task_cancelled"
 	eventTaskUpdated     = "task_updated"
+
+	// v1.1 新增事件：动态追加任务、链式基线派发、问题账本与架构师自由消息。
+	eventTaskAdded        = "task_added"
+	eventTaskDispatched   = "task_dispatched"
+	eventIssueRecorded    = "issue_recorded"
+	eventIssueUpdated     = "issue_updated"
+	eventArchitectMessage = "architect_message"
 )
 
 // Engine 是 DAG 状态机的唯一入口；零值不可用，必须经 NewEngine 构造。
@@ -62,5 +69,8 @@ type CreateGroupInput struct {
 	BaseCommit        string
 	IntegrationBranch string
 	Title             string
-	Tasks             []CreateTaskInput
+	// DispatchMode 为空时按 model.DispatchGated 建组；非空且不是
+	// "gated"/"auto" 会被拒绝（见 CreateGroup）。
+	DispatchMode string
+	Tasks        []CreateTaskInput
 }

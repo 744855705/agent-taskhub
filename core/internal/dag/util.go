@@ -21,6 +21,14 @@ func (e *Engine) ready() error {
 	return nil
 }
 
+// normalizeDispatchMode 把空串收敛为默认派发模式，保证落库列永不为空。
+func normalizeDispatchMode(dispatchMode string) string {
+	if strings.TrimSpace(dispatchMode) == "" {
+		return model.DispatchGated
+	}
+	return dispatchMode
+}
+
 // defaultIfNotPositive 实现「<=0 取默认值」的契约。
 func defaultIfNotPositive(v, def int) int {
 	if v <= 0 {
@@ -114,12 +122,13 @@ func nonNilStrings(in []string) []string {
 func insertTaskTx(ctx context.Context, tx *sql.Tx, t model.Task) error {
 	_, err := tx.ExecContext(ctx,
 		`INSERT INTO tasks (`+taskColumns+`)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.TaskID, t.GroupID, t.Title, t.TaskDir, string(t.Status), t.WorktreePath,
 		t.BranchName, t.Executor, t.SessionID, t.PlanRev, t.ApprovalID,
 		t.ApprovedScopeJSON, t.PatchPath, t.DeliveryReportPath,
 		t.RejectCount, t.ReworkCount, t.MaxRejects, t.MaxReworks,
-		t.LastSeq, t.EscalationReason, t.CreatedAt, t.UpdatedAt)
+		t.LastSeq, t.EscalationReason, t.EffectiveBaseCommit, t.MergeCommit,
+		t.ReportRev, t.CreatedAt, t.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("dag: insert task %s: %w", t.TaskID, err)
 	}
