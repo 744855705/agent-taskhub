@@ -1,0 +1,121 @@
+// Command taskhub 是 TaskHub 的唯一入口：服务端、CLI 与分角色 MCP Server 共用一个二进制。
+package main
+
+import (
+	"fmt"
+	"os"
+
+	"github.com/744855705/agent-taskhub/core/internal/daemon"
+	"github.com/744855705/agent-taskhub/core/internal/mcp"
+)
+
+// mcpNew 让 main 不直接依赖 mcp 包的构造细节（同时方便测试替换）。
+func mcpNew(role, baseURL, token string) (*mcp.Server, error) {
+	return mcp.New(mcp.Role(role), baseURL, token, os.Stdin, os.Stdout)
+}
+
+// usage 是唯一的帮助文本（错误路径也打印它，避免两种口径漂移）。
+const usage = `taskhub — 本地多智能体任务分发控制面
+
+用法: taskhub <command> [args]
+
+服务运维:
+  serve [--addr 127.0.0.1:7420]   前台启动 HTTP/SSE 服务（仅回环）
+  up                              确保守护进程在跑（必要时独立拉起）
+  down                            按 daemon.json 的 PID 停止守护进程
+  status                          输出守护进程与健康检查状态
+  ui [--open]                     确保守护进程在跑并打印看板 URL
+  recover                         容灾对账与离线暂存补交
+
+任务组与双闸门:
+  create-group --file <group.json>      注册 staged 任务组（architect.token）
+  start-group <group_id>                启动任务组并开窗
+  claim <task_id> --executor <name> --session <id>
+  submit-plan <task_id> --files <csv> --commands <csv> --summary <text> --rollback <text>
+  approve-plan <task_id> --reason <text>
+  reject-plan <task_id> --reason <text>
+  start-execution <task_id> --approval-id <id>
+  submit-verify <task_id> --report <path> --summary <text>
+  request-rework <task_id> --patch <path> --reason <text>
+  approve-delivery <task_id> --summary <text>
+  resolve-escalation <task_id> --action retry|cancel --reason <text>
+  cancel <task_id> --reason <text>
+  notify-test                           发送一条纯单向测试推送
+
+监听与 MCP:
+  watch <task_id> --since-seq <N> [--timeout 3600] [--reconnect-grace 60]
+                                        退出码: 0 裁决 / 124 超时 / 125 不可达
+  watch-group <group_id> --role architect [--since-seq 0] [--timeout 3600]
+  mcp --role architect|executor         stdio JSON-RPC 2.0 MCP Server
+
+环境变量: TASKHUB_HOME (默认 ~/.taskhub) / TASKHUB_ADDR (默认 127.0.0.1:7420) /
+          TASKHUB_URL (默认 http://<ADDR>) / TASKHUB_NO_AUTOSTART=1 禁止自动拉起
+`
+
+// main 只做分发：每个子命令自己负责参数解析与 JSON 输出。
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+// run 是 main 的可测试内核。
+func run(args []string) int {
+	if len(args) == 0 {
+		fmt.Fprint(os.Stderr, usage)
+		return exitUsage
+	}
+	command := args[0]
+	rest := args[1:]
+	switch command {
+	case "serve":
+		return cmdServe(rest)
+	case "up":
+		return cmdUp(rest)
+	case "down":
+		return cmdDown(rest)
+	case "status":
+		return cmdStatus(rest)
+	case "ui":
+		return cmdUI(rest)
+	case "recover":
+		return cmdRecover(rest)
+	case "create-group":
+		return cmdCreateGroup(rest)
+	case "start-group":
+		return cmdStartGroup(rest)
+	case "claim":
+		return cmdClaim(rest)
+	case "submit-plan":
+		return cmdSubmitPlan(rest)
+	case "approve-plan":
+		return cmdApprovePlan(rest)
+	case "reject-plan":
+		return cmdRejectPlan(rest)
+	case "start-execution":
+		return cmdStartExecution(rest)
+	case "submit-verify":
+		return cmdSubmitVerify(rest)
+	case "request-rework":
+		return cmdRequestRework(rest)
+	case "approve-delivery":
+		return cmdApproveDelivery(rest)
+	case "resolve-escalation":
+		return cmdResolveEscalation(rest)
+	case "cancel":
+		return cmdCancelTask(rest)
+	case "notify-test":
+		return cmdNotifyTest(rest)
+	case "watch":
+		return cmdWatch(rest)
+	case "watch-group":
+		return cmdWatchGroup(rest)
+	case "mcp":
+		return cmdMCP(rest)
+	case "version", "--version", "-v":
+		return printJSON(map[string]any{"ok": true, "version": daemon.Version})
+	case "help", "--help", "-h":
+		fmt.Fprint(os.Stdout, usage)
+		return exitOK
+	}
+	fmt.Fprintf(os.Stderr, "taskhub: unknown command %q\n%s", command, usage)
+	return exitUsage
+}

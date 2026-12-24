@@ -1,0 +1,315 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+)
+
+// ---- 任务组 ----
+
+// cmdCreateGroup 从 group.json 注册 staged 任务组（自动使用 architect.token）。
+func cmdCreateGroup(args []string) int {
+	fs := newCommand("create-group")
+	file := fs.String("file", "", "任务组 JSON 文件路径")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return fail(err)
+	}
+	_ = pos
+	if err := mustString("file", *file); err != nil {
+		return fail(err)
+	}
+	raw, err := os.ReadFile(*file)
+	if err != nil {
+		return fail(fmt.Errorf("read group file %q: %w", *file, err))
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return fail(fmt.Errorf("parse group file %q: %w", *file, err))
+	}
+	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/groups", payload)
+}
+
+// cmdStartGroup 启动任务组：为初始 ready 任务开 worktree 并广播 launch_session。
+func cmdStartGroup(args []string) int {
+	fs := newCommand("start-group")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return fail(err)
+	}
+	if err := requirePositional(pos, 1, "taskhub start-group <group_id>"); err != nil {
+		return fail(err)
+	}
+	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/groups/"+escapePath(pos[0])+"/start", nil)
+}
+
+// ---- 执行器侧 ----
+
+// cmdClaim 认领任务并确保 worktree 就绪。
+func cmdClaim(args []string) int {
+	fs := newCommand("claim")
+	executor := fs.String("executor", "", "执行器名称")
+	session := fs.String("session", "", "会话 ID")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return fail(err)
+	}
+	if err := requirePositional(pos, 1, "taskhub claim <task_id> --executor <name> --session <id>"); err != nil {
+		return fail(err)
+	}
+	return callAndPrint(roleExecutor, http.MethodPost, "/api/v1/tasks/"+escapePath(pos[0])+"/claim", map[string]any{
+		"executor":   strings.TrimSpace(*executor),
+		"session_id": strings.TrimSpace(*session),
+	})
+}
+
+// submitPlanPayload 兼容扁平写法与 {plan:{...}} 嵌套写法（CLI flag / stdin JSON 通用）。
+type submitPlanPayload struct {
+	TaskID   string   `json:"task_id"`
+	Files    []string `json:"files"`
+	Commands []string `json:"commands"`
+	Summary  string   `json:"summary"`
+	Rollback string   `json:"rollback"`
+	Plan     struct {
+		Files    []string `json:"files"`
+		Commands []string `json:"commands"`
+		Summary  string   `json:"summary"`
+		Rollback string   `json:"rollback"`
+	} `json:"plan"`
+}
+
+// cmdSubmitPlan 提交施工计划（第一道闸门），输出含 seq 供 watch --since-seq 续接。
+func cmdSubmitPlan(args []string) int {
+	fs := newCommand("submit-plan")
+	files := fs.String("files", "", "改动文件清单（逗号分隔）")
+	commands := fs.String("commands", "", "构建/测试命令（逗号分隔）")
+	summary := fs.String("summary", "", "计划摘要")
+	rollback := fs.String("rollback", "", "回滚方式")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return fail(err)
+	}
+	if err := requirePositional(pos, 1, "taskhub submit-plan <task_id> --files <csv> --commands <csv> --summary <text> --rollback <text>"); err != nil {
+		return fail(err)
+	}
+	payload := submitPlanPayload{
+		Files:    splitCSV(*files),
+		Commands: splitCSV(*commands),
+		Summary:  *summary,
+		Rollback: *rollback,
+	}
+	// stdin 给了 JSON 时以 stdin 为准，便于 Agent 直接管道提交结构化计划。
+	if raw, ok := readPipedStdin(); ok {
+		var fromStdin submitPlanPayload
+		if err := json.Unmarshal(raw, &fromStdin); err != nil {
+			return fail(fmt.Errorf("parse stdin plan JSON: %w", err))
+		}
+		if len(fromStdin.Plan.Files) > 0 || fromStdin.Plan.Summary != "" {
+			fromStdin.Files = firstNonEmptyList(fromStdin.Plan.Files, fromStdin.Files)
+			fromStdin.Commands = firstNonEmptyList(fromStdin.Plan.Commands, fromStdin.Commands)
+			if strings.TrimSpace(fromStdin.Plan.Summary) != "" {
+				fromStdin.Summary = fromStdin.Plan.Summary
+			}
+			if strings.TrimSpace(fromStdin.Plan.Rollback) != "" {
+				fromStdin.Rollback = fromStdin.Plan.Rollback
+			}
+		}
+		if len(fromStdin.Files) > 0 {
+			payload.Files = fromStdin.Files
+		}
+		if len(fromStdin.Commands) > 0 {
+			payload.Commands = fromStdin.Commands
+		}
+		if strings.TrimSpace(fromStdin.Summary) != "" {
+			payload.Summary = fromStdin.Summary
+		}
+		if strings.TrimSpace(fromStdin.Rollback) != "" {
+			payload.Rollback = fromStdin.Rollback
+		}
+	}
+	return callAndPrint(roleExecutor, http.MethodPost, "/api/v1/tasks/"+escapePath(pos[0])+"/submit-plan", map[string]any{
+		"files":    payload.Files,
+		"commands": payload.Commands,
+		"summary":  payload.Summary,
+		"rollback": payload.Rollback,
+	})
+}
+
+// firstNonEmptyList 返回第一个非空切片。
+func firstNonEmptyList(values ...[]string) []string {
+	for _, v := range values {
+		if len(v) > 0 {
+			return v
+		}
+	}
+	return nil
+}
+
+// cmdStartExecution 核销一次性授权号，进入施工态。
+func cmdStartExecution(args []string) int {
+	fs := newCommand("start-execution")
+	approvalID := fs.String("approval-id", "", "一次性授权号")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return fail(err)
+	}
+	if err := requirePositional(pos, 1, "taskhub start-execution <task_id> --approval-id <id>"); err != nil {
+		return fail(err)
+	}
+	if err := mustString("approval-id", *approvalID); err != nil {
+		return fail(err)
+	}
+	return callAndPrint(roleExecutor, http.MethodPost, "/api/v1/tasks/"+escapePath(pos[0])+"/start-execution", map[string]any{
+		"approval_id": strings.TrimSpace(*approvalID),
+	})
+}
+
+// cmdSubmitVerify 提交终验（第二道闸门）。
+func cmdSubmitVerify(args []string) int {
+	fs := newCommand("submit-verify")
+	report := fs.String("report", "", "交付报告路径")
+	summary := fs.String("summary", "", "验证与改动摘要")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return fail(err)
+	}
+	if err := requirePositional(pos, 1, "taskhub submit-verify <task_id> --report <path> --summary <text>"); err != nil {
+		return fail(err)
+	}
+	if err := mustString("report", *report); err != nil {
+		return fail(err)
+	}
+	return callAndPrint(roleExecutor, http.MethodPost, "/api/v1/tasks/"+escapePath(pos[0])+"/submit-verify", map[string]any{
+		"delivery_report_path": strings.TrimSpace(*report),
+		"summary":              *summary,
+	})
+}
+
+// ---- Architect 侧 ----
+
+// cmdApprovePlan 签发一次性授权，输出含 approval_id。
+func cmdApprovePlan(args []string) int {
+	fs := newCommand("approve-plan")
+	reason := fs.String("reason", "", "批准理由")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return fail(err)
+	}
+	if err := requirePositional(pos, 1, "taskhub approve-plan <task_id> --reason <text>"); err != nil {
+		return fail(err)
+	}
+	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/tasks/"+escapePath(pos[0])+"/approve-plan", map[string]any{
+		"reason": *reason,
+	})
+}
+
+// cmdRejectPlan 驳回计划。
+func cmdRejectPlan(args []string) int {
+	fs := newCommand("reject-plan")
+	reason := fs.String("reason", "", "驳回理由")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return fail(err)
+	}
+	if err := requirePositional(pos, 1, "taskhub reject-plan <task_id> --reason <text>"); err != nil {
+		return fail(err)
+	}
+	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/tasks/"+escapePath(pos[0])+"/reject-plan", map[string]any{
+		"reason": *reason,
+	})
+}
+
+// cmdRequestRework 终验驳回并指定 PATCH 路径。
+func cmdRequestRework(args []string) int {
+	fs := newCommand("request-rework")
+	patch := fs.String("patch", "", "PATCH.md 路径")
+	reason := fs.String("reason", "", "返工原因")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return fail(err)
+	}
+	if err := requirePositional(pos, 1, "taskhub request-rework <task_id> --patch <path> --reason <text>"); err != nil {
+		return fail(err)
+	}
+	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/tasks/"+escapePath(pos[0])+"/request-rework", map[string]any{
+		"patch_path": *patch,
+		"reason":     *reason,
+	})
+}
+
+// cmdApproveDelivery 终验通过并自动合并进集成枝。
+func cmdApproveDelivery(args []string) int {
+	fs := newCommand("approve-delivery")
+	summary := fs.String("summary", "", "验收摘要")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return fail(err)
+	}
+	if err := requirePositional(pos, 1, "taskhub approve-delivery <task_id> --summary <text>"); err != nil {
+		return fail(err)
+	}
+	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/tasks/"+escapePath(pos[0])+"/approve-delivery", map[string]any{
+		"summary": *summary,
+	})
+}
+
+// cmdResolveEscalation 人工处置升级单。
+func cmdResolveEscalation(args []string) int {
+	fs := newCommand("resolve-escalation")
+	action := fs.String("action", "", "retry 或 cancel")
+	reason := fs.String("reason", "", "处置理由")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return fail(err)
+	}
+	if err := requirePositional(pos, 1, "taskhub resolve-escalation <task_id> --action retry|cancel --reason <text>"); err != nil {
+		return fail(err)
+	}
+	switch strings.TrimSpace(*action) {
+	case "retry", "cancel":
+	default:
+		return fail(errors.New("--action must be retry or cancel"))
+	}
+	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/tasks/"+escapePath(pos[0])+"/resolve-escalation", map[string]any{
+		"action": strings.TrimSpace(*action),
+		"reason": *reason,
+	})
+}
+
+// cmdCancelTask 人工终止任务。
+func cmdCancelTask(args []string) int {
+	fs := newCommand("cancel")
+	reason := fs.String("reason", "", "终止理由")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return fail(err)
+	}
+	if err := requirePositional(pos, 1, "taskhub cancel <task_id> --reason <text>"); err != nil {
+		return fail(err)
+	}
+	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/tasks/"+escapePath(pos[0])+"/cancel", map[string]any{
+		"reason": *reason,
+	})
+}
+
+// callAndPrint 是所有「一次 HTTP 调用 + 打印 JSON」子命令的公共骨架。
+func callAndPrint(role, method, path string, body any) int {
+	e, err := loadEnv()
+	if err != nil {
+		return fail(err)
+	}
+	ctx, cancel := withTimeout()
+	defer cancel()
+	if err := e.ensureServer(ctx); err != nil {
+		return fail(err)
+	}
+	var out any
+	if err := e.client(role).Call(ctx, method, path, body, &out); err != nil {
+		return fail(err)
+	}
+	return printJSON(out)
+}

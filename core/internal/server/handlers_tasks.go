@@ -1,0 +1,677 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/744855705/agent-taskhub/core/internal/dag"
+	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/agent-taskhub/core/internal/notify"
+)
+
+// createGroupRequest 是 POST /api/v1/groups 的请求体（与 .tasks 的 group.json 同构）。
+type createGroupRequest struct {
+	GroupID           string              `json:"group_id"`
+	RepoPath          string              `json:"repo_path"`
+	BaseCommit        string              `json:"base_commit"`
+	IntegrationBranch string              `json:"integration_branch"`
+	Title             string              `json:"title"`
+	Tasks             []createTaskRequest `json:"tasks"`
+}
+
+// createTaskRequest 是建组时的单个任务描述。
+type createTaskRequest struct {
+	TaskID     string   `json:"task_id"`
+	Title      string   `json:"title"`
+	TaskDir    string   `json:"task_dir"`
+	DependsOn  []string `json:"depends_on"`
+	MaxRejects int      `json:"max_rejects"`
+	MaxReworks int      `json:"max_reworks"`
+}
+
+// decodeJSON 读取并解析请求体；空体视为零值。
+func decodeJSON(r *http.Request, out any) error {
+	defer func() { _ = r.Body.Close() }()
+	decoder := json.NewDecoder(io.LimitReader(r.Body, maxRequestBody))
+	if err := decoder.Decode(out); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// readBody 解析请求体，失败时直接写 400 并返回 false。
+func (s *Server) readBody(w http.ResponseWriter, r *http.Request, out any) bool {
+	if err := decodeJSON(r, out); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body: "+err.Error())
+		return false
+	}
+	return true
+}
+
+// handleCreateGroup 注册 staged 任务组，并同步建立集成枝（主分支全程零改动）。
+func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
+	var req createGroupRequest
+	if !s.readBody(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.RepoPath) == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "repo_path is required")
+		return
+	}
+	if len(req.Tasks) == 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "tasks must not be empty")
+		return
+	}
+	ctx := r.Context()
+	groupID := strings.TrimSpace(req.GroupID)
+	branch := strings.TrimSpace(req.IntegrationBranch)
+	if branch == "" && groupID != "" {
+		branch = "taskhub/" + groupID
+	}
+	integrationHead := ""
+	if branch != "" {
+		sha, err := s.git.EnsureIntegrationBranch(ctx, req.RepoPath, branch, req.BaseCommit)
+		if err != nil {
+			s.writeErr(w, err)
+			return
+		}
+		integrationHead = sha
+	}
+	input := dag.CreateGroupInput{
+		GroupID:           groupID,
+		RepoPath:          req.RepoPath,
+		BaseCommit:        req.BaseCommit,
+		IntegrationBranch: branch,
+		Title:             req.Title,
+		Tasks:             make([]dag.CreateTaskInput, 0, len(req.Tasks)),
+	}
+	for _, task := range req.Tasks {
+		input.Tasks = append(input.Tasks, dag.CreateTaskInput{
+			TaskID:     strings.TrimSpace(task.TaskID),
+			Title:      task.Title,
+			TaskDir:    task.TaskDir,
+			DependsOn:  task.DependsOn,
+			MaxRejects: task.MaxRejects,
+			MaxReworks: task.MaxReworks,
+		})
+	}
+	group, tasks, err := s.engine.CreateGroup(ctx, input)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	s.publishNewEvents(ctx)
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"ok":                 true,
+		"group":              group,
+		"tasks":              tasks,
+		"integration_branch": group.IntegrationBranch,
+		"integration_head":   integrationHead,
+	})
+}
+
+// handleListGroups 列出任务组；可用 repo 查询参数按仓库过滤。
+func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request) {
+	groups, err := s.engine.ListGroups(r.Context(), strings.TrimSpace(r.URL.Query().Get("repo")))
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "groups": groups})
+}
+
+// handleStartGroup 启动任务组：ready 任务立即开 worktree 并广播 launch_session。
+func (s *Server) handleStartGroup(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	groupID := strings.TrimSpace(r.PathValue("id"))
+	ready, err := s.engine.StartGroup(ctx, groupID)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	s.publishNewEvents(ctx)
+	group, err := s.engine.GetGroup(ctx, groupID)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	launched := make([]string, 0, len(ready))
+	warnings := make([]string, 0)
+	for _, task := range ready {
+		window, launchErr := s.ensureTaskWorktree(ctx, task.TaskID)
+		if launchErr != nil {
+			warnings = append(warnings, task.TaskID+": "+launchErr.Error())
+			continue
+		}
+		s.launchTask(ctx, group, window)
+		launched = append(launched, task.TaskID)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"group_id": groupID,
+		"ready":    ready,
+		"launched": launched,
+		"warnings": warnings,
+	})
+}
+
+// handleListTasks 列出任务：可按 group_id / status 过滤。
+func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	groupID := strings.TrimSpace(r.URL.Query().Get("group_id"))
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	groups := []string{groupID}
+	if groupID == "" {
+		list, err := s.engine.ListGroups(ctx, strings.TrimSpace(r.URL.Query().Get("repo")))
+		if err != nil {
+			s.writeErr(w, err)
+			return
+		}
+		groups = groups[:0]
+		for _, g := range list {
+			groups = append(groups, g.GroupID)
+		}
+	}
+	tasks := make([]model.Task, 0)
+	for _, id := range groups {
+		list, err := s.engine.ListTasks(ctx, id, status)
+		if err != nil {
+			s.writeErr(w, err)
+			return
+		}
+		tasks = append(tasks, list...)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "tasks": tasks})
+}
+
+// handleGetTask 返回单个任务的全量快照（顶层字段，供 CLI 与桥接插件直读）。
+func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
+	task, err := s.engine.GetTask(r.Context(), strings.TrimSpace(r.PathValue("id")))
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, task)
+}
+
+// handleLaunchLease 原子抢占开窗租约：Web 与 Desktop 同时收到 launch_session 时只开一个窗。
+func (s *Server) handleLaunchLease(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		InstanceID string `json:"instance_id"`
+	}
+	if !s.readBody(w, r, &req) {
+		return
+	}
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	instanceID := strings.TrimSpace(req.InstanceID)
+	if instanceID == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "instance_id is required")
+		return
+	}
+	if _, err := s.engine.GetTask(r.Context(), taskID); err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	acquired, holder := s.leases.acquire(taskID, instanceID)
+	if !acquired {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"ok":          false,
+			"task_id":     taskID,
+			"holder":      holder,
+			"error":       map[string]string{"code": "lease_conflict", "message": "launch lease already held by " + holder},
+			"acquired":    false,
+			"instance_id": instanceID,
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"task_id":     taskID,
+		"instance_id": instanceID,
+		"acquired":    true,
+	})
+}
+
+// handleSessionBound 记录桥接插件创建并绑定的同级会话 ID。
+func (s *Server) handleSessionBound(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SessionID  string `json:"session_id"`
+		InstanceID string `json:"instance_id"`
+	}
+	if !s.readBody(w, r, &req) {
+		return
+	}
+	ctx := r.Context()
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	if err := s.engine.BindSession(ctx, taskID, strings.TrimSpace(req.SessionID)); err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	s.publishNewEvents(ctx)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"task_id":    taskID,
+		"session_id": strings.TrimSpace(req.SessionID),
+	})
+}
+
+// handleClaim 认领任务并确保 worktree 已就绪（ready → planning）。
+func (s *Server) handleClaim(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Executor  string `json:"executor"`
+		SessionID string `json:"session_id"`
+	}
+	if !s.readBody(w, r, &req) {
+		return
+	}
+	ctx := r.Context()
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	claimed, seq, err := s.engine.ClaimTask(ctx, taskID, strings.TrimSpace(req.Executor), strings.TrimSpace(req.SessionID))
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	s.publishNewEvents(ctx)
+	task, err := s.ensureTaskWorktree(ctx, claimed.TaskID)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"task":          task,
+		"task_id":       task.TaskID,
+		"status":        string(task.Status),
+		"worktree_path": task.WorktreePath,
+		"branch_name":   task.BranchName,
+		"seq":           seq,
+	})
+}
+
+// handleSubmitPlan 提交施工计划（第一道闸门）。
+func (s *Server) handleSubmitPlan(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Files    []string `json:"files"`
+		Commands []string `json:"commands"`
+		Summary  string   `json:"summary"`
+		Rollback string   `json:"rollback"`
+	}
+	if !s.readBody(w, r, &req) {
+		return
+	}
+	ctx := r.Context()
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	approval, seq, err := s.engine.SubmitPlan(ctx, taskID, model.PlanSubmission{
+		Files:    req.Files,
+		Commands: req.Commands,
+		Summary:  req.Summary,
+		Rollback: req.Rollback,
+	})
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	s.publishNewEvents(ctx)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"task_id":     taskID,
+		"approval_id": approval.ApprovalID,
+		"plan_rev":    approval.PlanRev,
+		"status":      string(model.StatusPendingApproval),
+		"seq":         seq,
+	})
+}
+
+// handleApprovePlan 签发一次性授权（第二道闸门的签发侧）。
+func (s *Server) handleApprovePlan(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if !s.readBody(w, r, &req) {
+		return
+	}
+	ctx := r.Context()
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	approval, seq, err := s.engine.ApprovePlan(ctx, taskID, req.Reason)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	s.publishNewEvents(ctx)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"task_id":     taskID,
+		"approval_id": approval.ApprovalID,
+		"plan_rev":    approval.PlanRev,
+		"status":      string(model.StatusApproved),
+		"reason":      approval.Reason,
+		"seq":         seq,
+	})
+}
+
+// handleRejectPlan 驳回计划；超过阈值自动熔断转 escalated 并推送告警。
+func (s *Server) handleRejectPlan(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if !s.readBody(w, r, &req) {
+		return
+	}
+	ctx := r.Context()
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	task, seq, err := s.engine.RejectPlan(ctx, taskID, req.Reason)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	s.publishNewEvents(ctx)
+	if task.Status == model.StatusEscalated {
+		s.notifyEvent(ctx, notify.EventEscalated, task.GroupID, taskID, "计划打回超限，需人工介入", task.EscalationReason)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"task_id":      taskID,
+		"status":       string(task.Status),
+		"reject_count": task.RejectCount,
+		"reason":       req.Reason,
+		"seq":          seq,
+	})
+}
+
+// handleStartExecution 核销授权单，进入施工态。
+func (s *Server) handleStartExecution(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ApprovalID string `json:"approval_id"`
+	}
+	if !s.readBody(w, r, &req) {
+		return
+	}
+	ctx := r.Context()
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	task, seq, err := s.engine.StartExecution(ctx, taskID, strings.TrimSpace(req.ApprovalID))
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	s.publishNewEvents(ctx)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"task_id":     taskID,
+		"status":      string(task.Status),
+		"approval_id": task.ApprovalID,
+		"seq":         seq,
+	})
+}
+
+// handleSubmitVerify 提交终验（第二道闸门）。
+func (s *Server) handleSubmitVerify(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		DeliveryReportPath string `json:"delivery_report_path"`
+		Summary            string `json:"summary"`
+	}
+	if !s.readBody(w, r, &req) {
+		return
+	}
+	ctx := r.Context()
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	task, seq, err := s.engine.SubmitVerify(ctx, taskID, strings.TrimSpace(req.DeliveryReportPath), req.Summary)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	s.publishNewEvents(ctx)
+	s.notifyEvent(ctx, notify.EventPendingVerify, task.GroupID, taskID, "任务待终验", req.Summary)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"task_id": taskID,
+		"status":  string(task.Status),
+		"summary": req.Summary,
+		"seq":     seq,
+	})
+}
+
+// handleRequestRework 终验驳回：写 PATCH 路径并计数，超阈值熔断。
+func (s *Server) handleRequestRework(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		PatchPath string `json:"patch_path"`
+		Reason    string `json:"reason"`
+	}
+	if !s.readBody(w, r, &req) {
+		return
+	}
+	ctx := r.Context()
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	task, seq, err := s.engine.RequestRework(ctx, taskID, strings.TrimSpace(req.PatchPath), req.Reason)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	s.publishNewEvents(ctx)
+	if task.Status == model.StatusEscalated {
+		s.notifyEvent(ctx, notify.EventEscalated, task.GroupID, taskID, "返工超限，需人工介入", task.EscalationReason)
+	} else {
+		s.notifyEvent(ctx, notify.EventRework, task.GroupID, taskID, "终验驳回，请返工", req.Reason)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"task_id":      taskID,
+		"status":       string(task.Status),
+		"patch_path":   task.PatchPath,
+		"rework_count": task.ReworkCount,
+		"reason":       req.Reason,
+		"seq":          seq,
+	})
+}
+
+// handleApproveDelivery 终验通过并自动合并进集成枝。
+func (s *Server) handleApproveDelivery(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Summary string `json:"summary"`
+	}
+	if !s.readBody(w, r, &req) {
+		return
+	}
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	result, err := s.approveDelivery(r.Context(), taskID, req.Summary)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	if result.Status == string(model.StatusDone) {
+		s.leases.release(taskID)
+	}
+	writeJSON(w, http.StatusOK, struct {
+		OK bool `json:"ok"`
+		*deliveryResult
+	}{OK: true, deliveryResult: result})
+}
+
+// handleResolveEscalation 人工处置升级单：retry 回 ready，cancel 终止。
+func (s *Server) handleResolveEscalation(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Action string `json:"action"`
+		Reason string `json:"reason"`
+	}
+	if !s.readBody(w, r, &req) {
+		return
+	}
+	ctx := r.Context()
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	task, seq, err := s.engine.ResolveEscalation(ctx, taskID, strings.TrimSpace(req.Action), req.Reason)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	s.publishNewEvents(ctx)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"task_id": taskID,
+		"status":  string(task.Status),
+		"action":  req.Action,
+		"seq":     seq,
+	})
+}
+
+// handleCancel 终止任务；下游 blocked 任务保持 blocked。
+func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if !s.readBody(w, r, &req) {
+		return
+	}
+	ctx := r.Context()
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	task, seq, err := s.engine.CancelTask(ctx, taskID, req.Reason)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	s.publishNewEvents(ctx)
+	s.notifyEvent(ctx, notify.EventEscalated, task.GroupID, taskID, "任务已人工终止", req.Reason)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"task_id": taskID,
+		"status":  string(task.Status),
+		"seq":     seq,
+	})
+}
+
+// handleWake 主动向 launcher 广播 wake_session（看板「重新唤醒休眠会话」按钮）。
+func (s *Server) handleWake(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	task, err := s.engine.GetTask(r.Context(), taskID)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	if strings.TrimSpace(task.SessionID) == "" {
+		writeError(w, http.StatusConflict, "no_session", "task "+taskID+" has no bound session to wake")
+		return
+	}
+	s.publishWake(task, string(task.Status), task.LastSeq)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"task_id":    taskID,
+		"session_id": task.SessionID,
+		"status":     string(task.Status),
+		"seq":        task.LastSeq,
+	})
+}
+
+// handleSandboxApproval 是可选受限沙箱的审批转发端点：只有已获施工授权的任务放行一次。
+func (s *Server) handleSandboxApproval(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SessionID string `json:"session_id"`
+		ToolName  string `json:"tool_name"`
+		Reason    string `json:"reason"`
+		CallID    string `json:"call_id"`
+	}
+	if !s.readBody(w, r, &req) {
+		return
+	}
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	task, err := s.engine.GetTask(r.Context(), taskID)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	decision := "rejected"
+	allowed := task.Status == model.StatusApproved || task.Status == model.StatusInProgress
+	// 绑定过会话的任务只认原会话，防止别的窗口借用审批通道。
+	if allowed && task.SessionID != "" && strings.TrimSpace(req.SessionID) != "" && task.SessionID != strings.TrimSpace(req.SessionID) {
+		allowed = false
+	}
+	if allowed {
+		decision = "allowed-once"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"task_id":   taskID,
+		"decision":  decision,
+		"tool_name": req.ToolName,
+		"call_id":   req.CallID,
+		"reason":    req.Reason,
+		"status":    string(task.Status),
+	})
+}
+
+// handleTaskFiles 返回任务 worktree 的文件清单与已批准的范围清单。
+func (s *Server) handleTaskFiles(w http.ResponseWriter, r *http.Request) {
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	task, err := s.engine.GetTask(r.Context(), taskID)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	scope := []string{}
+	if strings.TrimSpace(task.ApprovedScopeJSON) != "" {
+		var plan model.PlanSubmission
+		if err := json.Unmarshal([]byte(task.ApprovedScopeJSON), &plan); err == nil && plan.Files != nil {
+			scope = plan.Files
+		}
+	}
+	files := []string{}
+	if strings.TrimSpace(task.WorktreePath) != "" {
+		listed, err := listWorktreeFiles(task.WorktreePath)
+		if err != nil {
+			s.writeErr(w, err)
+			return
+		}
+		files = listed
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"task_id":       taskID,
+		"worktree_path": task.WorktreePath,
+		"files":         files,
+		"scope":         scope,
+	})
+}
+
+// maxListedFiles 限制单次目录遍历返回的文件数，避免看板被超大仓库拖死。
+const maxListedFiles = 2000
+
+// listWorktreeFiles 遍历 worktree 的受版本控制文件路径（跳过 .git / .worktrees）。
+func listWorktreeFiles(root string) ([]string, error) {
+	files := make([]string, 0, 64)
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if path == root {
+			return nil
+		}
+		name := entry.Name()
+		if entry.IsDir() {
+			if name == ".git" || name == ".worktrees" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if name == ".git" {
+			return nil
+		}
+		rel, relErr := filepath.Rel(root, path)
+		if relErr != nil {
+			return nil
+		}
+		files = append(files, filepath.ToSlash(rel))
+		if len(files) >= maxListedFiles {
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return files, nil
+}

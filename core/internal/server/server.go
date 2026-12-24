@@ -1,0 +1,345 @@
+// Package server 组装 TaskHub 的本地 HTTP/SSE 控制面。
+//
+// 职责边界：
+//   - 双 Token 角色鉴权（architect / executor 物理隔离，执行器访问写接口一律 403）；
+//   - 双闸门状态机与 git worktree 生命周期的编排（dag/gitwt 只提供原子原语）；
+//   - SSE 事件总线（task / group / launcher / ui 四个主题 + 断线续传 + 兜底唤醒）；
+//   - 启动容灾对账（僵尸观察者、残留合并态、离线暂存的 .pending_*.json 补交）。
+//
+// 服务只监听 127.0.0.1（地址校验在 daemon.NormalizeAddr），绝不把控制面暴露到局域网。
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/744855705/agent-taskhub/core/internal/daemon"
+	"github.com/744855705/agent-taskhub/core/internal/dag"
+	"github.com/744855705/agent-taskhub/core/internal/db"
+	"github.com/744855705/agent-taskhub/core/internal/gitwt"
+	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/agent-taskhub/core/internal/notify"
+	"github.com/744855705/agent-taskhub/core/web"
+)
+
+const (
+	dbFileName      = "taskhub.db"
+	homeDirMode     = 0o700
+	maxRequestBody  = 1 << 20
+	shutdownTimeout = 5 * time.Second
+	sseKeepAlive    = 30 * time.Second
+
+	// eventChannelUI / eventChannelLauncher 是跨任务的聚合主题。
+	eventChannelUI       = "ui"
+	eventChannelLauncher = "launcher"
+)
+
+// Options 是构造 Server 所需的全部外部依赖。
+type Options struct {
+	HomeDir        string
+	Addr           string
+	Version        string
+	ArchitectToken string
+	ExecutorToken  string
+	Logger         *log.Logger
+}
+
+// Server 持有一次守护进程运行期的全部组件。
+type Server struct {
+	opts     Options
+	store    *db.Store
+	engine   *dag.Engine
+	git      *gitwt.Manager
+	notifier *notify.Engine
+	hub      *hub
+	leases   *leaseStore
+	logger   *log.Logger
+
+	started  time.Time
+	uiSecret string
+	mux      http.Handler
+	flushMu  sync.Mutex
+
+	httpServer *http.Server
+	listener   net.Listener
+	closeOnce  sync.Once
+}
+
+// New 打开数据库并组装服务；homeDir 下同时落 taskhub.db 与 notifiers.json。
+func New(opts Options) (*Server, error) {
+	if strings.TrimSpace(opts.HomeDir) == "" {
+		return nil, errors.New("server: empty home dir")
+	}
+	architect := strings.TrimSpace(opts.ArchitectToken)
+	executor := strings.TrimSpace(opts.ExecutorToken)
+	if architect == "" || executor == "" {
+		return nil, errors.New("server: both architect and executor tokens are required")
+	}
+	if architect == executor {
+		return nil, errors.New("server: architect and executor tokens must differ")
+	}
+	home, err := filepath.Abs(opts.HomeDir)
+	if err != nil {
+		return nil, fmt.Errorf("server: resolve home dir %q: %w", opts.HomeDir, err)
+	}
+	if err := os.MkdirAll(home, homeDirMode); err != nil {
+		return nil, fmt.Errorf("server: create home dir %q: %w", home, err)
+	}
+	store, err := db.Open(filepath.Join(home, dbFileName))
+	if err != nil {
+		return nil, err
+	}
+	notifier, err := notify.NewEngine(home, store)
+	if err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = log.New(os.Stderr, "taskhub: ", log.LstdFlags)
+	}
+	if strings.TrimSpace(opts.Version) == "" {
+		opts.Version = daemon.Version
+	}
+	uiSecret, err := generateUISecret()
+	if err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+	s := &Server{
+		opts:     opts,
+		store:    store,
+		engine:   dag.NewEngine(store),
+		git:      gitwt.NewManager(),
+		notifier: notifier,
+		hub:      newHub(),
+		leases:   newLeaseStore(),
+		logger:   logger,
+		started:  time.Now(),
+		uiSecret: uiSecret,
+	}
+	if err := s.seedEventCursor(context.Background()); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	if err := s.notifier.Start(context.Background()); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	s.routes()
+	return s, nil
+}
+
+// seedEventCursor 记录启动瞬间的事件水位：只推送本次启动之后的新事件。
+func (s *Server) seedEventCursor(ctx context.Context) error {
+	var seq int64
+	if err := s.store.DB().QueryRowContext(ctx, "SELECT COALESCE(MAX(seq), 0) FROM events").Scan(&seq); err != nil {
+		return fmt.Errorf("server: read event cursor: %w", err)
+	}
+	s.hub.lastSeq = seq
+	return nil
+}
+
+// Handler 返回可挂到 httptest 的完整路由。
+func (s *Server) Handler() http.Handler { return s.mux }
+
+// Engine 暴露状态机，供同进程测试直接断言数据库中的跃迁结果。
+func (s *Server) Engine() *dag.Engine { return s.engine }
+
+// Notifier 暴露推送引擎，供测试与看板断言脱敏配置。
+func (s *Server) Notifier() *notify.Engine { return s.notifier }
+
+// Close 释放数据库、推送后台连接与监听器；可重复调用。
+func (s *Server) Close() error {
+	var err error
+	s.closeOnce.Do(func() {
+		if s.notifier != nil {
+			err = errors.Join(err, s.notifier.Stop())
+		}
+		if s.store != nil {
+			err = errors.Join(err, s.store.Close())
+		}
+	})
+	return err
+}
+
+// Serve 在给定监听器上提供服务，ctx 结束后优雅关闭。
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.listener = ln
+	srv := &http.Server{
+		Handler:           s.mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	s.httpServer = srv
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Serve(ln) }()
+	select {
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+		<-errCh
+		return s.Close()
+	case err := <-errCh:
+		if errors.Is(err, http.ErrServerClosed) {
+			return s.Close()
+		}
+		return errors.Join(err, s.Close())
+	}
+}
+
+// routes 注册全部端点。方法前缀使用 Go 1.22+ 的增强路由语法。
+func (s *Server) routes() {
+	mux := http.NewServeMux()
+
+	// 本地控制台只读端点：健康检查免鉴权，守护进程探活与看板首屏都依赖它。
+	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+
+	// 任务组。
+	mux.HandleFunc("POST /api/v1/groups", s.guard(roleArchitect, s.handleCreateGroup))
+	mux.HandleFunc("GET /api/v1/groups", s.guardWithUICookie(roleAny, s.handleListGroups))
+	mux.HandleFunc("POST /api/v1/groups/{id}/start", s.guard(roleAny, s.handleStartGroup))
+
+	// 任务读端点（Agent 仍须 Bearer Token；同源看板浏览器凭首页签发的 HttpOnly Cookie 读取）。
+	mux.HandleFunc("GET /api/v1/tasks", s.guardWithUICookie(roleAny, s.handleListTasks))
+	mux.HandleFunc("GET /api/v1/tasks/{id}", s.guardWithUICookie(roleAny, s.handleGetTask))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/files", s.guardWithUICookie(roleAny, s.handleTaskFiles))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/events", s.guardWithUICookie(roleAny, s.handleTaskEvents))
+
+	// 执行器与架构师均可调用的任务流转端点。
+	mux.HandleFunc("POST /api/v1/tasks/{id}/launch-lease", s.guard(roleAny, s.handleLaunchLease))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/session-bound", s.guard(roleAny, s.handleSessionBound))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/claim", s.guard(roleAny, s.handleClaim))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/submit-plan", s.guard(roleAny, s.handleSubmitPlan))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/start-execution", s.guard(roleAny, s.handleStartExecution))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/submit-verify", s.guard(roleAny, s.handleSubmitVerify))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/sandbox-approval", s.guard(roleAny, s.handleSandboxApproval))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/wake", s.guardWithUICookie(roleArchitect, s.handleWake))
+
+	// Architect 专用写端点：双闸门审批强制纯 Bearer Token；人工运维操作支持同源看板 Cookie。
+	mux.HandleFunc("POST /api/v1/tasks/{id}/approve-plan", s.guard(roleArchitect, s.handleApprovePlan))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/reject-plan", s.guard(roleArchitect, s.handleRejectPlan))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/request-rework", s.guard(roleArchitect, s.handleRequestRework))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/approve-delivery", s.guard(roleArchitect, s.handleApproveDelivery))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/resolve-escalation", s.guardWithUICookie(roleArchitect, s.handleResolveEscalation))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/cancel", s.guardWithUICookie(roleArchitect, s.handleCancel))
+	mux.HandleFunc("POST /api/v1/recover", s.guardWithUICookie(roleArchitect, s.handleRecover))
+
+	// SSE 事件流。
+	mux.HandleFunc("GET /api/v1/events/task", s.guard(roleAny, s.handleTaskEvents))
+	mux.HandleFunc("GET /api/v1/events/group", s.guard(roleAny, s.handleGroupEvents))
+	mux.HandleFunc("GET /api/v1/events/launcher", s.guard(roleAny, s.handleLauncherEvents))
+	mux.HandleFunc("GET /api/v1/events/ui", s.guardLocalUI(roleAny, s.handleUIEvents))
+	mux.HandleFunc("GET /api/v1/events/history", s.guard(roleAny, s.handleEventHistory))
+
+	// 单向推送配置与投递台账（仅绑回环的本地控制台管理接口，防跨站且拒收 executor.token）。
+	mux.HandleFunc("GET /api/v1/notifiers", s.guardLocalUI(roleAny, s.handleNotifiersGet))
+	mux.HandleFunc("PUT /api/v1/notifiers", s.guardLocalUI(roleArchitect, s.handleNotifiersPut))
+	mux.HandleFunc("POST /api/v1/notifiers/test", s.guardLocalUI(roleArchitect, s.handleNotifyTest))
+	mux.HandleFunc("POST /api/v1/notifiers/wecom-aibot/qr/start", s.guardLocalUI(roleArchitect, s.handleQRStart))
+	mux.HandleFunc("GET /api/v1/notifiers/wecom-aibot/qr/poll", s.guardLocalUI(roleArchitect, s.handleQRPoll))
+	mux.HandleFunc("GET /api/v1/notifiers/deliveries", s.guardLocalUI(roleArchitect, s.handleDeliveries))
+
+	mux.HandleFunc("/", s.handleIndex)
+	s.mux = mux
+}
+
+// handleHealth 是唯一免鉴权端点：只暴露进程身份与运行时长，不含任何业务数据。
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"pid":        os.Getpid(),
+		"uptime_sec": int64(time.Since(s.started).Seconds()),
+		"version":    s.opts.Version,
+		"addr":       s.opts.Addr,
+	})
+}
+
+// handleIndex 提供内嵌控制台首页；非页面路径统一 404，避免把 API 拼错静默成 HTML。
+func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" && r.URL.Path != "/index.html" {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			writeError(w, http.StatusNotFound, "not_found", "unknown endpoint "+r.URL.Path)
+			return
+		}
+		writeError(w, http.StatusNotFound, "not_found", "not found")
+		return
+	}
+	if s.uiSecret != "" {
+		http.SetCookie(w, &http.Cookie{
+			Name:     uiSessionCookie,
+			Value:    s.uiSecret,
+			Path:     "/",
+			HttpOnly: true,
+			SameSite: http.SameSiteStrictMode,
+		})
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(web.IndexHTML)
+}
+
+// writeJSON 统一 JSON 输出。
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	if payload == nil {
+		return
+	}
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+// writeError 统一错误信封：{"ok":false,"error":{"code","message"}}。
+func writeError(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, map[string]any{
+		"ok": false,
+		"error": map[string]string{
+			"code":    code,
+			"message": message,
+		},
+	})
+}
+
+// httpStatusFor 把领域哨兵错误映射成 HTTP 状态码，保持 API 语义稳定。
+func httpStatusFor(err error) (int, string) {
+	switch {
+	case errors.Is(err, model.ErrNotFound):
+		return http.StatusNotFound, "not_found"
+	case errors.Is(err, model.ErrInvalidTransition):
+		return http.StatusConflict, "invalid_transition"
+	case errors.Is(err, model.ErrAlreadyClaimed):
+		return http.StatusConflict, "already_claimed"
+	case errors.Is(err, model.ErrDuplicateID):
+		return http.StatusConflict, "duplicate_id"
+	case errors.Is(err, model.ErrDepsNotSatisfied):
+		return http.StatusConflict, "deps_not_satisfied"
+	case errors.Is(err, model.ErrCycleDetected):
+		return http.StatusBadRequest, "cycle_detected"
+	case errors.Is(err, model.ErrUnknownDependency):
+		return http.StatusBadRequest, "unknown_dependency"
+	}
+	return http.StatusInternalServerError, "internal_error"
+}
+
+// writeErr 是 handler 层统一的错误出口。
+func (s *Server) writeErr(w http.ResponseWriter, err error) {
+	status, code := httpStatusFor(err)
+	if status >= http.StatusInternalServerError {
+		s.logger.Printf("request failed: %v", err)
+	}
+	writeError(w, status, code, err.Error())
+}
