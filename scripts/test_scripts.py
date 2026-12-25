@@ -123,10 +123,13 @@ class InstallScriptTests(unittest.TestCase):
             for expected in (
                 "dsh plugin --profile web add",
                 "dsh plugin --profile desktop add",
+                "dsh.profile.bundles",
                 "taskhub ui",
                 "http://127.0.0.1:7420",
                 ".gemini/config/plugins/plan-and-verify",
                 "plugins/antigravity",
+                ".dsh/skills/taskhub",
+                "dsh-kit/skills/taskhub",
             ):
                 self.assertIn(expected, proc.stdout)
             self.assertEqual(list(fake_home.iterdir()), [])
@@ -147,6 +150,21 @@ class InstallScriptTests(unittest.TestCase):
             self.assertIn("目录或软链", proc.stderr)
             self.assertTrue(bin_link.is_symlink())
             self.assertEqual(list(target_dir.iterdir()), [])
+
+    def test_install_rejects_real_dir_at_dsh_skill_path_without_changes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="taskhub-install-skilldir-") as tmp:
+            fake_home = pathlib.Path(tmp) / "home"
+            skill_dir = fake_home / ".dsh" / "skills" / "taskhub"
+            skill_dir.mkdir(parents=True)
+            sentinel = skill_dir / "keep.txt"
+            sentinel.write_text("user-owned", encoding="utf-8")
+            env = os.environ.copy()
+            env["HOME"] = str(fake_home)
+            proc = run_script(INSTALL_SCRIPT, env=env, timeout=60)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("不是软链", proc.stderr)
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "user-owned")
+            self.assertFalse((fake_home / ".local" / "bin" / "taskhub").exists())
 
     def test_install_rejects_unknown_option_without_touching_home(self) -> None:
         with tempfile.TemporaryDirectory(prefix="taskhub-install-bad-") as tmp:

@@ -113,7 +113,8 @@ export PATH="$HOME/.local/bin:$PATH"
 ```
 
 - 二进制安装位置：`~/.local/bin/taskhub`。
-- 插件软链：`~/.gemini/config/plugins/plan-and-verify -> <仓库>/plugins/antigravity`。
+- 架构师插件软链：`~/.gemini/config/plugins/plan-and-verify -> <仓库>/plugins/antigravity`。
+- 执行端 Skill 软链：`~/.dsh/skills/taskhub -> <仓库>/dsh-kit/skills/taskhub`。
 - 若目标位置已有旧软链，会安全替换；若存在真实目录/文件，则中止并提示先手工移走，绝不递归删除。
 
 ### 4.2 Windows（PowerShell）
@@ -128,10 +129,11 @@ $env:Path = "$HOME\.local\bin;$env:Path"
 ```
 
 - 二进制安装位置：`%USERPROFILE%\.local\bin\taskhub.exe`。
-- 插件目录联接：`%USERPROFILE%\.gemini\config\plugins\plan-and-verify` 指向本仓 `plugins\antigravity`。
+- 架构师插件目录联接：`%USERPROFILE%\.gemini\config\plugins\plan-and-verify` 指向本仓 `plugins\antigravity`。
+- 执行端 Skill 目录联接：`%USERPROFILE%\.dsh\skills\taskhub` 指向本仓 `dsh-kit\skills\taskhub`。
 - 旧目录联接会被安全替换；真实目录/文件不会被自动删除，需手工确认后重试。
 
-安装完成后，脚本会直接打印下一步的 `dsh plugin --profile web add ...`、`dsh plugin --profile desktop add ...` 与 `taskhub ui` 命令。
+安装完成后，脚本会直接打印下一步的 `dsh plugin --profile web add ...`、`dsh plugin --profile desktop add ...`（含 `dsh.profile.bundles` 启用提示）与 `taskhub ui` 命令。
 
 ## 5. Antigravity 接入（架构师侧）
 
@@ -142,7 +144,7 @@ mkdir -p "$HOME/.gemini/config/plugins"
 ln -s "<仓库>/plugins/antigravity" "$HOME/.gemini/config/plugins/plan-and-verify"
 ```
 
-完成后重启或刷新 Antigravity，即可看到 `plan-and-verify`（v0.4.0）的三个技能：
+完成后重启或刷新 Antigravity，即可看到 `plan-and-verify`（v0.5.0）的三个技能：
 
 - **`plan-split`**：实查基线后拆分组与任务，产出 `TASK.md`、不可改验收脚本与 `.tasks/INDEX.md`；生成 `group.json` 并调用 `taskhub create-group --file ...` 注册为 `staged`。
 - **`rescue-patch`**：按 `Task ID` 定位熔断任务，写入 `PATCH.md` 并更新 `.tasks/INDEX.md`，随后调用 `taskhub request-rework <TaskID> --patch ... --reason ...` 唤醒对应执行会话。
@@ -176,7 +178,9 @@ dsh plugin --profile desktop add "<仓库绝对路径>/plugins/dsh-taskhub-bridg
 ```
 
 - Web 与 Windows/Linux/macOS Desktop 共用同一插件包；按当前使用的 profile 选择安装，或两者都安装。
-- 安装脚本运行结束后会打印上述命令的实际绝对路径，直接复制执行即可。
+- **启用 bundle（关键）**：`dsh plugin add` 仅写入 `dependencies`；还需在 `~/.dsh/profiles/<profile>/package.json` 的 `dsh.profile.bundles` 数组中加入 `"dsh-taskhub-bridge"`（或在 DSH 插件管理页启用），DSH 才会真正挂载 `cordis.patch.yml`。
+- 安装脚本会自动将 `dsh-kit/skills/taskhub` 链接到 `~/.dsh/skills/taskhub`，并打印上述命令的实际绝对路径，直接复制执行即可。
+- 若本机 `~/.dsh/AGENTS.md` 配置了手打「执行」全局门禁，需同步配置 TaskHub 托管双通道豁免条款与 `taskhub` Skill 路由（仅限标题含 `[<TaskID>]` 且通过本机 `taskhub` CLI 实时查验一次性 `approval_id` 的托管会话；普通手工会话零放宽）。
 - 桥接插件默认连接 `http://127.0.0.1:7420`，从 `~/.taskhub/executor.token` 读取凭据，并以 `danger-full-access` 配置它自动创建的托管任务会话；普通手工会话不经过桥接审批接管。
 - 插件通过反向 SSE 订阅 `launch_session` / `wake_session`，使用原子 `launch-lease` 防止 Web 与 Desktop 同时重复开窗；创建顶层同级普通对话后投递任务指令。
 - 托管会话的运行态（`agent/status` / `agent/error` / `session/event`）仅按 `managedSessions` 上报，`running` 期间按 `heartbeatMs`（默认 30000）续报心跳；桥接重启或重连成功后调用 `GET /api/v1/tasks` 回填非终态托管会话。
