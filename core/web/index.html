@@ -169,12 +169,16 @@
           <div class="card-head">
             <div>
               <h2>企业微信智能机器人（纯单向）</h2>
-              <p class="muted">wecom-aibot · 仅出站，禁用入站回复</p>
+              <p class="muted">wecom-aibot · 仅出站，禁用入站回复 · <span id="aibot-conn-status" class="muted">状态检测中…</span></p>
             </div>
             <label class="switch">
               <input type="checkbox" id="aibot-enabled">
               <span>启用</span>
             </label>
+          </div>
+          <div id="aibot-target-guide" class="manual-gate-banner hidden" role="status">
+            <strong>⏳ 还差最后 1 步自动锁定默认会话（无需手填 DefaultTargets）</strong>
+            <p>企微扫码接口仅返回机器人凭据、不会返回您的账号 ID。请打开企业微信里该机器人的聊天窗口，<strong>随便发一条消息（例如 <code>hi</code>）</strong>——TaskHub 会自动记住该会话为默认推送目标（纯单向，不会回复），页面将在 2 秒内自动亮出目标 ID。</p>
           </div>
           <div class="qr-panel">
             <div class="qr-actions">
@@ -196,8 +200,8 @@
             <small id="aibot-secret-hint" class="hint">凭据仅保存在本机，留空保存不会覆盖原密钥</small>
           </label>
           <label class="form-row" for="aibot-default-targets">
-            <span>DefaultTargets</span>
-            <input id="aibot-default-targets" type="text" placeholder="默认目标会话，多个用逗号分隔">
+            <span>DefaultTargets（可选，留空自动使用已学习到的默认会话）</span>
+            <input id="aibot-default-targets" type="text" placeholder="可留空，自动推送给下方已学习到的默认会话；也可手填 userid/chatid">
           </label>
           <div class="known-targets">
             <span class="label">已学习到的 KnownTargets</span>

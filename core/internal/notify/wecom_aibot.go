@@ -63,8 +63,11 @@ type QRPollResult struct {
 
 // botInfo 是扫码成功后企微返回的机器人凭据，只在内存与 notifiers.json 间流转。
 type botInfo struct {
-	BotID  string `json:"botid"`
-	Secret string `json:"secret"`
+	BotID   string `json:"botid"`
+	Secret  string `json:"secret"`
+	UserID  string `json:"userid"`
+	Creator string `json:"creator"`
+	ChatID  string `json:"chatid"`
 }
 
 // qrData 兼容顶层字段与 data 包裹两种响应形态。
@@ -73,6 +76,8 @@ type qrData struct {
 	AuthURL  string  `json:"auth_url"`
 	AuthURL2 string  `json:"authUrl"`
 	Status   string  `json:"status"`
+	UserID   string  `json:"userid"`
+	ChatID   string  `json:"chatid"`
 	BotInfo  botInfo `json:"bot_info"`
 }
 
@@ -107,6 +112,21 @@ func (q qrEnvelope) resolve() qrData {
 	if out.BotInfo.Secret == "" {
 		secret := nested.BotInfo.Secret
 		out.BotInfo.Secret = secret
+	}
+	if out.UserID == "" {
+		out.UserID = nested.UserID
+	}
+	if out.ChatID == "" {
+		out.ChatID = nested.ChatID
+	}
+	if out.BotInfo.UserID == "" {
+		out.BotInfo.UserID = nested.BotInfo.UserID
+	}
+	if out.BotInfo.Creator == "" {
+		out.BotInfo.Creator = nested.BotInfo.Creator
+	}
+	if out.BotInfo.ChatID == "" {
+		out.BotInfo.ChatID = nested.BotInfo.ChatID
 	}
 	return out
 }
@@ -181,6 +201,12 @@ func (e *Engine) PollWecomQR(ctx context.Context, scode string) (*QRPollResult, 
 		cfg.WecomAIBot.Secret = botCred
 		if err := e.SaveConfig(cfg); err != nil {
 			return nil, err
+		}
+		for _, candidate := range []string{resolved.ChatID, resolved.UserID, resolved.BotInfo.ChatID, resolved.BotInfo.UserID, resolved.BotInfo.Creator} {
+			if strings.TrimSpace(candidate) != "" {
+				e.addKnownTarget(candidate)
+				break
+			}
 		}
 		return &QRPollResult{Status: qrStatusSuccess, BotID: botID}, nil
 	case qrStatusExpired, "invalid", "failed", "cancel":
@@ -617,7 +643,8 @@ func (e *Engine) sendWecomAIBot(ctx context.Context, text string) model.Notifica
 	cfg := e.LoadConfig().WecomAIBot
 	target := pickTarget(cfg)
 	if target == "" {
-		return failedDelivery(channel, "", "no_target", "wecom-aibot 无可用推送目标：请扫码关联或配置 default_targets")
+		return failedDelivery(channel, "", "no_target",
+			"wecom-aibot 尚未学习到默认会话：企微扫码接口仅返回机器人凭据、不返回您的账号 ID；请在企业微信打开该机器人窗口随便发一句（如 hi），TaskHub 会自动记住您的默认推送会话（无需手填 default_targets，且不会回复任何消息）")
 	}
 	if cfg.BotID == "" || cfg.Secret == "" {
 		return failedDelivery(channel, target, "not_configured", "wecom-aibot 未配置 bot_id 或 secret")

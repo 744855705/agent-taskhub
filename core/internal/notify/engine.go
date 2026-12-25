@@ -295,6 +295,8 @@ func eventLabel(eventType string) string {
 		return "⏳ 待验收"
 	case EventRework:
 		return "🔁 返工"
+	case EventManualGate:
+		return "✋ 人工前置放行提醒"
 	}
 	return "ℹ️ 任务通知"
 }
@@ -383,6 +385,16 @@ func (e *Engine) addKnownTarget(target string) {
 
 	// 持久化失败只影响下次启动的已知目标，不影响本次进程内推送能力。
 	_ = e.persistConfig()
+}
+
+// AIBotConnected 返回企业微信智能机器人后台长连接当前是否已认证在线。
+func (e *Engine) AIBotConnected() bool {
+	return e.liveConn() != nil
+}
+
+// ActiveAIBotTarget 返回当前生效的推送目标（优先 DefaultTargets，否则自动学习的 KnownTargets）。
+func (e *Engine) ActiveAIBotTarget() string {
+	return pickTarget(e.LoadConfig().WecomAIBot)
 }
 
 // liveConn 返回当前已认证的后台连接（未连接时返回 nil）。

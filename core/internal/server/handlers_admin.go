@@ -14,6 +14,20 @@ func (s *Server) handleNotifiersGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.notifier.MaskedConfig())
 }
 
+// handleNotifiersStatus 返回企业微信智能机器人实时长连接状态与当前生效推送目标，供控制台自动感知目标学习。
+func (s *Server) handleNotifiersStatus(w http.ResponseWriter, r *http.Request) {
+	_ = r
+	masked := s.notifier.MaskedConfig()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"aibot_enabled":   masked.WecomAIBot.Enabled,
+		"aibot_connected": s.notifier.AIBotConnected(),
+		"active_target":   s.notifier.ActiveAIBotTarget(),
+		"default_targets": masked.WecomAIBot.DefaultTargets,
+		"known_targets":   masked.WecomAIBot.KnownTargets,
+	})
+}
+
 // handleNotifiersPut 保存推送配置；回传掩码值时保留原密钥不变。
 func (s *Server) handleNotifiersPut(w http.ResponseWriter, r *http.Request) {
 	var cfg notify.Config

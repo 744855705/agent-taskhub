@@ -293,6 +293,7 @@ func (s *Server) routes() {
 
 	// 单向推送配置与投递台账（仅绑回环的本地控制台管理接口，防跨站且拒收 executor.token）。
 	mux.HandleFunc("GET /api/v1/notifiers", s.guardLocalUI(roleAny, s.handleNotifiersGet))
+	mux.HandleFunc("GET /api/v1/notifiers/status", s.guardLocalUI(roleAny, s.handleNotifiersStatus))
 	mux.HandleFunc("PUT /api/v1/notifiers", s.guardLocalUI(roleArchitect, s.handleNotifiersPut))
 	mux.HandleFunc("POST /api/v1/notifiers/test", s.guardLocalUI(roleArchitect, s.handleNotifyTest))
 	mux.HandleFunc("POST /api/v1/notifiers/wecom-aibot/qr/start", s.guardLocalUI(roleArchitect, s.handleQRStart))

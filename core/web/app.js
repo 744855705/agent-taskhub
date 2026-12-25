@@ -40,6 +40,7 @@
     groups: [], tasks: [], observers: [], notifierConfig: null,
     selectedTaskId: null, drawerTask: null, drawerGroup: null,
     qrScode: "", qrPollTimer: null, qrPolling: false,
+    aibotTargetPollTimer: null, aibotTargetPolling: false, aibotHadTarget: false,
     refreshTimer: null, toastTimer: null, eventSource: null,
     activeTab: "board", issues: [], runtimeByTask: {},
     issueBusy: false, messageBusy: false, nudgeBusy: false, questionBusy: false,
@@ -2160,11 +2161,16 @@
   async function loadNotifiers() {
     var seq = ++requestSeq.notifier;
     try {
-      var cfg = await api("/api/v1/notifiers");
+      var results = await Promise.all([
+        api("/api/v1/notifiers"),
+        api("/api/v1/notifiers/status").catch(function () { return null; })
+      ]);
       if (seq !== requestSeq.notifier) { return; }
+      var cfg = results[0];
       if (!cfg || typeof cfg !== "object") { throw new Error("通知配置响应格式异常"); }
       state.notifierConfig = cfg;
       applyNotifierConfig(cfg);
+      applyAIBotStatus(results[1], cfg);
       hideNotice("notifier-error");
     } catch (err) {
       if (seq !== requestSeq.notifier) { return; }
@@ -2172,14 +2178,84 @@
     }
   }
 
-  function renderKnownTargets(targets) {
+  function stopAIBotTargetPolling() {
+    if (state.aibotTargetPollTimer) {
+      window.clearInterval(state.aibotTargetPollTimer);
+      state.aibotTargetPollTimer = null;
+    }
+    state.aibotTargetPolling = false;
+  }
+
+  async function pollAIBotStatus() {
+    if (state.aibotTargetPolling || state.activeTab !== "notify") { return; }
+    state.aibotTargetPolling = true;
+    try {
+      var st = await api("/api/v1/notifiers/status");
+      if (!st) { return; }
+      var hadBefore = state.aibotHadTarget;
+      applyAIBotStatus(st, state.notifierConfig);
+      if (!hadBefore && st.active_target) {
+        stopAIBotTargetPolling();
+        showToast("🎉 已自动学习到默认推送会话：" + st.active_target + "，现在可直接发送测试消息！", "ok");
+        await loadNotifiers();
+      }
+    } catch (err) {
+      /* 静默忽略单次轮询抖动 */
+    } finally {
+      state.aibotTargetPolling = false;
+    }
+  }
+
+  function applyAIBotStatus(statusObj, cfg) {
+    var connEl = byId("aibot-conn-status");
+    var guideEl = byId("aibot-target-guide");
+    var aibot = (cfg && cfg.wecom_aibot) || {};
+    var enabled = statusObj ? !!statusObj.aibot_enabled : !!aibot.enabled;
+    var connected = statusObj ? !!statusObj.aibot_connected : false;
+    var activeTarget = statusObj && statusObj.active_target ? String(statusObj.active_target) : "";
+    if (!activeTarget) {
+      var defs = Array.isArray(aibot.default_targets) ? aibot.default_targets : [];
+      var known = Array.isArray(aibot.known_targets) ? aibot.known_targets : [];
+      activeTarget = (defs[0] || known[0] || "");
+    }
+    state.aibotHadTarget = !!activeTarget;
+    if (statusObj && Array.isArray(statusObj.known_targets)) {
+      renderKnownTargets(statusObj.known_targets, activeTarget);
+    }
+    if (connEl) {
+      if (!enabled) {
+        connEl.textContent = "⚪ 未启用";
+        connEl.className = "muted";
+      } else if (connected) {
+        connEl.textContent = activeTarget ? ("🟢 长连接在线 · 默认目标 " + activeTarget) : "🟢 长连接已在线（等待学习默认会话）";
+        connEl.className = "ok-text";
+      } else {
+        connEl.textContent = "🟡 长连接握手/重连中…";
+        connEl.className = "muted";
+      }
+    }
+    var needGuide = enabled && !!String(aibot.bot_id || "").trim() && !activeTarget;
+    if (guideEl) {
+      guideEl.classList.toggle("hidden", !needGuide);
+    }
+    if (needGuide && state.activeTab === "notify") {
+      if (!state.aibotTargetPollTimer) {
+        state.aibotTargetPollTimer = window.setInterval(function () { void pollAIBotStatus(); }, 2000);
+      }
+    } else {
+      stopAIBotTargetPolling();
+    }
+  }
+
+  function renderKnownTargets(targets, activeTarget) {
     var box = byId("aibot-known-targets");
     if (!Array.isArray(targets) || !targets.length) {
-      box.innerHTML = `<span class="muted">暂无</span>`;
+      box.innerHTML = `<span class="muted">暂无（打开企微机器人聊天发一句 hi 即可自动学习）</span>`;
       return;
     }
     box.innerHTML = targets.map(function (target) {
-      return `<span class="chip">${escapeHtml(target)}</span>`;
+      var suffix = activeTarget && target === activeTarget ? " · 当前默认" : "";
+      return `<span class="chip">${escapeHtml(target + suffix)}</span>`;
     }).join("");
   }
 
@@ -2310,9 +2386,9 @@
       var status = String(result && result.status ? result.status : "").toLowerCase();
       if (status === "success") {
         stopQRPolling();
-        byId("aibot-qr-status").textContent = "绑定成功" + (result.bot_id ? "：" + result.bot_id : "");
+        byId("aibot-qr-status").textContent = "绑定成功" + (result.bot_id ? "：" + result.bot_id : "") + "；请在企微打开该机器人发一句 hi 以自动锁定默认会话";
         await loadNotifiers();
-        showToast("企业微信智能机器人绑定成功", "ok");
+        showToast("机器人关联成功！请在企微给该机器人发一句 hi 自动锁定默认推送会话", "ok");
       } else if (status === "expired") {
         stopQRPolling();
         byId("aibot-qr-status").textContent = "二维码已过期，请重新获取";
@@ -2837,6 +2913,7 @@
     byId("recover-btn").addEventListener("click", function () { void runRecover(); });
     window.addEventListener("beforeunload", function () {
       stopQRPolling();
+      stopAIBotTargetPolling();
       if (state.eventSource) { state.eventSource.close(); }
       if (state.refreshTimer) { window.clearTimeout(state.refreshTimer); }
       if (state.toastTimer) { window.clearTimeout(state.toastTimer); }
