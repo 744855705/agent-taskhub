@@ -4,7 +4,7 @@
   var EVENT_KEYS = ["escalated", "merge_conflict", "group_done", "manual_gate", "task_done", "pending_verify", "rework"];
   var SSE_EVENTS = [
     "group_created", "group_started", "group_done", "group_updated", "group_deleted", "task_claimed", "task_unlocked",
-    "task_updated", "task_manual_held", "task_manual_released", "task_manual_gate_waiting",
+    "task_updated", "task_manual_held", "task_manual_released", "task_manual_gate_waiting", "task_progress",
     "plan_submitted", "plan_approved", "plan_rejected", "execution_started",
     "verify_submitted", "rework_requested", "merge_started", "merge_reverted", "task_done",
     "task_escalated", "task_cancelled", "wake_session", "launch_session",
@@ -559,25 +559,39 @@
   }
 
   function renderStats(tasks) {
-    var counts = { escalated: 0, pending: 0, running: 0, ready: 0, done: 0 };
+    var counts = { escalated: 0, manualHold: 0, pending: 0, running: 0, ready: 0, done: 0 };
     tasks.forEach(function (task) {
+      if (task.status === "done") {
+        counts.done += 1;
+        return;
+      }
+      if (task.status === "cancelled") {
+        return;
+      }
+      if (task.status === "escalated") {
+        counts.escalated += 1;
+        return;
+      }
+      if (task.manual_hold) {
+        counts.manualHold += 1;
+        return;
+      }
       switch (task.status) {
-        case "escalated": counts.escalated += 1; break;
         case "pending_approval":
         case "pending_verify": counts.pending += 1; break;
         case "in_progress":
         case "merging": counts.running += 1; break;
-        case "done": counts.done += 1; break;
-        case "cancelled": break;
         default: counts.ready += 1;
       }
     });
     byId("count-escalated").textContent = String(counts.escalated);
+    byId("count-manual-hold").textContent = String(counts.manualHold);
     byId("count-pending").textContent = String(counts.pending);
     byId("count-running").textContent = String(counts.running);
     byId("count-ready").textContent = String(counts.ready);
     byId("count-done").textContent = String(counts.done);
     byId("stat-escalated").classList.toggle("has-alert", counts.escalated > 0);
+    byId("stat-manual-hold").classList.toggle("has-alert", counts.manualHold > 0);
   }
 
   function renderMeta(label, valueHtml) {
@@ -2051,6 +2065,12 @@
             }).join("")}</div>`
           : "";
         msgBody = `<div class="architect-message">${escapeHtml(msgBody || "（空消息）")}</div>${issueHtml}`;
+      } else if (eventType === "task_progress") {
+        var progPayload = ev.payload && typeof ev.payload === "object" ? ev.payload : {};
+        var progMsg = String(progPayload.message || "");
+        if (progMsg) {
+          msgBody = `<div class="progress-message">📍 进度汇报：${escapeHtml(progMsg)}</div>`;
+        }
       }
       return `<li class="timeline-item">
         <span class="timeline-dot status-${cls}"></span>

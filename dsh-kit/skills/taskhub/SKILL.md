@@ -48,6 +48,25 @@ taskhub dispatch G001           # gated 门控：确认上游已合入集成枝�
 - `gated` 模式下 `ready` 下游任务不会自动开窗：必须等架构师显式 `taskhub dispatch <GroupID>`（或单任务 `--task <TaskID>`）才开树；`add-task` 只追加记录与依赖，不会绕过门控。
 - 执行器侧不要自己调 `start-group`。
 
+### 2.2 执行器完整 CLI 速查表（优先直接调用，无需猜参数）
+
+| 场景 | 推荐命令（直接复制套用） | 说明 |
+|---|---|---|
+| **认领任务** | `taskhub claim <TaskID> --executor <name> --session <id>` | `ready → planning`，记下返回的 `seq` |
+| **查看单任务全景** | `taskhub task-info <TaskID>` | 一次查看任务状态、`manual_hold`、**已入库最新计划原文 (`latest_plan`)**、审批记录、问题、提问与最近 15 条事件（含架构师消息与驳回原因） |
+| **提交/修订计划（强烈推荐 JSON）** | `cat <<'EOF' \| taskhub submit-plan <TaskID>` 或 `taskhub submit-plan <TaskID> --file plan.json` | **命令含引号/逗号/CMake 参数时必须用 JSON**；响应直接回显实际入库的 `plan`；处于 `pending_approval` 时发现写错可直接重交修订（不计打回次数） |
+| **后台等裁决/答复** | `taskhub watch <TaskID> --since-seq <N> --timeout 3600` | 必须后台挂起（0 Token），收到事件后更新 `<N>` |
+| **核销授权开工** | `taskhub start-execution <TaskID> --approval-id <apr-xxx>` | 必须使用本次实时返回的 `approval_id` |
+| **长任务进度汇报** | `taskhub progress <TaskID> --message "已完成 CMake 编译，正在跑 GPU 测试"` | 不改任务状态，写入时间线并重置防停摆空闲计时 |
+| **向架构师提问** | `taskhub ask <TaskID> --question "..." [--options "A,B"]` 或 `taskhub ask <TaskID> --file q.md` | 长报错/多行日志用 `--file` 或 stdin 管道，记下 `question_id` 与 `seq` 后挂 `watch` 等 `question_answered` |
+| **查全部提问与答复** | `taskhub questions <TaskID>` | 上下文压缩或重连后随时回查架构师答复原文 |
+| **查看交付报告与问题** | `taskhub report <TaskID>` / `taskhub issue list <TaskID> --role executor` | 读主仓 `delivery_report.md` 与问题账本 |
+| **登记/解决账本问题** | `taskhub issue add <TaskID> --role executor --severity suggestion --summary "..."` / `taskhub issue resolve <TaskID> <ISS-01> --role executor --resolution "..."` | **执行器务必显式加 `--role executor`**，自动双向同步主仓 `delivery_report.md` |
+| **查实时运行态** | `taskhub session-state <TaskID> --role executor` | 查看门狗记录的运行态、末条摘要与抽动计数 |
+| **提交/补交终验** | `taskhub submit-verify <TaskID> --report <delivery_report.md 路径> --summary "..."` | 处于 `pending_verify`（合并前）发现报告漏项可直接重交补交（不计返工次数） |
+
+> 提示：不确定某子命令参数时，优先先跑 `taskhub help` 或 `taskhub <subcmd> --help`；只有在确实遇到未知边界行为时再做进一步排查或 `taskhub ask`。
+
 ## 3. 同级任务对话标准闭环（严格按序，每步只做一件事）
 
 ```text
@@ -69,13 +88,30 @@ taskhub claim <TaskID>
 - 只读：读 `TASK.md`、相关源码、`git status --porcelain`、既有测试命令；**不写文件、不跑脚本**。
 - 列出**精确文件清单**（区分改已有 / 新建）、要跑的**构建与测试命令**、**回滚方式**（干净 Git 文件 `git restore`；脏/未跟踪先留 `.dsh/archive/`）。
 
-### 步骤 3｜submit-plan 打包送审
+### 步骤 3｜submit-plan 打包送审（优先用 JSON 防引号截断）
+
+**强烈推荐用 JSON stdin 或 `--file` 提交**（只要命令里含单引号、双引号、逗号、CMake 参数，用 JSON 永远不会被 shell 截断）：
 
 ```bash
-taskhub submit-plan <TaskID> --files <改/建文件清单> --commands <构建与测试命令> --summary <一句话摘要> --rollback <回滚方式>
+cat <<'EOF' | taskhub submit-plan <TaskID>
+{
+  "files": ["src/a.cpp", "tests/test_a.py"],
+  "commands": [
+    "cmake -B build -DCMAKE_HIP_ARCHITECTURES=gfx1100",
+    "python3 -m unittest discover -s tests -v"
+  ],
+  "summary": "一句话说明改动目标与范围",
+  "rollback": "git restore src/a.cpp; rm -f tests/test_a.py"
+}
+EOF
+# 或者把 JSON 写进临时文件后提交：
+taskhub submit-plan <TaskID> --file /tmp/plan.json
 ```
 
+（仅在命令极其简单、不含任何引号与逗号时，才用简写：`taskhub submit-plan <TaskID> --files a.go,b.go --commands "go test ./..." --summary "..." --rollback "..."`。）
+
 - 一次要把「改文件 + 构建 + 单测」**打包**进同一个计划，避免拆成多次审批。
+- 提交后**当场核对响应体回显的 `plan` 字段**（或运行 `taskhub task-info <TaskID>`）；若处于 `pending_approval`（架构师尚未批复前）发现有漏项或截断，**直接重新运行 `submit-plan` 修订重交即可**（系统会自动把上一版标为 `superseded`，**不计入打回次数**，无需请架构师手动驳回）。
 - 计划进入 `pending_approval`，等 Architect 签发 `approval_id`。
 
 ### 步骤 4｜后台挂 watch（0 Token 挂机）
@@ -96,7 +132,8 @@ taskhub start-execution <TaskID> --approval-id <approval_id>
 
 - `<approval_id>` 必须是本次 `watch` / CLI **实时返回**的那一个；凭空编造或复用旧的都是违规。
 - 施工严格限定在 `approved_scope` 内；清单外文件需要时先回步骤 3 **补申**（例如把命令拆细再跑一次构建/单测）。
-- 中途收到 `plan_rejected` / `rework`：读 `PATCH.md` + 原因 → 回步骤 2 重新规划，**不要带着旧授权硬改**。
+- 耗时较长的编译/测试阶段，可在关键里程碑运行 `taskhub progress <TaskID> --message "已完成编译，正在跑测试"` 汇报进度（不改状态，且自动重置防停摆空闲计时）。
+- 中途收到 `plan_rejected` / `rework`：读 `PATCH.md` + 原因（也可用 `taskhub task-info <TaskID>` 回查最近事件）→ 回步骤 2 重新规划，**不要带着旧授权硬改**。
 
 ### 步骤 6｜submit-verify 交验
 
@@ -106,6 +143,7 @@ taskhub submit-verify <TaskID> --report <delivery_report.md 路径> --summary <�
 
 - 附**真实**验收证据：命令、关键输出、AC 对应关系；禁止「应该没问题」式结论。
 - 落交付报告，顶部必须原样写 `Group ID` / `Task ID` / `Base Commit`。
+- 若交验后、架构师尚未开始合并前发现报告遗漏证据，可直接原地更新 `delivery_report.md` 后重新运行 `submit-verify` 补交（`report_rev` 递增，不计返工次数）。
 
 ### 步骤 7｜再挂后台 watch 等终验
 
@@ -128,7 +166,7 @@ taskhub watch <TaskID> --since-seq <N> --timeout 3600
 - **A3 授权边界**：仅当本次调整落在已批准的 `approved_scope`（原批准文件清单）内，才可直接修改并原地更新主仓 `delivery_report.md`；凡需改动清单外新文件，必须先回步骤 3 补交 `taskhub submit-plan` 获批后再动手，严禁借自由消息擅自扩大改动面。
 - **按关联问题处理**：消息正文自带「已批准文件清单 + 授权边界」提醒与 `issue_ids`，逐项回应关联 `ISS-xx`；不要把自由消息当成新的审批单或 `approval_id`。
 - **活文档维护（5 区块）**：主仓 `<repo>/<task_dir>/delivery_report.md` 必须持续维护为统一双向活文档——① 元信息与链式 `Effective Base Commit` / `Merge Commit`；② 执行结果与改动/实测清单；③ `<!-- taskhub:issues:start --> ... <!-- taskhub:issues:end -->` 未处理问题登记表；④ 多轮修订日志 `Rev 1`/`Rev 2`…；⑤ 回滚方式与过程留档路径。每轮修订**原地更新**该文件，严禁另起新报告文件。
-- **标记已解决**：已修复项调用 `taskhub issue resolve <TaskID> <ISS-xx> --resolution "<处理说明>"` 标为 `resolved`；**严禁覆盖或删除架构师登记的未处理问题行**（锚点块由 TaskHub 自动同步）。
+- **标记已解决**：已修复项调用 `taskhub issue resolve <TaskID> <ISS-xx> --role executor --resolution "<处理说明>"` 标为 `resolved`；**严禁覆盖或删除架构师登记的未处理问题行**（锚点块由 TaskHub 自动同步）。
 - **协作纪律**：凡落在 `TASK.md` 允许范围与明确目标内的常规工程细节（如补自测、同步文档版本号），不得停下向人工提问，直接按稳妥默认值写入方案送审或记入 `delivery_report.md` 问题表；只有真正遇到规格冲突/越界阻塞时才提问，托管模式下发给架构师裁决（写进计划摘要或登记 blocker 问题），不打断人工。
 
 ## 4. 断联降级三态（绝不回滚）
@@ -145,8 +183,8 @@ taskhub watch <TaskID> --since-seq <N> --timeout 3600
 ## 4.1 运行态看门狗、托管提问与工作区锚定（v1.2）
 
 - **真实运行态上报**：桥接仅对托管会话监听 `agent/status` / `agent/error` / `session/event`，上报 `running` / `idle` / `waiting_question` / `error` 与末条回复摘要、最近错误；`running` 期间按心跳续报，避免误判失联。看门狗只在 `idle` / `error` 且无活跃 `watch` 时按防抖窗自动抽动，同一任务状态轮次最多 2 次，达到上限后发送 `session_stalled` 唤醒架构师；任务状态正向推进或收到人工/架构师消息后计数清零。不要用固定等待时间猜测执行器在做什么。
-- **收到 `session_stalled`**：执行 `taskhub session-state <TaskID>` 查看 `last_assistant_excerpt` 与 `last_error`，按架构师指令继续或等待；断联与停摆都不是回滚已完成成果的理由。
-- **执行端主动提问**：需要架构师确认时调用 `taskhub ask <TaskID> --question "..." [--options "A,B"]`，记录返回的 `question_id` 与 `seq`，后台挂 `taskhub watch` 等待 `question_answered`；严禁自答或伪造答复。
+- **收到 `session_stalled`**：执行 `taskhub session-state <TaskID> --role executor` 查看 `last_assistant_excerpt` 与 `last_error`，按架构师指令继续或等待；断联与停摆都不是回滚已完成成果的理由。
+- **执行端主动提问**：需要架构师确认时调用 `taskhub ask <TaskID> --question "..." [--options "A,B"]`（若含长报错日志或多行代码，优先用 `taskhub ask <TaskID> --file /tmp/q.md` 或管道 stdin），记录返回的 `question_id` 与 `seq`，后台挂 `taskhub watch` 等待 `question_answered`；需要回查历史答复时随时调 `taskhub questions <TaskID>`；严禁自答或伪造答复。
 - **托管弹窗直转架构师**：托管会话的宿主弹窗提问被桥接拦截并转交架构师（`source=bridge_modal`），架构师用 `taskhub answer <TaskID> <Q-xx> --answer "..."` 或 Web 看板「托管提问与答复（Questions）」答复；桥接等待超时或 TaskHub 不可达时自动安全降级回宿主人工弹窗，普通手工会话始终原样透传。
 - **手动抽动**：架构师可用 `taskhub nudge <TaskID> [--message "..."]` 手动催动；执行端不得调用架构师专属命令。
 - **主工作区锚定与代码隔离**：托管会话归属主仓 `repo_path` 对应的工作区以共用项目记忆；所有代码改动与测试严格限定在隔离的 `worktree_path` 内，绝不改动主仓工作树。任务组 `integration_branch`（默认 `taskhub/<GroupID>`）是开发集成枝，后置任务运行期以 `taskhub` 实时下发的动态 `Effective Base Commit` 为当前真实基线。

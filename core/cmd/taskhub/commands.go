@@ -151,9 +151,10 @@ type submitPlanPayload struct {
 	} `json:"plan"`
 }
 
-// cmdSubmitPlan 提交施工计划（第一道闸门），输出含 seq 供 watch --since-seq 续接。
+// cmdSubmitPlan 提交施工计划（第一道闸门），输出含 seq 与实际入库 plan 供核对。
 func cmdSubmitPlan(args []string) int {
 	fs := newCommand("submit-plan")
+	file := fs.String("file", "", "计划 JSON 文件路径（推荐：命令含引号/逗号时零截断）")
 	files := fs.String("files", "", "改动文件清单（逗号分隔）")
 	commands := fs.String("commands", "", "构建/测试命令（逗号分隔）")
 	summary := fs.String("summary", "", "计划摘要")
@@ -162,7 +163,7 @@ func cmdSubmitPlan(args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	if err := requirePositional(pos, 1, "taskhub submit-plan <task_id> --files <csv> --commands <csv> --summary <text> --rollback <text>"); err != nil {
+	if err := requirePositional(pos, 1, "taskhub submit-plan <task_id> (--file <plan.json> | --files <csv> --commands <csv> --summary <text> --rollback <text>)"); err != nil {
 		return fail(err)
 	}
 	payload := submitPlanPayload{
@@ -171,33 +172,46 @@ func cmdSubmitPlan(args []string) int {
 		Summary:  *summary,
 		Rollback: *rollback,
 	}
-	// stdin 给了 JSON 时以 stdin 为准，便于 Agent 直接管道提交结构化计划。
-	if raw, ok := readPipedStdin(); ok {
-		var fromStdin submitPlanPayload
-		if err := json.Unmarshal(raw, &fromStdin); err != nil {
-			return fail(fmt.Errorf("parse stdin plan JSON: %w", err))
+	applyJSONPlan := func(raw []byte, label string) error {
+		var fromJSON submitPlanPayload
+		if err := json.Unmarshal(raw, &fromJSON); err != nil {
+			return fmt.Errorf("parse %s plan JSON: %w", label, err)
 		}
-		if len(fromStdin.Plan.Files) > 0 || fromStdin.Plan.Summary != "" {
-			fromStdin.Files = firstNonEmptyList(fromStdin.Plan.Files, fromStdin.Files)
-			fromStdin.Commands = firstNonEmptyList(fromStdin.Plan.Commands, fromStdin.Commands)
-			if strings.TrimSpace(fromStdin.Plan.Summary) != "" {
-				fromStdin.Summary = fromStdin.Plan.Summary
+		if len(fromJSON.Plan.Files) > 0 || fromJSON.Plan.Summary != "" || len(fromJSON.Plan.Commands) > 0 {
+			fromJSON.Files = firstNonEmptyList(fromJSON.Plan.Files, fromJSON.Files)
+			fromJSON.Commands = firstNonEmptyList(fromJSON.Plan.Commands, fromJSON.Commands)
+			if strings.TrimSpace(fromJSON.Plan.Summary) != "" {
+				fromJSON.Summary = fromJSON.Plan.Summary
 			}
-			if strings.TrimSpace(fromStdin.Plan.Rollback) != "" {
-				fromStdin.Rollback = fromStdin.Plan.Rollback
+			if strings.TrimSpace(fromJSON.Plan.Rollback) != "" {
+				fromJSON.Rollback = fromJSON.Plan.Rollback
 			}
 		}
-		if len(fromStdin.Files) > 0 {
-			payload.Files = fromStdin.Files
+		if len(fromJSON.Files) > 0 {
+			payload.Files = fromJSON.Files
 		}
-		if len(fromStdin.Commands) > 0 {
-			payload.Commands = fromStdin.Commands
+		if len(fromJSON.Commands) > 0 {
+			payload.Commands = fromJSON.Commands
 		}
-		if strings.TrimSpace(fromStdin.Summary) != "" {
-			payload.Summary = fromStdin.Summary
+		if strings.TrimSpace(fromJSON.Summary) != "" {
+			payload.Summary = fromJSON.Summary
 		}
-		if strings.TrimSpace(fromStdin.Rollback) != "" {
-			payload.Rollback = fromStdin.Rollback
+		if strings.TrimSpace(fromJSON.Rollback) != "" {
+			payload.Rollback = fromJSON.Rollback
+		}
+		return nil
+	}
+	if strings.TrimSpace(*file) != "" {
+		raw, readErr := os.ReadFile(strings.TrimSpace(*file))
+		if readErr != nil {
+			return fail(fmt.Errorf("read plan file %q: %w", *file, readErr))
+		}
+		if err := applyJSONPlan(raw, "file"); err != nil {
+			return fail(err)
+		}
+	} else if raw, ok := readPipedStdin(); ok {
+		if err := applyJSONPlan(raw, "stdin"); err != nil {
+			return fail(err)
 		}
 	}
 	return callAndPrint(roleExecutor, http.MethodPost, "/api/v1/tasks/"+escapePath(pos[0])+"/submit-plan", map[string]any{
@@ -205,6 +219,72 @@ func cmdSubmitPlan(args []string) int {
 		"commands": payload.Commands,
 		"summary":  payload.Summary,
 		"rollback": payload.Rollback,
+	})
+}
+
+// cmdTaskInfo 只读查看单任务全景（含最新提交的计划原文、审批记录、问题、提问与最近事件），双角色可用。
+func cmdTaskInfo(args []string) int {
+	fs := newCommand("task-info")
+	role := fs.String("role", roleExecutor, "调用角色 executor|architect")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return fail(err)
+	}
+	if err := requirePositional(pos, 1, "taskhub task-info <task_id> [--role executor|architect]"); err != nil {
+		return fail(err)
+	}
+	normalizedRole, roleErr := normalizeRole(*role)
+	if roleErr != nil {
+		return fail(roleErr)
+	}
+	e, err := loadEnv()
+	if err != nil {
+		return fail(err)
+	}
+	ctx, cancel := withTimeout()
+	defer cancel()
+	if err := e.ensureServer(ctx); err != nil {
+		return fail(err)
+	}
+	var detail map[string]any
+	if err := e.client(normalizedRole).Call(ctx, http.MethodGet, "/api/v1/tasks/"+escapePath(pos[0])+"/detail", nil, &detail); err != nil {
+		return fail(err)
+	}
+	// 精简输出：只保留 Agent 审计划/续上下文最需要的字段，避免把大份 DESIGN.md/TASK.md 整篇塞爆终端上下文。
+	var latestApproval any
+	var latestPlan any
+	if approvals, ok := detail["approvals"].([]any); ok && len(approvals) > 0 {
+		last := approvals[len(approvals)-1]
+		latestApproval = last
+		if m, ok := last.(map[string]any); ok {
+			if rawPlan, ok := m["plan_json"].(string); ok && strings.TrimSpace(rawPlan) != "" {
+				var parsed map[string]any
+				if json.Unmarshal([]byte(rawPlan), &parsed) == nil {
+					latestPlan = parsed
+				}
+			}
+		}
+	}
+	recentEvents := []any{}
+	if events, ok := detail["events"].([]any); ok {
+		if len(events) > 15 {
+			events = events[len(events)-15:]
+		}
+		recentEvents = events
+	}
+	return printJSON(map[string]any{
+		"ok":                    true,
+		"task_id":               detail["task_id"],
+		"task":                  detail["task"],
+		"effective_base_commit": detail["effective_base_commit"],
+		"merge_commit":          detail["merge_commit"],
+		"latest_plan":           latestPlan,
+		"latest_approval":       latestApproval,
+		"approvals":             detail["approvals"],
+		"issues":                detail["issues"],
+		"questions":             detail["questions"],
+		"runtime_state":         detail["runtime_state"],
+		"recent_events":         recentEvents,
 	})
 }
 

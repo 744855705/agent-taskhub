@@ -28,6 +28,7 @@ taskhub watch-group <GroupID> --role architect
 （可用 `--since-seq <N>` 续接事件、`--timeout 3600`；应作为后台托管监听，不阻塞前台对话。）收到事件按以下规则处理：
 
 1. **`pending_approval`（第一道闸门：计划审批）**：
+   - 先调用 `taskhub task-info <TaskID> --role architect` 读取 `latest_plan` 中的完整 `files`、`commands`、`summary`、`rollback`（事件载荷只含数量，不要凭猜测审批；若执行器在审批前修订重交，以最新 `plan_rev` 为准）；
    - 对照该任务 `TASK.md` 核查执行器提交的文件清单与构建/测试命令，包括执行过程中合理的拆细补申；
    - 合规 → `taskhub approve-plan <TaskID> --reason "<放行依据>"` 放行；
    - 偏题、超范围、遗漏护栏或验收要求 → `taskhub reject-plan <TaskID> --reason "<打回原因>"` 打回并说明原因。
@@ -44,8 +45,8 @@ taskhub watch-group <GroupID> --role architect
 4. **渐进推送下一波（`gated` 模式）**：
    - 确认上游已合入集成枝、基线干净后，再调 `taskhub dispatch <GroupID>` 渐进推送下一波后置任务（单任务可用 `taskhub dispatch <GroupID> --task <TaskID>`）；
    - 活跃组需要追加后续波次任务时用 `taskhub add-task <GroupID> --file <task.json>`（或 `--task-id/--title/--task-dir/--depends-on`），追加只落库不自动开树，不要绕过门控提前开窗。
-5. **`executor_question`（托管提问直达架构师）**：收到后先查 `TASK.md` 与 `delivery_report.md`，常规技术问题直接 `taskhub answer <TaskID> <Q-xx> --answer "..."` 拍板，仅真正业务冲突交人工。
-6. **`session_stalled`（防停摆熔断）**：收到后调 `taskhub session-state <TaskID>` 读末条回复摘要与报错，再决定用 `taskhub send` 定向解卡、`taskhub nudge` 手动催动或转交人工；会话处于 `running` 态时看门狗不会误抽。
+5. **`executor_question`（托管提问直达架构师）**：收到后先查 `taskhub questions <TaskID> --role architect`（或 `taskhub task-info <TaskID> --role architect`）、`TASK.md` 与 `delivery_report.md`，常规技术问题直接 `taskhub answer <TaskID> <Q-xx> --answer "..."` 拍板，仅真正业务冲突交人工。
+6. **`session_stalled`（防停摆熔断）**：收到后调 `taskhub session-state <TaskID>` 读末条回复摘要与报错，再决定用 `taskhub send` 定向解卡、`taskhub nudge` 手动催动或转交人工；会话处于 `running` 态或执行端刚发 `task_progress` 进度里程碑时看门狗不会误抽。
 7. **`task_manual_gate_waiting` / `task_manual_released`（人工前置闸门）**：当任务设有 `manual_hold: true` 时，严禁架构师绕过或自动放行——保持等待人类在 Web 控制台或 `taskhub release <TaskID>` 点击放行；一旦收到 `task_manual_released`（及随之触发的 `task_unlocked`），立即按正常波次纪律调用 `taskhub dispatch <GroupID> --task <TaskID>` 派发执行。
 
 ### 最终工作流规则（v1.2）

@@ -5,15 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 )
 
 // ---- v1.2 运行态、手动抽动与托管问答 ----
 
-// cmdAsk 以执行端身份向架构师发起托管提问（source=cli_ask）。
+// cmdAsk 以执行端身份向架构师发起托管提问（source=cli_ask），支持 --file 或 stdin 避免长日志引号截断。
 func cmdAsk(args []string) int {
 	fs := newCommand("ask")
 	question := fs.String("question", "", "向架构师提问的正文")
+	file := fs.String("file", "", "从 Markdown/文本文件读取提问正文（避免 shell 引号转义问题）")
 	options := fs.String("options", "", "可选：选项标签（逗号分隔）")
 	detail := fs.String("detail", "", "可选：补充说明")
 	header := fs.String("header", "", "可选：问题标题")
@@ -21,15 +23,27 @@ func cmdAsk(args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	if err := requirePositional(pos, 1, "taskhub ask <task_id> --question <text> [--options <csv>]"); err != nil {
+	if err := requirePositional(pos, 1, "taskhub ask <task_id> (--question <text> | --file <md>) [--options <csv>]"); err != nil {
 		return fail(err)
 	}
-	if err := mustString("question", *question); err != nil {
+	qText := strings.TrimSpace(*question)
+	if strings.TrimSpace(*file) != "" {
+		raw, readErr := os.ReadFile(strings.TrimSpace(*file))
+		if readErr != nil {
+			return fail(fmt.Errorf("read question file %q: %w", *file, readErr))
+		}
+		qText = strings.TrimSpace(string(raw))
+	} else if qText == "" {
+		if raw, ok := readPipedStdin(); ok {
+			qText = strings.TrimSpace(string(raw))
+		}
+	}
+	if err := mustString("question", qText); err != nil {
 		return fail(err)
 	}
 	payload := map[string]any{
 		"source":   "cli_ask",
-		"question": strings.TrimSpace(*question),
+		"question": qText,
 	}
 	if opts := splitCSV(*options); len(opts) > 0 {
 		payload["options"] = opts
@@ -41,6 +55,59 @@ func cmdAsk(args []string) int {
 		payload["header"] = trimmed
 	}
 	return callAndPrint(roleExecutor, http.MethodPost, "/api/v1/tasks/"+escapePath(pos[0])+"/questions", payload)
+}
+
+// cmdQuestions 只读查询任务的全部提问与答复记录（双角色可用）。
+func cmdQuestions(args []string) int {
+	fs := newCommand("questions")
+	role := fs.String("role", roleExecutor, "调用角色 executor|architect")
+	status := fs.String("status", "", "可选过滤：pending|answered")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return fail(err)
+	}
+	if err := requirePositional(pos, 1, "taskhub questions <task_id> [--status pending|answered] [--role executor|architect]"); err != nil {
+		return fail(err)
+	}
+	normalizedRole, roleErr := normalizeRole(*role)
+	if roleErr != nil {
+		return fail(roleErr)
+	}
+	path := "/api/v1/tasks/" + escapePath(pos[0]) + "/questions"
+	if st := strings.TrimSpace(*status); st != "" {
+		path += "?status=" + escapePath(st)
+	}
+	return callAndPrint(normalizedRole, http.MethodGet, path, nil)
+}
+
+// cmdProgress 上报长耗时任务的阶段性里程碑进度（不改任务状态，重置防停摆空闲计时）。
+func cmdProgress(args []string) int {
+	fs := newCommand("progress")
+	role := fs.String("role", roleExecutor, "调用角色 executor|architect")
+	message := fs.String("message", "", "进度说明（例如：已完成 CMake 构建，正在跑 GPU 测试）")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return fail(err)
+	}
+	if err := requirePositional(pos, 1, "taskhub progress <task_id> --message <text> [--role executor|architect]"); err != nil {
+		return fail(err)
+	}
+	normalizedRole, roleErr := normalizeRole(*role)
+	if roleErr != nil {
+		return fail(roleErr)
+	}
+	msg := strings.TrimSpace(*message)
+	if msg == "" {
+		if raw, ok := readPipedStdin(); ok {
+			msg = strings.TrimSpace(string(raw))
+		}
+	}
+	if err := mustString("message", msg); err != nil {
+		return fail(err)
+	}
+	return callAndPrint(normalizedRole, http.MethodPost, "/api/v1/tasks/"+escapePath(pos[0])+"/progress", map[string]any{
+		"message": msg,
+	})
 }
 
 // cmdAnswer 由架构师答复托管提问；支持简写 --answer/--selected 与结构化 --answers-json。
@@ -98,15 +165,20 @@ func cmdNudge(args []string) int {
 	})
 }
 
-// cmdSessionState 查询任务实时运行态（未上报过时返回 unknown 默认值）。
+// cmdSessionState 查询任务实时运行态（未上报过时返回 unknown 默认值；支持 --role 切换只读身份）。
 func cmdSessionState(args []string) int {
 	fs := newCommand("session-state")
+	role := fs.String("role", roleArchitect, "调用角色 architect|executor")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return fail(err)
 	}
-	if err := requirePositional(pos, 1, "taskhub session-state <task_id>"); err != nil {
+	if err := requirePositional(pos, 1, "taskhub session-state <task_id> [--role architect|executor]"); err != nil {
 		return fail(err)
 	}
-	return callAndPrint(roleArchitect, http.MethodGet, "/api/v1/tasks/"+escapePath(pos[0])+"/session-state", nil)
+	normalizedRole, roleErr := normalizeRole(*role)
+	if roleErr != nil {
+		return fail(roleErr)
+	}
+	return callAndPrint(normalizedRole, http.MethodGet, "/api/v1/tasks/"+escapePath(pos[0])+"/session-state", nil)
 }

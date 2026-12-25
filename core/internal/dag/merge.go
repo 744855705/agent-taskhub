@@ -287,11 +287,12 @@ func (e *Engine) CancelTask(ctx context.Context, taskID, reason string) (*model.
 
 // canSubmitPlan 描述第一道闸门的合法入口状态。
 //
-// in_progress 允许补申，是「打包审批 + 合理补申」契约的落点。
+// in_progress 允许补申，是「打包审批 + 合理补申」契约的落点；
+// pending_approval 允许在架构师批复前原地修订重交（旧单标 superseded，不计打回次数）。
 func canSubmitPlan(s model.TaskStatus) bool {
 	switch s {
-	case model.StatusPlanning, model.StatusPlanRejected, model.StatusRework,
-		model.StatusInProgress:
+	case model.StatusPlanning, model.StatusPendingApproval, model.StatusPlanRejected,
+		model.StatusRework, model.StatusInProgress:
 		return true
 	}
 	return false

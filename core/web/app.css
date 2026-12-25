@@ -146,7 +146,7 @@ select:focus, input:focus, textarea:focus { border-color: var(--accent); box-sha
 .btn-warning:hover { background: rgba(246, 183, 60, 0.22); }
 .btn-ghost { background: transparent; }
 
-.stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0.75rem; margin-bottom: 1rem; }
+.stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0.75rem; margin-bottom: 1rem; }
 .stat {
   display: flex;
   flex-direction: column;
@@ -166,6 +166,14 @@ select:focus, input:focus, textarea:focus { border-color: var(--accent); box-sha
   box-shadow: 0 0 0 3px rgba(255, 107, 107, 0.12);
 }
 .stat-escalated.has-alert strong { color: #ff8e8e; }
+.stat-manual-hold { border-color: rgba(246, 183, 60, 0.28); }
+.stat-manual-hold.has-alert {
+  border-color: rgba(246, 183, 60, 0.78);
+  background: linear-gradient(180deg, rgba(246, 183, 60, 0.18), rgba(246, 183, 60, 0.06));
+  box-shadow: 0 0 0 3px rgba(246, 183, 60, 0.12);
+}
+.stat-manual-hold.has-alert strong { color: #ffd98a; }
+.progress-message { margin-top: 0.35rem; padding: 0.4rem 0.58rem; border-radius: 7px; border: 1px solid rgba(61, 220, 151, 0.35); background: rgba(61, 220, 151, 0.09); color: #bdf6dd; font-size: 0.8rem; word-break: break-word; }
 
 .notice { border-radius: 10px; padding: 0.7rem 0.85rem; margin: 0.7rem 0; border: 1px solid var(--line); font-size: 0.86rem; }
 .notice.error { color: #ffb3b3; border-color: rgba(255, 107, 107, 0.45); background: var(--danger-bg); }
@@ -515,12 +523,13 @@ tr:last-child td { border-bottom: none; }
 .detail-col { display: flex; flex-direction: column; gap: 1rem; min-width: 0; }
 .detail-ops-grid, .detail-audit-grid { margin-bottom: 0; }
 
-@media (max-width: 1050px) {
-  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 1150px) {
+  .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .grid-2, .overview-fields, .causality-grid { grid-template-columns: 1fr; }
   .overview-field.span-2 { grid-column: span 1; }
 }
 @media (max-width: 720px) {
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .topbar { padding: 0.7rem 0.9rem; align-items: flex-start; }
   .tabs { padding: 0.55rem 0.9rem 0; }
   .shell { padding: 0.9rem 0.9rem 2.5rem; }

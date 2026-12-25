@@ -149,9 +149,18 @@ func (e *Engine) SubmitPlan(ctx context.Context, taskID string, plan model.PlanS
 		if !canSubmitPlan(t.Status) {
 			return fmt.Errorf("%w: cannot submit plan for %s in status %s", model.ErrInvalidTransition, taskID, t.Status)
 		}
+		wasPending := t.Status == model.StatusPendingApproval
 		t.PlanRev++
 		t.Status = model.StatusPendingApproval
 		now := model.Now()
+		if wasPending {
+			// 审批前修订重交：把上一条未批的 pending 单标为 superseded，不计打回次数。
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE approvals SET decision = 'superseded', reason = ?, decided_at = ? WHERE task_id = ? AND decision = ?`,
+				fmt.Sprintf("superseded by revised plan_rev %d", t.PlanRev), now, taskID, model.DecisionPending); err != nil {
+				return fmt.Errorf("dag: supersede pending approvals for %s: %w", taskID, err)
+			}
+		}
 		a := model.Approval{
 			TaskID:    taskID,
 			PlanRev:   t.PlanRev,
@@ -365,8 +374,8 @@ func (e *Engine) SubmitVerify(ctx context.Context, taskID, deliveryReportPath, s
 		if err != nil {
 			return err
 		}
-		if t.Status != model.StatusInProgress && t.Status != model.StatusApproved {
-			return fmt.Errorf("%w: submit verify requires in_progress or approved, task %s is %s", model.ErrInvalidTransition, taskID, t.Status)
+		if t.Status != model.StatusInProgress && t.Status != model.StatusApproved && t.Status != model.StatusPendingVerify {
+			return fmt.Errorf("%w: submit verify requires in_progress, approved, or pending_verify, task %s is %s", model.ErrInvalidTransition, taskID, t.Status)
 		}
 		t.DeliveryReportPath = deliveryReportPath
 		// 每次提交终验都算一次报告版本：被驳回后重交时 rev 递增，便于区分是第几稿。
@@ -453,4 +462,45 @@ func (e *Engine) RequestRework(ctx context.Context, taskID, patchPath, reason st
 		return nil, 0, err
 	}
 	return task, seq, nil
+}
+
+// RecordProgress 记录执行端在长耗时任务中的阶段性进度里程碑：不改任务状态、写入审计时间线并重置防停摆计数。
+func (e *Engine) RecordProgress(ctx context.Context, taskID, message, actorRole string) (int64, error) {
+	trimmed := strings.TrimSpace(message)
+	if trimmed == "" {
+		return 0, fmt.Errorf("%w: progress message must not be empty", model.ErrInvalidTransition)
+	}
+	if strings.TrimSpace(actorRole) == "" {
+		actorRole = "executor"
+	}
+	var seq int64
+	err := e.mutate(ctx, func(tx *sql.Tx) error {
+		t, err := getTaskTx(ctx, tx, taskID)
+		if err != nil {
+			return err
+		}
+		if t.Status == model.StatusDone || t.Status == model.StatusCancelled {
+			return fmt.Errorf("%w: cannot record progress for terminal task %s (%s)", model.ErrInvalidTransition, taskID, t.Status)
+		}
+		s, err := appendEventTx(ctx, tx, t.GroupID, t.TaskID, eventTaskProgress, eventPayload(
+			"message", trimmed,
+			"status", string(t.Status),
+		), actorRole)
+		if err != nil {
+			return err
+		}
+		t.LastSeq = s
+		if err := resetRuntimeProgressTx(ctx, tx, taskID); err != nil {
+			return err
+		}
+		if err := touchTask(ctx, tx, t); err != nil {
+			return err
+		}
+		seq = s
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return seq, nil
 }

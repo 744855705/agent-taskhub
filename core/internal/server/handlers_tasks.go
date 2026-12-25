@@ -574,12 +574,13 @@ func (s *Server) handleSubmitPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	taskID := strings.TrimSpace(r.PathValue("id"))
-	approval, seq, err := s.engine.SubmitPlan(ctx, taskID, model.PlanSubmission{
+	plan := model.PlanSubmission{
 		Files:    req.Files,
 		Commands: req.Commands,
 		Summary:  req.Summary,
 		Rollback: req.Rollback,
-	})
+	}
+	approval, seq, err := s.engine.SubmitPlan(ctx, taskID, plan)
 	if err != nil {
 		s.writeErr(w, err)
 		return
@@ -590,8 +591,39 @@ func (s *Server) handleSubmitPlan(w http.ResponseWriter, r *http.Request) {
 		"task_id":     taskID,
 		"approval_id": approval.ApprovalID,
 		"plan_rev":    approval.PlanRev,
+		"plan":        plan,
 		"status":      string(model.StatusPendingApproval),
 		"seq":         seq,
+	})
+}
+
+// handleTaskProgress 记录执行端在长任务中的阶段性进度汇报（不改状态，写入时间线并重置防停摆计数）。
+func (s *Server) handleTaskProgress(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Message string `json:"message"`
+	}
+	if !s.readBody(w, r, &req) {
+		return
+	}
+	msg := strings.TrimSpace(req.Message)
+	if msg == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "message is required")
+		return
+	}
+	ctx := r.Context()
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	actor := roleOf(r)
+	seq, err := s.engine.RecordProgress(ctx, taskID, msg, actor)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	s.publishNewEvents(ctx)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"task_id": taskID,
+		"message": msg,
+		"seq":     seq,
 	})
 }
 

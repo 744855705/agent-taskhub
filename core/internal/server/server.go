@@ -254,6 +254,7 @@ func (s *Server) routes() {
 	mux.HandleFunc("POST /api/v1/tasks/{id}/submit-plan", s.guard(roleAny, s.handleSubmitPlan))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/start-execution", s.guard(roleAny, s.handleStartExecution))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/submit-verify", s.guard(roleAny, s.handleSubmitVerify))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/progress", s.guardWithUICookie(roleAny, s.handleTaskProgress))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/sandbox-approval", s.guard(roleAny, s.handleSandboxApproval))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/wake", s.guardWithUICookie(roleArchitect, s.handleWake))
 	// 架构师自由发消息：写审计事件 + 按 auto/session/watch 三模式投递；执行器一律 403。

@@ -40,12 +40,18 @@ const usage = `taskhub — 本地多智能体任务分发控制面
                                         动态追加任务（architect.token，不自动开窗）
   dispatch <group_id> [--task <task_id>]
                                         门控派发：给 ready 任务开 worktree 并推执行端
+  task-info <task_id> [--role executor|architect]
+                                        只读查看单任务全景（状态/最新计划原文/问题/提问/最近事件）
   claim <task_id> --executor <name> --session <id>
-  submit-plan <task_id> --files <csv> --commands <csv> --summary <text> --rollback <text>
+  submit-plan <task_id> (--file <plan.json> | --files <csv> --commands <csv> --summary <text> --rollback <text>)
+                                        提交或修订计划（亦支持 JSON stdin；pending_approval 可直接修订重交）
   approve-plan <task_id> --reason <text>
   reject-plan <task_id> --reason <text>
   start-execution <task_id> --approval-id <id>
+  progress <task_id> --message <text> [--role executor|architect]
+                                        长任务里程碑进度汇报（不改状态，重置防停摆空闲计时）
   submit-verify <task_id> --report <path> --summary <text>
+                                        提交或补交终验报告（pending_verify 合并前可直接补交）
   request-rework <task_id> --patch <path> --reason <text>
   approve-delivery <task_id> --summary <text>
   resolve-escalation <task_id> --action retry|cancel --reason <text>
@@ -56,12 +62,15 @@ const usage = `taskhub — 本地多智能体任务分发控制面
                                         架构师自由发消息（消息不改任务状态）
   report <task_id>                      读取主仓 delivery_report.md 与问题账本
   issue add|resolve|list ...            问题登记表读写（自动同步进交付报告）
-  ask <task_id> --question <text> [--options <csv>]
-                                        执行端向架构师提问（executor.token）
+  ask <task_id> (--question <text> | --file <md>) [--options <csv>]
+                                        执行端向架构师提问（亦支持 stdin，executor.token）
+  questions <task_id> [--status pending|answered] [--role executor|architect]
+                                        查询任务全部提问与答复记录
   answer <task_id> <question_id> (--answer <text> | --answers-json <json>) [--selected <csv>]
                                         架构师答复托管提问（architect.token）
   nudge <task_id> [--message <text>]   手动抽一下（architect.token，留空按状态生成催动语）
-  session-state <task_id>              查询任务实时运行态（运行态/末条摘要/抽动计数）
+  session-state <task_id> [--role architect|executor]
+                                        查询任务实时运行态（运行态/末条摘要/抽动计数）
   notify-test                           发送一条纯单向测试推送
 
 监听与 MCP:
@@ -116,6 +125,8 @@ func run(args []string) int {
 		return cmdAddTask(rest)
 	case "dispatch":
 		return cmdDispatch(rest)
+	case "task-info":
+		return cmdTaskInfo(rest)
 	case "claim":
 		return cmdClaim(rest)
 	case "submit-plan":
@@ -126,6 +137,8 @@ func run(args []string) int {
 		return cmdRejectPlan(rest)
 	case "start-execution":
 		return cmdStartExecution(rest)
+	case "progress":
+		return cmdProgress(rest)
 	case "submit-verify":
 		return cmdSubmitVerify(rest)
 	case "request-rework":
@@ -148,6 +161,8 @@ func run(args []string) int {
 		return cmdIssue(rest)
 	case "ask":
 		return cmdAsk(rest)
+	case "questions":
+		return cmdQuestions(rest)
 	case "answer":
 		return cmdAnswer(rest)
 	case "nudge":

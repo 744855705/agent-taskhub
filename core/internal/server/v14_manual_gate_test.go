@@ -192,3 +192,87 @@ func TestManualGateHoldReleaseAndPushNotifications(t *testing.T) {
 		t.Fatalf("expected T03 unlocked to ready after manual release, got %v", relT03)
 	}
 }
+
+func TestTwoAgentPlanReviseVerifyReviseAndProgress(t *testing.T) {
+	h := newHarness(t)
+
+	h.mustDo(http.MethodPost, "/api/v1/groups", testArchitectToken, map[string]any{
+		"group_id":    "G261225-003",
+		"repo_path":   h.repo,
+		"base_commit": h.base,
+		"title":       "Two-Agent Smooth Handoff",
+		"tasks": []map[string]any{
+			{"task_id": "G261225-003-T01", "title": "Build and verify", "task_dir": ".tasks/G261225-003/T01"},
+		},
+	}, http.StatusCreated)
+	h.mustDo(http.MethodPost, "/api/v1/groups/G261225-003/start", testArchitectToken, map[string]any{}, http.StatusOK)
+	t01 := h.mustDo(http.MethodGet, "/api/v1/tasks/G261225-003-T01", testArchitectToken, nil, http.StatusOK)
+	wtPath, _ := t01["worktree_path"].(string)
+
+	h.mustDo(http.MethodPost, "/api/v1/tasks/G261225-003-T01/claim", testExecutorToken, map[string]any{
+		"executor": "exec", "session_id": "sess-1",
+	}, http.StatusOK)
+
+	// 1st submit-plan (simulating truncated plan) -> response echoes plan.
+	sp1 := h.mustDo(http.MethodPost, "/api/v1/tasks/G261225-003-T01/submit-plan", testExecutorToken, map[string]any{
+		"files": []string{"a.txt"}, "commands": []string{"cmake -B build"}, "summary": "", "rollback": "",
+	}, http.StatusOK)
+	if sp1["plan_rev"] != float64(1) || sp1["plan"] == nil {
+		t.Fatalf("expected plan_rev=1 with echoed plan, got %v", sp1)
+	}
+
+	// 2nd submit-plan while STILL pending_approval -> supersedes rev 1, plan_rev=2, reject_count=0!
+	sp2 := h.mustDo(http.MethodPost, "/api/v1/tasks/G261225-003-T01/submit-plan", testExecutorToken, map[string]any{
+		"files":    []string{"a.txt"},
+		"commands": []string{"cmake -B build -DCMAKE_HIP_ARCHITECTURES=gfx1100", "true"},
+		"summary":  "完整构建计划",
+		"rollback": "rm -f a.txt",
+	}, http.StatusOK)
+	if sp2["plan_rev"] != float64(2) {
+		t.Fatalf("expected revised plan_rev=2, got %v", sp2)
+	}
+	planEcho, _ := sp2["plan"].(map[string]any)
+	if planEcho["summary"] != "完整构建计划" {
+		t.Fatalf("expected echoed revised plan summary, got %v", planEcho)
+	}
+	detail := h.mustDo(http.MethodGet, "/api/v1/tasks/G261225-003-T01/detail", testExecutorToken, nil, http.StatusOK)
+	approvals, _ := detail["approvals"].([]any)
+	if len(approvals) != 2 || approvals[0].(map[string]any)["decision"] != "superseded" || approvals[1].(map[string]any)["decision"] != "pending" {
+		t.Fatalf("expected rev1 superseded & rev2 pending, got %v", approvals)
+	}
+	if detail["task"].(map[string]any)["reject_count"] != float64(0) {
+		t.Fatalf("pending plan revision must not increment reject_count, got %v", detail["task"])
+	}
+
+	// Approve rev 2 & start execution.
+	apr := h.mustDo(http.MethodPost, "/api/v1/tasks/G261225-003-T01/approve-plan", testArchitectToken, map[string]any{"reason": "ok"}, http.StatusOK)
+	h.mustDo(http.MethodPost, "/api/v1/tasks/G261225-003-T01/start-execution", testExecutorToken, map[string]any{"approval_id": apr["approval_id"]}, http.StatusOK)
+
+	// Record milestone progress without changing task status.
+	prog := h.mustDo(http.MethodPost, "/api/v1/tasks/G261225-003-T01/progress", testExecutorToken, map[string]any{
+		"message": "已完成 CMake 配置，正在编译",
+	}, http.StatusOK)
+	if prog["ok"] != true || prog["message"] != "已完成 CMake 配置，正在编译" {
+		t.Fatalf("unexpected progress response: %v", prog)
+	}
+	cur := h.mustDo(http.MethodGet, "/api/v1/tasks/G261225-003-T01", testExecutorToken, nil, http.StatusOK)
+	if cur["status"] != "in_progress" {
+		t.Fatalf("progress must not change status, got %v", cur["status"])
+	}
+
+	// Write deliverable and submit-verify twice while pending_verify -> report_rev bumps 1->2, rework_count=0!
+	if err := os.WriteFile(filepath.Join(wtPath, "a.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatalf("write a.txt: %v", err)
+	}
+	h.mustDo(http.MethodPost, "/api/v1/tasks/G261225-003-T01/submit-verify", testExecutorToken, map[string]any{
+		"report": ".tasks/G261225-003/T01/delivery_report.md", "summary": "draft 1",
+	}, http.StatusOK)
+	h.mustDo(http.MethodPost, "/api/v1/tasks/G261225-003-T01/submit-verify", testExecutorToken, map[string]any{
+		"report": ".tasks/G261225-003/T01/delivery_report.md", "summary": "revised with full logs",
+	}, http.StatusOK)
+	afterRev := h.mustDo(http.MethodGet, "/api/v1/tasks/G261225-003-T01", testExecutorToken, nil, http.StatusOK)
+	if afterRev["report_rev"] != float64(2) || afterRev["rework_count"] != float64(0) {
+		t.Fatalf("expected report_rev=2 & rework_count=0, got %v", afterRev)
+	}
+	h.mustDo(http.MethodPost, "/api/v1/tasks/G261225-003-T01/approve-delivery", testArchitectToken, map[string]any{"summary": "pass"}, http.StatusOK)
+}
