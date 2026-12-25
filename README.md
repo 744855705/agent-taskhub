@@ -23,6 +23,10 @@ flowchart LR
 - **`plugins/antigravity/`**：Architect 侧插件 `plan-and-verify`（v0.6.0），对外仅暴露**唯一原生 `/taskhub` Skill**（拆包性价比前置评估 + 日期组号 `G<YYMMDD>-<NNN>` + 零上下文持久化暂存 + 无参数弹窗选择启动暂存组 + 同工作区并发三选一保护 + 后台全自动双闸门托管、答问、抽动、终验与微调直修）；保持 100% 执行器无关。
 - **`plugins/dsh-taskhub-bridge/`**：DeepSeek Harness 桥接插件（Web + Windows/Linux/macOS Desktop 通用），接收 `launch_session` / `wake_session` 事件，在防重复开窗租约下创建顶层同级普通对话并投递任务指令。
 - **`dsh-kit/`**：配套同步到 DSH 的 `taskhub` Skill 与规则指引。
+- **`architect-kit/`**：v2.0 架构师侧「单接口、多实现」套件——唯一客户端无关核心协议 `core/` + 统一 `ArchitectClientAdapter` 契约 `interface.schema.json` + Antigravity / Claude Code / DSH / Codex 4 个薄适配器。
+- **`executor-kit/`**：v2.0 客户端无关通用执行器 Skill（供 DSH、Codex 等执行端共用）。
+- **`packages/taskhub-executor-sdk/`**：零第三方依赖的 `ExecutorAdapter` 单接口 SDK 与共享桥接运行时。
+- **`plugins/codex-taskhub-bridge/`**：Codex 客户端执行器桥接（经 `codex app-server proxy/daemon` 接入共享线程）。
 - **`scripts/`**：Linux/macOS 与 Windows 的交叉编译、一键安装和脚本自测。
 
 ### 仓库结构
@@ -33,7 +37,11 @@ agent-taskhub/
 ├── core/                              # Go 单二进制核心：serve / start-group / watch-group / CLI / MCP / 内嵌 Web
 ├── plugins/
 │   ├── antigravity/                   # Architect 插件（软链至 ~/.gemini/config/plugins/plan-and-verify）
-│   └── dsh-taskhub-bridge/            # DSH 桥接插件（预构建 lib/ 随仓，安装免构建）
+│   ├── dsh-taskhub-bridge/            # DSH 执行器桥接插件（预构建 lib/ 随仓，安装免构建）
+│   └── codex-taskhub-bridge/          # Codex 执行器桥接插件（codex app-server proxy/daemon）
+├── packages/taskhub-executor-sdk/     # 零依赖 ExecutorAdapter 接口与共享桥接运行时
+├── architect-kit/                     # v2.0 架构师单接口多实现（core + interface.schema.json + 4 适配器）
+├── executor-kit/                      # v2.0 通用执行器 Skill
 ├── dsh-kit/                           # 配套 taskhub Skill
 ├── scripts/                           # build-all.sh/.ps1、install.sh/.ps1、test_scripts.py
 ├── docs/ARCHITECTURE.md               # 详细架构与状态机设计
@@ -99,7 +107,7 @@ $env:GOPROXY = "https://proxy.golang.org,direct"
 
 ## 4. 三平台一键安装
 
-安装脚本会编译当前平台的 `taskhub`，把它放入用户目录，并将 Antigravity 插件路径指向本仓 `plugins/antigravity`，最后打印 DSH 桥接插件安装命令与 Web 看板启动方式。
+安装脚本会编译当前平台的 `taskhub`，把它放入用户目录，并将 Antigravity 插件路径指向本仓 `plugins/antigravity`，最后打印 DSH 桥接插件安装命令与 Web 看板启动方式。v2.0 起可选 `--architects <csv|all>` 按 `architect-kit/adapters/*.json` 挂载多客户端架构师 Skill，`--with-codex-bridge` 打印 Codex 执行器桥接接入计划（详见第 12 节）。
 
 ### 4.1 Linux / macOS
 
@@ -110,11 +118,19 @@ bash scripts/install.sh --dry-run
 bash scripts/install.sh
 # 让当前 shell 找到 taskhub（可写入 shell 配置持久化）
 export PATH="$HOME/.local/bin:$PATH"
+
+# v2.0：仅预览多架构师适配器安装计划（严格不写 $HOME）
+bash scripts/install.sh --dry-run --architects antigravity,claude-code,dsh,codex
+# v2.0：安装全部 4 个架构师客户端适配器（按 architect-kit/adapters/*.json 驱动）
+bash scripts/install.sh --architects all
+# 附 Codex 执行器桥接接入计划
+bash scripts/install.sh --architects codex --with-codex-bridge
 ```
 
 - 二进制安装位置：`~/.local/bin/taskhub`。
 - 架构师插件软链：`~/.gemini/config/plugins/plan-and-verify -> <仓库>/plugins/antigravity`。
 - 执行端 Skill 软链：`~/.dsh/skills/taskhub -> <仓库>/dsh-kit/skills/taskhub`。
+- v2.0 `--architects` 适配器：按 `architect-kit/adapters/*.json` 的 `skill_target` 安装（如 `~/.claude/skills/taskhub` / `~/.codex/skills/taskhub` / 架构师协议版 `~/.dsh/skills/taskhub`），并按 `mcp_config` 打印 MCP 接入片段；`opencode` 等未提供适配器的名称会非 0 退出且不修改 `$HOME`。
 - 若目标位置已有旧软链，会安全替换；若存在真实目录/文件，则中止并提示先手工移走，绝不递归删除。
 
 ### 4.2 Windows（PowerShell）
@@ -173,6 +189,8 @@ taskhub delete-group G261225-001                                   # 删除尚�
 ```
 
 > 插件目录内不出现任何具体执行器名称，只通过中立的 `taskhub` 协议与外部执行器/宿主协作。
+>
+> v2.0 起：新建组会锁定 `owner_architect=antigravity`（**不提供跨架构师接盘/归属转移**，跨架构师访问返回 `403 architect_mismatch`）；发布前若用户未指定执行器，必须先 `taskhub list-executors --online` 查询在线执行器并让用户选型，组级默认写入 `default_executor`，任务级定向写入 `target_executor`。
 
 ## 6. DSH 接入（托管执行侧）
 
@@ -194,7 +212,7 @@ dsh plugin --profile desktop add --offline "<仓库绝对路径>/plugins/dsh-tas
 - 托管会话的运行态（`agent/status` / `agent/error` / `session/event`）仅按 `managedSessions` 上报，`running` 期间按 `heartbeatMs`（默认 30000）续报心跳；桥接重启或重连成功后调用 `GET /api/v1/tasks` 回填非终态托管会话。
 - 托管会话的宿主弹窗提问通过 `user-questions/request` 拦截转交架构师答复（轮询 `questionPollMs` 默认 1000，`questionTimeoutMs` 默认 300000）；TaskHub 不可达、超时或问题取消/升级时安全降级回宿主人工弹窗；普通手工会话 100% `return next()` 透传。
 - `launch_session` 的 `repo_path` 用于复用宿主机中已锚定的主项目工作区（复用 `workspaceRegistry.list` 命中的 `workspace.id`，不把 `.worktrees/<TaskID>` 建成临时工作区）；代码改动与测试仍严格限定在隔离的 `worktree_path` 内执行。
-- 配套的执行器流程说明位于 `dsh-kit/skills/taskhub/SKILL.md`：`claim` → `submit-plan` → 后台 `watch` → `start-execution` → `submit-verify`。
+- 配套的执行器流程说明位于 `dsh-kit/skills/taskhub/SKILL.md`（与客户端无关通用版 `executor-kit/skills/taskhub/SKILL.md` 保持同步，均保留「不禁止查源码兜底」原则）：`claim` → `submit-plan` → 后台 `watch` → `start-execution` → `submit-verify`。
 
 > 权限与授权边界：托管通道仅认 `taskhub` 实时返回的 `status=approved` 与一次性 `approval_id`；桥接插件只接管它创建并登记的托管会话，普通手工会话的审批行为保持宿主默认策略。
 
@@ -336,18 +354,80 @@ TaskHub 明确区分两条授权通道，二者互不继承：
 - **只合入开发集成枝，人工实测后再合主分支**：所有开发成果仅提交并合入开发集成枝 `integration_branch`（默认 `taskhub/<GroupID>`，可自定义如 `dev/<slug>`），严禁自动改动主分支；整组 `done` 后通知用户切到开发分支亲自实测，仅在用户确认可用并明确下令后才合回主分支。
 - **架构师终验直修边界**：终验审读时，若为达成最终需求或衔接下游波次所需的低风险小微调，不打回返工、不多问一轮，架构师直接在任务隔离的 `worktree_path` 内当场微调并全量复验，在裁决报告中明示微调内容后调用 `approve-delivery` 一并提交；只有真实阻塞、功能缺失或业务冲突才判 `REWORK` 或交人工。
 
-## 12. 开发验证
+## 12. v2.0 多架构师隔离、多执行器注册与扩展开发
+
+### 12.1 多架构师严格隔离（不做接盘）
+
+- **归属锁定**：`create-group` 时由服务端把调用方身份写入 `groups.owner_architect`，建组后**永久不可修改**（`groups.title` 同样锁定）。身份经 `X-Taskhub-Architect` 请求头 / CLI `--architect <id>` / 环境变量 `TASKHUB_ARCHITECT_ID` 传递，继续复用本机 `~/.taskhub/architect.token`。
+- **作用域隔离**：`list-groups`、`group-info`、`pending-actions`、`watch-group` 及派发/审批等操作只对本架构师名下（及 v1.0 历史无主）任务组生效；跨架构师访问返回 `403 architect_mismatch`。
+- **严禁接盘**：v2.0 明确**不提供跨架构师接盘/归属转移接口**，Web 控制台也没有转移归属入口（仅提供全局查看与按架构师/执行器筛选）。
+- 历史兼容：v1.0.0 老库自动幂等补列 `owner_architect` / `default_executor` / `target_executor`，空值按「无主 / 未指定」兜底，不破坏既有组。
+
+### 12.2 多执行器注册与在线选型
+
+- 执行器侧实现 `ExecutorAdapter` 后交给共享 `createBridgeRuntime`，启动时自动 `POST /api/v1/executors/register` 并周期心跳；断连后注册表标记 `offline`。
+- 架构师发布任务前若用户**未指定执行器**，必须先查在线列表再让用户选择：
 
 ```bash
-# 构建脚本、安装脚本 dry-run 与校验和自测
+taskhub list-executors --online      # 在线执行器：executor_id / display_name / kind / capabilities / active_tasks / last_seen_at
+taskhub list-executors               # 含离线执行器
+```
+
+- 路由优先级：任务级 `target_executor` > 组级 `default_executor` > 未指定（历史广播兜底）；`gated` 派发前先确认目标执行器在线。
+- 相关 CLI：`taskhub register-executor --id ... --name ... --kind ... --capabilities auto_session,steer,interrupt,question_modal`、`taskhub pending-actions --architect <id>`。
+
+### 12.3 architect-kit 与 4 个架构师客户端适配器
+
+- `architect-kit/core/` 是唯一客户端无关核心协议：发布必带 `owner_architect`、未指定执行器必查 `list-executors --online`、双模式监听（`async_background_watch` 后台 `watch-group` 自动唤醒 / `sync_watch_or_pending_actions` 分段 `watch-group` + `pending-actions` 一键续办）。
+- `architect-kit/interface.schema.json` 定义统一 `ArchitectClientAdapter` 契约（必需 `id` / `display_name` / `architect_id` / `event_loop_mode` / `skill_target` / `mcp_config`；`event_loop_mode` 枚举严格为 `async_background_watch` | `sync_watch_or_pending_actions`）。
+- 本期 4 个客户端实现（**不含 OpenCode**）：`antigravity`（async）、`claude-code`（async）、`dsh`（async）、`codex`（sync，含 `~/.codex/skills/taskhub` 与 `~/.codex/config.toml` 的 `[mcp_servers.taskhub]` 接入片段）。
+- 安装器按适配器声明驱动：
+
+```bash
+bash scripts/install.sh --dry-run --architects antigravity,claude-code,dsh,codex   # 打印计划，严格不写 $HOME
+bash scripts/install.sh --architects all                                          # 安装全部适配器 Skill 软链
+bash scripts/install.sh --architects codex --with-codex-bridge                    # 附 Codex 执行器桥接接入计划
+```
+
+- `--architects` 只接受 `architect-kit/adapters/*.json` 中存在的适配器（`architect_id` 或文件名）与 `all`；非法名称（如 `opencode`）非 0 退出且不修改 `$HOME`。
+- 不传 `--architects` 时保持 v1.x 兼容行为（二进制 + `plugins/antigravity` 插件软链 + `dsh-kit` 执行端 Skill 软链）。
+
+### 12.4 扩展开发指南：ExecutorAdapter 与 ArchitectClientAdapter
+
+- **接入一个新执行器（`ExecutorAdapter`）**：
+  1. 实现 `packages/taskhub-executor-sdk/` 冻结的 `ExecutorAdapter` 接口：`id`、`displayName`、`kind`、`capabilities`（`autoSession` / `steer` / `interrupt` / `questionModal`）、`createSession`、`sendMessage(mode)`、`cancelTurn`、`subscribeEvents`，可选 `disposeSession` / `handleQuestion`；
+  2. 交给共享 `createBridgeRuntime(adapter, config)` 驱动（自动注册、定向订阅、退避重连、心跳与托管问答），无需重写桥接主循环；
+  3. 参考现有实现：`plugins/dsh-taskhub-bridge/`（DSH）与 `plugins/codex-taskhub-bridge/`（Codex）。
+- **接入一个新架构师客户端（`ArchitectClientAdapter`）**：
+  1. 在 `architect-kit/adapters/` 新增一份满足 `interface.schema.json` 的 `<id>.json`（声明 `architect_id`、`event_loop_mode`、`skill_target`、`mcp_config`）；
+  2. 必要时新增薄的客户端技能目录引用 `architect-kit/core`，**不得改写核心协议**；
+  3. `scripts/install.sh --architects <id>` 会自动按适配器 JSON 驱动安装；补充对应 dry-run 正/坏样本测试即可；
+  4. **无需修改 TaskHub Go 核心或 Web 控制台**。
+- **未来接入 OpenCode**：本期明确不包含 OpenCode 架构师与执行器；未来接入只需**实现对应接口**——执行器侧新增一个 `ExecutorAdapter` 实现交给 `createBridgeRuntime`，架构师侧新增一份 `architect-kit/adapters/opencode.json` 适配器声明（满足 Schema）——不需要改动 `architect-kit/core/` 或 TaskHub 核心。
+- **红线**：`plugins/antigravity/` 目录内严禁出现任何执行器品牌字样（`deepseek` / 独立词 `dsh` / `dshwork`，大小写不敏感），插件技能保持 100% 执行器无关，只通过 `list-executors` 与中立协议协作。
+
+### 12.5 v2.0 验证命令
+
+```bash
+python3 scripts/test_scripts.py                      # 含新增 --architects 正常/坏样本测试
+python3 .tasks/.../G261226-001-T05-architect-kit-and-installer/verify_v20_architect_kit.py
+! grep -rniE "deepseek|\bdsh\b|dshwork" plugins/antigravity/
+```
+
+## 13. 开发验证
+
+```bash
+# 构建脚本、安装脚本 dry-run 与校验和自测（含 --architects 正常/坏样本）
 python3 scripts/test_scripts.py
 # Go 核心单元测试（启用竞态检测，需 C 编译器）
 (cd core && go test -race ./...)
 # DSH 桥接插件测试
 node --test plugins/dsh-taskhub-bridge/test/bridge.test.mjs
+# v2.0 架构师套件验收裁判（在任务隔离 worktree 根目录运行）
+python3 .tasks/.../verify_v20_architect_kit.py
 ```
 
-## 13. 常见问题
+## 14. 常见问题
 
 - **`taskhub: command not found`**：确认 `~/.local/bin`（Windows 为 `%USERPROFILE%\.local\bin`）已加入 PATH，或直接使用完整路径运行。
 - **插件安装失败**：`dsh plugin --profile <web|desktop> add` 的路径必须指向存在 `package.json`、`cordis.patch.yml` 与 `lib/index.js` 的 `plugins/dsh-taskhub-bridge` 目录；复制脚本打印的绝对路径。

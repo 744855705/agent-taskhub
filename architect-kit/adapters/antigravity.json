@@ -1,0 +1,21 @@
+{
+  "$schema": "../interface.schema.json",
+  "id": "antigravity",
+  "display_name": "Antigravity",
+  "architect_id": "antigravity",
+  "event_loop_mode": "async_background_watch",
+  "skill_target": {
+    "path": "~/.gemini/config/plugins/plan-and-verify",
+    "source": "plugins/antigravity",
+    "kind": "plugin_symlink",
+    "format": "plugin"
+  },
+  "mcp_config": {
+    "config_path": "~/.gemini/settings.json",
+    "strategy": "manual_merge",
+    "server_name": "taskhub",
+    "format": "json",
+    "snippet": "{\n  \"mcpServers\": {\n    \"taskhub\": {\n      \"command\": \"taskhub\",\n      \"args\": [\"mcp\", \"--role\", \"architect\", \"--architect\", \"antigravity\"]\n    }\n  }\n}"
+  },
+  "notes": "原生 /taskhub 插件入口随 plugins/antigravity 整体挂载；核心协议同步自 architect-kit/core（见 plugins/antigravity/skills/taskhub/SKILL.md 与 references/verify-loop.md）。"
+}
