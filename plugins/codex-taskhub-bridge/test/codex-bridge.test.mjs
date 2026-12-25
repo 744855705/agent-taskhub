@@ -622,3 +622,49 @@ test('adapter: default proxy boots daemon start before spawning proxy', { skip: 
   assert.deepEqual(markerLines, ['daemon', 'proxy']);
   await adapter.dispose();
 });
+
+test('CLI daemon: up -> status -> down manages detached process and registers with TaskHub', { skip: process.platform === 'win32' }, async (t) => {
+  const dir = createTempDir(t);
+  const home = path.join(dir, 'taskhub-home');
+  fs.mkdirSync(home, { recursive: true });
+  const tokenPath = path.join(home, 'executor.token');
+  fs.writeFileSync(tokenPath, 'codex-test-token\n', 'utf8');
+  const server = await createTaskHubMock(t);
+  const env = { ...process.env, TASKHUB_HOME: home };
+
+  const up = spawnSync(process.execPath, [
+    BIN, 'up',
+    '--executor-id', 'codex-bg',
+    '--server-url', server.baseUrl,
+    '--token-path', tokenPath,
+  ], { encoding: 'utf8', env });
+  assert.equal(up.status, 0, up.stderr);
+  const upData = JSON.parse(up.stdout);
+  assert.equal(upData.ok, true);
+  assert.equal(upData.started, true);
+  assert.equal(upData.running, true);
+  assert.ok(upData.pid > 0);
+  t.after(() => {
+    spawnSync(process.execPath, [BIN, 'down', '--executor-id', 'codex-bg'], { encoding: 'utf8', env });
+  });
+
+  assert.ok(await waitFor(() => server.state.registrations.some((r) => r.executor_id === 'codex-bg')), 'daemon must register executor');
+
+  const st = spawnSync(process.execPath, [
+    BIN, 'status',
+    '--executor-id', 'codex-bg',
+    '--server-url', server.baseUrl,
+    '--token-path', tokenPath,
+  ], { encoding: 'utf8', env });
+  assert.equal(st.status, 0, st.stderr);
+  const stData = JSON.parse(st.stdout);
+  assert.equal(stData.running, true);
+  assert.equal(stData.pid, upData.pid);
+
+  const down = spawnSync(process.execPath, [BIN, 'down', '--executor-id', 'codex-bg'], { encoding: 'utf8', env });
+  assert.equal(down.status, 0, down.stderr);
+  const downData = JSON.parse(down.stdout);
+  assert.equal(downData.ok, true);
+  assert.equal(downData.stopped, true);
+  assert.equal(downData.running, false);
+});

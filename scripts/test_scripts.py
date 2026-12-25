@@ -269,6 +269,28 @@ class InstallScriptTests(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertEqual(list(fake_home.iterdir()), [])
 
+    def test_install_executors_script_installs_codex_bin_and_skills_without_architect_collision(self) -> None:
+        exec_script = REPO_ROOT / "scripts" / "install-executors.sh"
+        with tempfile.TemporaryDirectory(prefix="taskhub-install-executors-") as tmp:
+            fake_home = pathlib.Path(tmp) / "home"
+            fake_home.mkdir()
+            env = os.environ.copy()
+            env["HOME"] = str(fake_home)
+            # Unsupported executor must fail without touching HOME.
+            bad = run_script(exec_script, "--executors", "opencode", env=env, timeout=30)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertEqual(list(fake_home.iterdir()), [])
+
+            # Real install of dsh,codex into isolated fake_home.
+            ok = run_script(exec_script, "--executors", "dsh,codex", env=env, timeout=30)
+            self.assertEqual(ok.returncode, 0, msg=f"STDOUT:\n{ok.stdout}\nSTDERR:\n{ok.stderr}")
+            self.assertTrue((fake_home / ".local" / "bin" / "codex-taskhub-bridge").is_symlink())
+            self.assertTrue((fake_home / ".codex" / "skills" / "taskhub-executor").is_symlink())
+            self.assertTrue((fake_home / ".dsh" / "skills" / "taskhub").is_symlink())
+            # Must NOT collide with architect skill path ~/.codex/skills/taskhub or ~/.dsh/skills/taskhub-architect.
+            self.assertFalse((fake_home / ".codex" / "skills" / "taskhub").exists())
+            self.assertFalse((fake_home / ".dsh" / "skills" / "taskhub-architect").exists())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

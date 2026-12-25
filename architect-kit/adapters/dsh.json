@@ -5,7 +5,7 @@
   "architect_id": "dsh",
   "event_loop_mode": "async_background_watch",
   "skill_target": {
-    "path": "~/.dsh/skills/taskhub",
+    "path": "~/.dsh/skills/taskhub-architect",
     "source": "architect-kit/core",
     "kind": "skill_symlink",
     "format": "skill"

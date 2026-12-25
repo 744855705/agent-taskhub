@@ -1,15 +1,38 @@
 #!/usr/bin/env node
 /**
- * CLI entrypoint for codex-taskhub-bridge (TaskHub ExecutorAdapter over codex app-server).
+ * CLI & background daemon entrypoint for codex-taskhub-bridge
+ * (TaskHub ExecutorAdapter over codex app-server proxy/daemon).
+ *
+ * Subcommands:
+ *   up [options]       Start detached background daemon (idempotent)
+ *   down [options]     Stop background daemon cleanly
+ *   status [options]   Check daemon process & TaskHub online registration status
+ *   run [options]      Run in foreground (default when no subcommand is given)
  */
+import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
+import os from 'node:os';
+import path from 'node:path';
 import process from 'node:process';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { DEFAULT_SERVER_URL } from '../../../packages/taskhub-executor-sdk/src/index.js';
 import { resolveTokenPath, startCodexBridge } from '../src/index.js';
+
+const THIS_FILE = fileURLToPath(import.meta.url);
+const SUBCOMMANDS = new Set(['up', 'down', 'status', 'run']);
 
 const USAGE = `codex-taskhub-bridge — TaskHub Codex Client Executor Bridge
 
 Usage:
-  codex-taskhub-bridge [options]
+  codex-taskhub-bridge [up|down|status|run] [options]
+
+Subcommands:
+  up                         Start background daemon and register Codex executor online
+  down                       Stop running background daemon cleanly
+  status                     Print daemon PID liveness and TaskHub registration status
+  run                        Run in foreground (default when omitted)
 
 Options:
   --executor-id <id>         Registered executor ID (default: TASKHUB_EXECUTOR_ID or "codex")
@@ -22,8 +45,126 @@ Options:
   -h, --help                 Show this help message
 `;
 
+function resolveTaskHubHome() {
+  const envHome = String(process.env.TASKHUB_HOME || '').trim();
+  if (envHome) {
+    if (envHome === '~') return os.homedir();
+    if (envHome.startsWith('~/') || envHome.startsWith('~\\')) {
+      return path.join(os.homedir(), envHome.slice(2));
+    }
+    return path.resolve(envHome);
+  }
+  return path.join(os.homedir(), '.taskhub');
+}
+
+function daemonFiles(executorId) {
+  const home = resolveTaskHubHome();
+  const safeId = String(executorId || 'codex').replace(/[^a-zA-Z0-9._-]+/g, '_');
+  const stem = safeId === 'codex' ? 'codex-bridge' : `codex-bridge-${safeId}`;
+  return {
+    home,
+    stateFile: path.join(home, `${stem}.json`),
+    logFile: path.join(home, `${stem}.log`),
+  };
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err && err.code === 'EPERM';
+  }
+}
+
+function readDaemonState(stateFile) {
+  try {
+    const raw = fs.readFileSync(stateFile, 'utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeDaemonState(stateFile, state) {
+  fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+  const tmp = `${stateFile}.tmp.${process.pid}`;
+  fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+  fs.renameSync(tmp, stateFile);
+}
+
+function removeDaemonState(stateFile, expectedPid) {
+  try {
+    if (expectedPid) {
+      const cur = readDaemonState(stateFile);
+      if (cur && cur.pid && cur.pid !== expectedPid) return;
+    }
+    fs.unlinkSync(stateFile);
+  } catch {
+    // Ignore missing state file.
+  }
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function fetchRegisteredStatus(serverUrl, tokenPath, executorId) {
+  return new Promise((resolve) => {
+    let token = '';
+    try {
+      token = fs.readFileSync(tokenPath, 'utf8').trim();
+    } catch {
+      resolve(null);
+      return;
+    }
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(`${serverUrl}/api/v1/executors`);
+    } catch {
+      resolve(null);
+      return;
+    }
+    const mod = parsedUrl.protocol === 'https:' ? https : http;
+    const req = mod.request(
+      parsedUrl,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/json',
+        },
+        timeout: 2000,
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          try {
+            const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+            const list = Array.isArray(body.executors) ? body.executors : [];
+            const found = list.find((e) => e && e.executor_id === executorId);
+            resolve(found ? String(found.status || 'unknown') : 'unregistered');
+          } catch {
+            resolve(null);
+          }
+        });
+      },
+    );
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(null);
+    });
+    req.on('error', () => resolve(null));
+    req.end();
+  });
+}
+
 function parseArgs(argv) {
   const opts = {
+    command: 'run',
     executorId: process.env.TASKHUB_EXECUTOR_ID || 'codex',
     displayName: 'Codex Client',
     serverUrl: process.env.TASKHUB_URL || DEFAULT_SERVER_URL,
@@ -32,9 +173,19 @@ function parseArgs(argv) {
     approvalPolicy: 'never',
     dryRun: false,
     help: false,
+    internalDaemon: false,
   };
 
-  for (let i = 0; i < argv.length; i += 1) {
+  let startIndex = 0;
+  if (argv.length > 0 && !argv[0].startsWith('-')) {
+    if (!SUBCOMMANDS.has(argv[0])) {
+      throw new Error(`unknown subcommand: ${argv[0]}`);
+    }
+    opts.command = argv[0];
+    startIndex = 1;
+  }
+
+  for (let i = startIndex; i < argv.length; i += 1) {
     const arg = argv[i];
     const nextValue = () => {
       if (i + 1 >= argv.length) {
@@ -50,6 +201,9 @@ function parseArgs(argv) {
         break;
       case '--dry-run':
         opts.dryRun = true;
+        break;
+      case '--internal-daemon':
+        opts.internalDaemon = true;
         break;
       case '--executor-id':
         opts.executorId = nextValue();
@@ -84,6 +238,144 @@ function parseArgs(argv) {
   return opts;
 }
 
+async function handleUp(opts, resolvedTokenPath) {
+  const { home, stateFile, logFile } = daemonFiles(opts.executorId);
+  const existing = readDaemonState(stateFile);
+  if (existing && isPidAlive(existing.pid)) {
+    const reg = await fetchRegisteredStatus(opts.serverUrl, resolvedTokenPath, opts.executorId);
+    process.stdout.write(`${JSON.stringify({
+      ok: true,
+      started: false,
+      running: true,
+      pid: existing.pid,
+      executor_id: opts.executorId,
+      display_name: existing.display_name || opts.displayName,
+      server_url: existing.server_url || opts.serverUrl,
+      state_file: stateFile,
+      log_file: existing.log_file || logFile,
+      registered_status: reg,
+    }, null, 2)}\n`);
+    return;
+  }
+
+  fs.mkdirSync(home, { recursive: true });
+  const logFd = fs.openSync(logFile, 'a');
+  const childArgs = [
+    THIS_FILE,
+    'run',
+    '--internal-daemon',
+    '--executor-id', opts.executorId,
+    '--display-name', opts.displayName,
+    '--server-url', opts.serverUrl,
+    '--token-path', resolvedTokenPath,
+    '--codex-bin', opts.codexBin,
+    '--approval-policy', opts.approvalPolicy,
+  ];
+  const child = spawn(process.execPath, childArgs, {
+    detached: true,
+    stdio: ['ignore', logFd, logFd],
+    env: process.env,
+  });
+  fs.closeSync(logFd);
+  child.unref();
+
+  const state = {
+    pid: child.pid,
+    executor_id: opts.executorId,
+    display_name: opts.displayName,
+    server_url: opts.serverUrl,
+    token_path: resolvedTokenPath,
+    codex_bin: opts.codexBin,
+    approval_policy: opts.approvalPolicy,
+    log_file: logFile,
+    started_at: new Date().toISOString(),
+  };
+  writeDaemonState(stateFile, state);
+
+  await sleep(350);
+  if (!isPidAlive(child.pid)) {
+    removeDaemonState(stateFile, child.pid);
+    process.stderr.write(`error: codex-taskhub-bridge daemon exited early; see log: ${logFile}\n`);
+    process.exit(1);
+  }
+  const reg = await fetchRegisteredStatus(opts.serverUrl, resolvedTokenPath, opts.executorId);
+  process.stdout.write(`${JSON.stringify({
+    ok: true,
+    started: true,
+    running: true,
+    pid: child.pid,
+    executor_id: opts.executorId,
+    display_name: opts.displayName,
+    server_url: opts.serverUrl,
+    state_file: stateFile,
+    log_file: logFile,
+    registered_status: reg,
+  }, null, 2)}\n`);
+}
+
+async function handleDown(opts) {
+  const { stateFile } = daemonFiles(opts.executorId);
+  const existing = readDaemonState(stateFile);
+  if (!existing || !isPidAlive(existing.pid)) {
+    removeDaemonState(stateFile);
+    process.stdout.write(`${JSON.stringify({
+      ok: true,
+      stopped: false,
+      running: false,
+      pid: existing?.pid || 0,
+      executor_id: opts.executorId,
+    }, null, 2)}\n`);
+    return;
+  }
+
+  const pid = existing.pid;
+  try {
+    process.kill(pid, 'SIGTERM');
+  } catch {
+    // Already dead.
+  }
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline && isPidAlive(pid)) {
+    await sleep(80);
+  }
+  if (isPidAlive(pid)) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // Ignore.
+    }
+    await sleep(100);
+  }
+  removeDaemonState(stateFile, pid);
+  process.stdout.write(`${JSON.stringify({
+    ok: true,
+    stopped: true,
+    running: false,
+    pid,
+    executor_id: opts.executorId,
+  }, null, 2)}\n`);
+}
+
+async function handleStatus(opts, resolvedTokenPath) {
+  const { stateFile, logFile } = daemonFiles(opts.executorId);
+  const existing = readDaemonState(stateFile);
+  const running = Boolean(existing && isPidAlive(existing.pid));
+  const serverUrl = existing?.server_url || opts.serverUrl;
+  const reg = await fetchRegisteredStatus(serverUrl, resolvedTokenPath, opts.executorId);
+  process.stdout.write(`${JSON.stringify({
+    ok: true,
+    running,
+    pid: running ? existing.pid : 0,
+    executor_id: opts.executorId,
+    display_name: existing?.display_name || opts.displayName,
+    server_url: serverUrl,
+    state_file: stateFile,
+    log_file: existing?.log_file || logFile,
+    started_at: running ? existing.started_at : '',
+    registered_status: reg,
+  }, null, 2)}\n`);
+}
+
 async function main() {
   let opts;
   try {
@@ -100,18 +392,57 @@ async function main() {
 
   const resolvedTokenPath = resolveTokenPath(opts.tokenPath);
   if (opts.dryRun) {
+    const { stateFile, logFile } = daemonFiles(opts.executorId);
     process.stdout.write(`${JSON.stringify({
       ok: true,
       dry_run: true,
+      command: opts.command,
       executor_id: opts.executorId,
       display_name: opts.displayName,
       server_url: opts.serverUrl,
       token_path: resolvedTokenPath,
       codex_bin: opts.codexBin,
       approval_policy: opts.approvalPolicy,
+      state_file: stateFile,
+      log_file: logFile,
     }, null, 2)}\n`);
     process.exit(0);
   }
+
+  if (opts.command === 'up') {
+    await handleUp(opts, resolvedTokenPath);
+    return;
+  }
+  if (opts.command === 'down') {
+    await handleDown(opts);
+    return;
+  }
+  if (opts.command === 'status') {
+    await handleStatus(opts, resolvedTokenPath);
+    return;
+  }
+
+  const { stateFile, logFile } = daemonFiles(opts.executorId);
+  if (opts.internalDaemon) {
+    writeDaemonState(stateFile, {
+      pid: process.pid,
+      executor_id: opts.executorId,
+      display_name: opts.displayName,
+      server_url: opts.serverUrl,
+      token_path: resolvedTokenPath,
+      codex_bin: opts.codexBin,
+      approval_policy: opts.approvalPolicy,
+      log_file: logFile,
+      started_at: new Date().toISOString(),
+    });
+  }
+
+  const logger = {
+    info: (msg) => process.stdout.write(`[${new Date().toISOString()}] INFO ${msg}\n`),
+    warn: (msg) => process.stderr.write(`[${new Date().toISOString()}] WARN ${msg}\n`),
+    error: (msg) => process.stderr.write(`[${new Date().toISOString()}] ERROR ${msg}\n`),
+    debug: () => {},
+  };
 
   const bridge = startCodexBridge({
     executorId: opts.executorId,
@@ -120,12 +451,14 @@ async function main() {
     tokenPath: resolvedTokenPath,
     codexBin: opts.codexBin,
     approvalPolicy: opts.approvalPolicy,
+    logger,
   });
 
   const shutdown = async () => {
     try {
       await bridge.dispose();
     } finally {
+      if (opts.internalDaemon) removeDaemonState(stateFile, process.pid);
       process.exit(0);
     }
   };

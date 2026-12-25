@@ -1,5 +1,5 @@
 ---
-name: taskhub
+name: taskhub-executor
 description: TaskHub 托管任务通用执行器 skill（客户端无关，DSH / Codex 等执行端共用）。当对话由 TaskHub 桥接插件自动创建、标题形如「[G261225-001-T01] ...」或「[G001-T01] ...」、或用户要求用 taskhub CLI 走双闸门审批流程时加载。规定同级任务对话的标准闭环（claim → 只读规划 → submit-plan → watch → start-execution → submit-verify → done）、双通道授权隔离与断联降级三态；普通手工对话不适用本 skill 的免手打「执行」条款。
 ---
 

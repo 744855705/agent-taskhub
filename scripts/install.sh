@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-用法: scripts/install.sh [--dry-run] [--architects <csv|all>] [--with-codex-bridge]
+用法: scripts/install.sh [--dry-run] [--architects <csv|all>] [--executors <csv|all>] [--with-codex-bridge]
 
 编译当前平台的 taskhub 并安装到 ~/.local/bin/taskhub。
 未指定 --architects 时保持 v1.x 兼容行为：将
@@ -15,8 +15,11 @@ usage() {
   取值是适配器的 architect_id（或文件名），如 antigravity,claude-code,dsh,codex；
   all 表示 architect-kit/adapters/ 下全部适配器。
   未提供适配器的名称（如 opencode）会被拒绝：退出码非 0 且不修改 $HOME。
+--executors <csv|all>
+  同步安装所选执行器（dsh,codex 或 all）：调用 scripts/install-executors.sh
+  挂载执行端 Skill 并安装 ~/.local/bin/codex-taskhub-bridge 命令。
 --with-codex-bridge
-  同时打印/启用 Codex 执行器桥接（plugins/codex-taskhub-bridge）的接入计划与启动命令。
+  等价于额外安装 codex 执行器（~/.local/bin/codex-taskhub-bridge + ~/.codex/skills/taskhub-executor）。
 --dry-run 仅打印计划，不编译、不创建或修改任何文件。
 EOF
 }
@@ -24,6 +27,8 @@ EOF
 DRY_RUN=0
 ARCHITECTS=""
 ARCHITECTS_SET=0
+EXECUTORS=""
+EXECUTORS_SET=0
 WITH_CODEX_BRIDGE=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -43,6 +48,20 @@ while [ "$#" -gt 0 ]; do
     --architects=*)
       ARCHITECTS="${1#*=}"
       ARCHITECTS_SET=1
+      shift
+      ;;
+    --executors)
+      if [ "$#" -lt 2 ]; then
+        echo "错误：--executors 需要参数（如 dsh,codex 或 all）" >&2
+        exit 2
+      fi
+      EXECUTORS="$2"
+      EXECUTORS_SET=1
+      shift 2
+      ;;
+    --executors=*)
+      EXECUTORS="${1#*=}"
+      EXECUTORS_SET=1
       shift
       ;;
     --with-codex-bridge)
@@ -267,8 +286,11 @@ if [ "$DRY_RUN" -eq 1 ]; then
     echo "[dry-run] 将创建/替换插件软链 $PLUGIN_LINK -> $PLUGIN_SRC"
     echo "[dry-run] 将创建/替换执行端 Skill 软链 $DSH_SKILL_LINK -> $DSH_SKILL_SRC"
   fi
-  if [ "$WITH_CODEX_BRIDGE" -eq 1 ]; then
+  if [ "$EXECUTORS_SET" -eq 1 ]; then
+    bash "$REPO_ROOT/scripts/install-executors.sh" --dry-run --executors "$EXECUTORS"
+  elif [ "$WITH_CODEX_BRIDGE" -eq 1 ]; then
     print_codex_bridge_plan "[dry-run] "
+    bash "$REPO_ROOT/scripts/install-executors.sh" --dry-run --executors codex
   fi
   print_next_steps
   exit 0
@@ -413,8 +435,10 @@ else
   fi
 fi
 
-if [ "$WITH_CODEX_BRIDGE" -eq 1 ]; then
-  print_codex_bridge_plan "[codex-bridge] "
+if [ "$EXECUTORS_SET" -eq 1 ]; then
+  bash "$REPO_ROOT/scripts/install-executors.sh" --executors "$EXECUTORS"
+elif [ "$WITH_CODEX_BRIDGE" -eq 1 ]; then
+  bash "$REPO_ROOT/scripts/install-executors.sh" --executors codex
 fi
 
 print_next_steps
