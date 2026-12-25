@@ -45,6 +45,7 @@
     activeTab: "board", issues: [], runtimeByTask: {},
     issueBusy: false, messageBusy: false, nudgeBusy: false, questionBusy: false,
     groupStatusFilter: "active", repoFilter: "", datePreset: "all", dateFrom: "", dateTo: "", groupSearch: "",
+    architectFilter: "", executorFilter: "", executors: [], executorsError: "",
     editingNotesGroupId: "", notesBusy: false, expandedDoneGroups: {},
     selectedGroupId: null, taskNotesBusy: false, groupDetailNotesBusy: false,
     groupDetailData: null, taskDetailBundle: null,
@@ -323,12 +324,19 @@
       var results = await Promise.all([
         api("/api/v1/groups"),
         api("/api/v1/tasks"),
-        api("/api/v1/observers")
+        api("/api/v1/observers"),
+        api("/api/v1/executors").catch(function () { return null; })
       ]);
       if (seq !== requestSeq.board) { return; }
       state.groups = results[0] && Array.isArray(results[0].groups) ? results[0].groups : [];
       state.tasks = results[1] && Array.isArray(results[1].tasks) ? results[1].tasks : [];
       state.observers = results[2] && Array.isArray(results[2].observers) ? results[2].observers : [];
+      if (results[3] && Array.isArray(results[3].executors)) {
+        state.executors = results[3].executors;
+        state.executorsError = "";
+      } else {
+        state.executorsError = "执行器列表加载失败，请点击「刷新执行器」重试";
+      }
       hideNotice("board-error");
       renderRepoFilter();
       renderBoard();
@@ -455,8 +463,37 @@
     return ymd >= formatLocalYMD(start) && ymd <= endYmd;
   }
 
+  function sortedUniqueValues(values) {
+    var seen = {};
+    var out = [];
+    (Array.isArray(values) ? values : []).forEach(function (raw) {
+      var value = String(raw == null ? "" : raw).trim();
+      if (value && !Object.prototype.hasOwnProperty.call(seen, value)) {
+        seen[value] = true;
+        out.push(value);
+      }
+    });
+    return out.sort();
+  }
+
+  function groupMatchesExecutor(group, executorId) {
+    if (String(group && group.default_executor || "").trim() === executorId) { return true; }
+    return state.tasks.some(function (task) {
+      return task.group_id === (group && group.group_id) && String(task.target_executor || "").trim() === executorId;
+    });
+  }
+
+  function taskTargetExecutor(task, group) {
+    var target = String(task && task.target_executor || "").trim();
+    if (target) { return target; }
+    var fallback = String(group && group.default_executor || "").trim();
+    return fallback || "默认路由";
+  }
+
   function matchesGroupBaseFilters(group, includeStatus) {
     if (state.repoFilter && group.repo_path !== state.repoFilter) { return false; }
+    if (state.architectFilter && String(group.owner_architect || "").trim() !== state.architectFilter) { return false; }
+    if (state.executorFilter && !groupMatchesExecutor(group, state.executorFilter)) { return false; }
     if (!dateMatchesFilter(groupDateYMD(group))) { return false; }
     if (state.groupSearch) {
       var needle = state.groupSearch.toLowerCase();
@@ -504,6 +541,91 @@
       });
       pillBox.innerHTML = pills.join("");
     }
+  }
+
+  function executorOptionLabel(executorId) {
+    var record = state.executors.find(function (item) { return String(item.executor_id || "") === executorId; });
+    var name = record && String(record.display_name || "").trim();
+    return name && name !== executorId ? name + " · " + executorId : executorId;
+  }
+
+  function renderAssignmentFilters() {
+    var architectSelect = byId("filter-architect");
+    var executorSelect = byId("filter-executor");
+    var architects = sortedUniqueValues(state.groups.map(function (group) { return group.owner_architect; }));
+    var executors = sortedUniqueValues(
+      state.groups.map(function (group) { return group.default_executor; })
+        .concat(state.tasks.map(function (task) { return task.target_executor; }))
+        .concat(state.executors.map(function (record) { return record.executor_id; }))
+    );
+    if (state.architectFilter && architects.indexOf(state.architectFilter) === -1) {
+      state.architectFilter = "";
+    }
+    if (state.executorFilter && executors.indexOf(state.executorFilter) === -1) {
+      state.executorFilter = "";
+    }
+    if (architectSelect) {
+      architectSelect.innerHTML = `<option value="">全部架构师</option>` + architects.map(function (id) {
+        return `<option value="${escapeHtml(id)}">${escapeHtml(id)}</option>`;
+      }).join("");
+      architectSelect.value = state.architectFilter;
+    }
+    if (executorSelect) {
+      executorSelect.innerHTML = `<option value="">全部执行器</option>` + executors.map(function (id) {
+        return `<option value="${escapeHtml(id)}">${escapeHtml(executorOptionLabel(id))}</option>`;
+      }).join("");
+      executorSelect.value = state.executorFilter;
+    }
+  }
+
+  function capabilityBadges(capabilities) {
+    var declared = capabilities && typeof capabilities === "object" ? capabilities : {};
+    var defs = [
+      { key: "auto_session", label: "自动开窗" },
+      { key: "steer", label: "插话" },
+      { key: "interrupt", label: "强停" },
+      { key: "question_modal", label: "弹窗" }
+    ];
+    return defs.map(function (def) {
+      var on = !!declared[def.key];
+      var stateText = on ? "已声明" : "未声明";
+      return `<span class="cap-badge ${on ? "cap-on" : "cap-off"}" data-capability="${escapeHtml(def.key)}" title="${escapeHtml(def.key)} · ${stateText}">${escapeHtml(def.label)}</span>`;
+    }).join("");
+  }
+
+  function renderExecutorStrip() {
+    var box = byId("executor-strip");
+    if (!box) { return; }
+    var list = Array.isArray(state.executors) ? state.executors : [];
+    var headHtml = `<div class="executor-strip-head">
+      <div>
+        <h3>🛰️ 执行器在线状态</h3>
+        <p class="muted">GET /api/v1/executors · 已注册执行器、能力标签与当前负载（随看板与实时事件自动刷新）</p>
+      </div>
+      <button class="btn btn-ghost btn-sm" type="button" data-executor-refresh="1">刷新执行器</button>
+    </div>`;
+    var errorHtml = state.executorsError ? `<div class="notice error" role="alert">${escapeHtml(state.executorsError)}</div>` : "";
+    var bodyHtml = list.length ? `<div class="executor-grid">` + list.map(function (record) {
+      var executorId = String(record.executor_id || "").trim();
+      var displayName = String(record.display_name || "").trim() || executorId || "未命名执行器";
+      var online = String(record.status || "") === "online";
+      var activeTasks = Number(record.active_tasks) || 0;
+      return `<article class="executor-card ${online ? "executor-online" : "executor-offline"}" data-executor-id="${escapeHtml(executorId)}">
+        <div class="executor-head">
+          <div class="executor-name">
+            <strong>${escapeHtml(displayName)}</strong>
+            <code>${escapeHtml(executorId || "—")}</code>
+          </div>
+          <span class="executor-status-badge ${online ? "is-online" : "is-offline"}">${online ? "🟢 在线" : "⚪ 离线"}</span>
+        </div>
+        <div class="executor-meta">
+          <span>运行中 <strong>${escapeHtml(activeTasks)}</strong></span>
+          <span>最近心跳 <code>${escapeHtml(formatTime(record.last_seen_at))}</code></span>
+        </div>
+        <div class="executor-caps">${capabilityBadges(record.capabilities)}</div>
+      </article>`;
+    }).join("") + `</div>` : `<div class="empty executor-empty">暂无已注册执行器。执行器完成注册或心跳后，会在这里展示在线状态、能力标签与当前负载。</div>`;
+    box.innerHTML = headHtml + errorHtml + bodyHtml;
   }
 
   function updateGroupStatusCounts() {
@@ -703,6 +825,8 @@
       <div class="task-meta-grid">
         ${renderMeta("Effective Base", `<code>${baseCommit}</code>`)}
         ${mergeHtml}
+        ${renderMeta("发布架构师", `<code>${escapeHtml(String(group && group.owner_architect || "").trim() || "未标记")}</code>`)}
+        ${renderMeta("目标执行器", `<code>${escapeHtml(taskTargetExecutor(task, group))}</code>`)}
         ${renderMeta("worktree 分支", `<code>${branch}</code>`)}
         ${renderMeta("会话 ID", `<code>${sessionId}</code>`)}
         ${renderMeta("观察者状态", `<span class="${observing ? "observer-online" : "observer-offline"}">${observerText}</span>`)}
@@ -770,6 +894,8 @@
             ${ymd ? `<span>日期 <code>${escapeHtml(ymd)}</code></span>` : ""}
             <span>工作区 <code>${escapeHtml(group.repo_path || "—")}</code></span>
             <span>Base <code>${escapeHtml(group.base_commit || "—")}</code></span>
+            <span>发布架构师 <code>${escapeHtml(String(group.owner_architect || "").trim() || "未标记")}</code></span>
+            <span>默认执行器 <code>${escapeHtml(String(group.default_executor || "").trim() || "默认路由")}</code></span>
             <span>集成枝 <code>${escapeHtml(group.integration_branch || "—")}</code></span>
             ${group.manifest_path ? `<span>交接单 <code>${escapeHtml(group.manifest_path)}</code></span>` : ""}
           </p>
@@ -829,6 +955,8 @@
 
   function renderBoard() {
     renderRepoFilter();
+    renderAssignmentFilters();
+    renderExecutorStrip();
     updateGroupStatusCounts();
     var groups = visibleGroups();
     var groupIds = new Set(groups.map(function (group) { return group.group_id; }));
@@ -1182,6 +1310,8 @@
             <span>日期 <code>${escapeHtml(ymd || "—")}</code></span>
             <span>工作区 <code>${escapeHtml(group.repo_path || "—")}</code></span>
             <span>起点基线 <code>${escapeHtml(group.base_commit || "—")}</code></span>
+            <span>发布架构师 <code>${escapeHtml(String(group.owner_architect || "").trim() || "未标记")}</code></span>
+            <span>默认执行器 <code>${escapeHtml(String(group.default_executor || "").trim() || "默认路由")}</code></span>
             <span>开发集成枝 <code>${escapeHtml(group.integration_branch || "—")}</code></span>
             <span>创建 <code>${escapeHtml(formatTime(group.created_at))}</code></span>
             <span>更新 <code>${escapeHtml(formatTime(group.updated_at))}</code></span>
@@ -1271,6 +1401,7 @@
             <strong>${escapeHtml(t.title || t.task_id)}</strong>
             <span class="group-task-meta">
               <span>前置：${escapeHtml(deps)}</span>
+              <span>目标执行器 <code>${escapeHtml(taskTargetExecutor(t, group))}</code></span>
               ${held && holdReason ? `<span>✋ ${escapeHtml(holdReason)}</span>` : ""}
               ${t.merge_commit ? `<span>合入：<code>${escapeHtml(t.merge_commit)}</code></span>` : ""}
               ${tNotes ? `<span>📝 ${escapeHtml(tNotes)}</span>` : ""}
@@ -1493,6 +1624,8 @@
           <div class="hero-meta-row">
             <span>任务名锁定不可修改</span>
             <span>所属任务组 <code>${escapeHtml(task.group_id || "—")}</code>（${escapeHtml(group.title || "—")}）</span>
+            <span>发布架构师 <code>${escapeHtml(String(group.owner_architect || "").trim() || "未标记")}</code></span>
+            <span>目标执行器 <code>${escapeHtml(taskTargetExecutor(task, group))}</code></span>
             <span>工作区 <code>${escapeHtml(group.repo_path || "—")}</code></span>
             <span>创建 <code>${escapeHtml(formatTime(task.created_at))}</code></span>
             <span>更新 <code>${escapeHtml(formatTime(task.updated_at))}</code></span>
@@ -1601,6 +1734,8 @@
       <div class="detail-grid">
         ${renderDetailItem("Task ID", `<code>${escapeHtml(task.task_id)}</code>`)}
         ${renderDetailItem("所属任务组", `<code>${escapeHtml(task.group_id || "—")}</code>`)}
+        ${renderDetailItem("发布架构师", `<code>${escapeHtml(String(group.owner_architect || "").trim() || "未标记")}</code>`)}
+        ${renderDetailItem("目标执行器", `<code>${escapeHtml(taskTargetExecutor(task, group))}</code>`)}
         ${renderDetailItem("当前状态", `<span class="status-badge status-${statusClass(task.status)}">${escapeHtml(statusLabel(task.status))}</span>`)}
         ${renderDetailItem("Effective Base Commit", `<code>${escapeHtml(baseValue)}</code>`)}
         ${mergeValue ? renderDetailItem("Merge Commit", `<code>${escapeHtml(mergeValue)}</code>`) : ""}
@@ -2669,6 +2804,36 @@
       if (!btn) { return; }
       state.repoFilter = btn.getAttribute("data-repo-pill") || "";
       renderBoard();
+    });
+    byId("filter-architect").addEventListener("change", function () {
+      state.architectFilter = byId("filter-architect").value || "";
+      renderBoard();
+    });
+    byId("filter-executor").addEventListener("change", function () {
+      state.executorFilter = byId("filter-executor").value || "";
+      renderBoard();
+    });
+    byId("filters-reset").addEventListener("click", function () {
+      state.groupStatusFilter = "active";
+      state.repoFilter = "";
+      state.datePreset = "all";
+      state.dateFrom = "";
+      state.dateTo = "";
+      state.groupSearch = "";
+      state.architectFilter = "";
+      state.executorFilter = "";
+      var searchInput = byId("group-search");
+      if (searchInput) { searchInput.value = ""; }
+      var fromInput = byId("date-from");
+      if (fromInput) { fromInput.value = ""; }
+      var toInput = byId("date-to");
+      if (toInput) { toInput.value = ""; }
+      renderBoard();
+    });
+    byId("executor-strip").addEventListener("click", function (event) {
+      var btn = event.target.closest("button[data-executor-refresh]");
+      if (!btn) { return; }
+      void loadBoard();
     });
     byId("group-status-filter").addEventListener("click", function (event) {
       var btn = event.target.closest("button[data-group-status]");
