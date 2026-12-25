@@ -22,6 +22,9 @@ type createGroupRequest struct {
 	IntegrationBranch string `json:"integration_branch"`
 	Title             string `json:"title"`
 	Notes             string `json:"notes"`
+	Purpose           string `json:"purpose"`
+	Goal              string `json:"goal"`
+	ImpactScope       string `json:"impact_scope"`
 	ManifestPath      string `json:"manifest_path"`
 	// DispatchMode 为空时由引擎按 model.DispatchGated 建组。
 	DispatchMode string              `json:"dispatch_mode"`
@@ -30,12 +33,16 @@ type createGroupRequest struct {
 
 // createTaskRequest 是建组时的单个任务描述。
 type createTaskRequest struct {
-	TaskID     string   `json:"task_id"`
-	Title      string   `json:"title"`
-	TaskDir    string   `json:"task_dir"`
-	DependsOn  []string `json:"depends_on"`
-	MaxRejects int      `json:"max_rejects"`
-	MaxReworks int      `json:"max_reworks"`
+	TaskID      string   `json:"task_id"`
+	Title       string   `json:"title"`
+	Notes       string   `json:"notes"`
+	Purpose     string   `json:"purpose"`
+	Goal        string   `json:"goal"`
+	ImpactScope string   `json:"impact_scope"`
+	TaskDir     string   `json:"task_dir"`
+	DependsOn   []string `json:"depends_on"`
+	MaxRejects  int      `json:"max_rejects"`
+	MaxReworks  int      `json:"max_reworks"`
 }
 
 // decodeJSON 读取并解析请求体；空体视为零值。
@@ -96,18 +103,25 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		IntegrationBranch: branch,
 		Title:             req.Title,
 		Notes:             req.Notes,
+		Purpose:           req.Purpose,
+		Goal:              req.Goal,
+		ImpactScope:       req.ImpactScope,
 		ManifestPath:      strings.TrimSpace(req.ManifestPath),
 		DispatchMode:      strings.TrimSpace(req.DispatchMode),
 		Tasks:             make([]dag.CreateTaskInput, 0, len(req.Tasks)),
 	}
 	for _, task := range req.Tasks {
 		input.Tasks = append(input.Tasks, dag.CreateTaskInput{
-			TaskID:     strings.TrimSpace(task.TaskID),
-			Title:      task.Title,
-			TaskDir:    task.TaskDir,
-			DependsOn:  task.DependsOn,
-			MaxRejects: task.MaxRejects,
-			MaxReworks: task.MaxReworks,
+			TaskID:      strings.TrimSpace(task.TaskID),
+			Title:       task.Title,
+			Notes:       task.Notes,
+			Purpose:     task.Purpose,
+			Goal:        task.Goal,
+			ImpactScope: task.ImpactScope,
+			TaskDir:     task.TaskDir,
+			DependsOn:   task.DependsOn,
+			MaxRejects:  task.MaxRejects,
+			MaxReworks:  task.MaxReworks,
 		})
 	}
 	group, tasks, err := s.engine.CreateGroup(ctx, input)
@@ -199,6 +213,37 @@ func (s *Server) handleUpdateGroupNotes(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":    true,
 		"group": updated,
+	})
+}
+
+// handleUpdateTaskNotes 仅允许修改子任务的人类备注（notes）；严禁修改标题（title）。
+func (s *Server) handleUpdateTaskNotes(w http.ResponseWriter, r *http.Request) {
+	var raw map[string]json.RawMessage
+	if !s.readBody(w, r, &raw) {
+		return
+	}
+	if _, hasTitle := raw["title"]; hasTitle {
+		writeError(w, http.StatusBadRequest, "bad_request", "task title is immutable; only notes can be updated")
+		return
+	}
+	notes := ""
+	if rawNotes, ok := raw["notes"]; ok {
+		if err := json.Unmarshal(rawNotes, &notes); err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", "notes must be a string")
+			return
+		}
+	}
+	ctx := r.Context()
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	updated, err := s.engine.UpdateTaskNotes(ctx, taskID, notes)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	s.publishNewEvents(ctx)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"task": updated,
 	})
 }
 

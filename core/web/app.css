@@ -402,6 +402,21 @@ tr:last-child td { border-bottom: none; }
 .notes-editor-actions { display: flex; gap: 0.45rem; }
 .group-card.group-status-staged { border-color: rgba(246, 183, 60, 0.35); }
 .group-card.group-status-done { opacity: 0.88; }
+.group-title-link { display: inline-flex; align-items: center; gap: 0.5rem; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; text-align: left; }
+.group-title-link:hover h2 { color: var(--accent); text-decoration: underline; }
+.overview-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 0.6rem; margin-bottom: 0.7rem; }
+.overview-name-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; }
+.overview-name { margin: 0; font-size: 1rem; color: var(--text); }
+.overview-fields { display: grid; grid-template-columns: 1fr; gap: 0.55rem; margin-bottom: 0.8rem; }
+.overview-field { padding: 0.58rem 0.72rem; border-radius: 9px; border: 1px solid var(--line-soft); background: rgba(11, 14, 20, 0.4); }
+.overview-label { display: block; font-size: 0.76rem; font-weight: 600; color: var(--muted); margin-bottom: 0.28rem; }
+.overview-value { font-size: 0.84rem; color: #e2ebf8; white-space: pre-wrap; word-break: break-word; line-height: 1.5; }
+.overview-notes-box { display: flex; flex-direction: column; gap: 0.42rem; padding-top: 0.65rem; border-top: 1px solid var(--line-soft); }
+.group-task-list { display: flex; flex-direction: column; gap: 0.45rem; margin-top: 0.55rem; }
+.group-task-link { display: flex; align-items: center; gap: 0.65rem; width: 100%; padding: 0.55rem 0.7rem; border-radius: 9px; border: 1px solid var(--line-soft); background: rgba(11, 14, 20, 0.35); color: var(--text); cursor: pointer; text-align: left; transition: border-color 0.15s; }
+.group-task-link:hover { border-color: var(--accent); }
+.group-task-link-body { flex: 1; display: flex; flex-direction: column; gap: 0.18rem; min-width: 0; }
+.group-task-link-body strong { font-size: 0.84rem; font-weight: 600; color: var(--text); word-break: break-word; }
 
 @media (max-width: 1050px) {
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }

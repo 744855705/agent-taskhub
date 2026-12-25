@@ -54,7 +54,8 @@ description: >-
    - 对所有新写裁判脚本做语法检查与基线试跑（确认当前 `Base Commit` 下按预期失败，且既有兼容测试通过）；
    - 更新主仓 `.tasks/INDEX.md`（只追加/原地更新状态，严禁删历史行）。
 4. **生成 `group.json` 并注册为 `staged`（持久化到 TaskHub）**：
-   - `group.json` 必须填写 `group_id`、`repo_path`、`base_commit`、`dispatch_mode`（默认 `"gated"`）、`integration_branch`（默认 `"taskhub/<GroupID>"`）、`title`（**建组后锁定不可修改**）、`notes`（面向人类阅读的可选备注，后续可随时改）、`manifest_path`（相对主仓路径如 `.tasks/<GroupID>-<slug>/MANIFEST.md`）与 `tasks` 列表。
+   - `group.json` 必须填写 `group_id`、`repo_path`、`base_commit`、`dispatch_mode`（默认 `"gated"`）、`integration_branch`（默认 `"taskhub/<GroupID>"`）、`title`（**建组后锁定不可修改**）、`notes`（面向人类阅读的可选备注，后续可随时在详情页/CLI 改）、`purpose`（**具体目的**）、`goal`（**要达成的目标**）、`impact_scope`（**影响面有多大**）、`manifest_path`（相对主仓路径如 `.tasks/<GroupID>-<slug>/MANIFEST.md`）与 `tasks` 列表；
+   - `tasks` 中的每个子任务同样必须填写 `task_id`、`title`（锁定不可改）、`purpose`（具体目的）、`goal`（要达成的目标）、`impact_scope`（影响面有多大）、可选 `notes`（人类备注）、`task_dir`、`depends_on`，确保 Web 控制台任务组详情页与子任务详情页开箱即用。
    - 执行：
      ```bash
      taskhub up
@@ -117,5 +118,5 @@ description: >-
 ---
 
 ## 备注与暂存管理纪律
-- **标题不可改，备注可改**：任何时候严禁修改任务组 `title`；人类备注可通过 `taskhub group-notes <GroupID> --notes "..."` 随时更新（Web 看板同样支持行内编辑）。
+- **标题不可改，备注可改**：任何时候严禁修改任务组或子任务的 `title`；人类备注可通过 `taskhub group-notes <GroupID> --notes "..."` 或 Web 控制台的任务组/子任务详情页随时更新。
 - **暂存清理**：仅允许通过 `taskhub delete-group <GroupID>` 删除尚未启动的 `staged` 组，绝不删除运行中或已完成的历史组。

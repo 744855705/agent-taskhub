@@ -229,6 +229,7 @@ func (s *Server) routes() {
 	mux.HandleFunc("POST /api/v1/groups", s.guard(roleArchitect, s.handleCreateGroup))
 	mux.HandleFunc("GET /api/v1/groups", s.guardWithUICookie(roleAny, s.handleListGroups))
 	mux.HandleFunc("GET /api/v1/groups/{id}", s.guardWithUICookie(roleAny, s.handleGetGroup))
+	mux.HandleFunc("GET /api/v1/groups/{id}/detail", s.guardWithUICookie(roleAny, s.handleGroupDetail))
 	mux.HandleFunc("PATCH /api/v1/groups/{id}/notes", s.guardWithUICookie(roleArchitect, s.handleUpdateGroupNotes))
 	mux.HandleFunc("DELETE /api/v1/groups/{id}", s.guardWithUICookie(roleArchitect, s.handleDeleteGroup))
 	mux.HandleFunc("POST /api/v1/groups/{id}/start", s.guard(roleAny, s.handleStartGroup))
@@ -243,6 +244,7 @@ func (s *Server) routes() {
 	mux.HandleFunc("GET /api/v1/tasks/{id}/files", s.guardWithUICookie(roleAny, s.handleTaskFiles))
 	mux.HandleFunc("GET /api/v1/tasks/{id}/events", s.guardWithUICookie(roleAny, s.handleTaskEvents))
 	mux.HandleFunc("GET /api/v1/tasks/{id}/detail", s.guardWithUICookie(roleAny, s.handleTaskDetail))
+	mux.HandleFunc("PATCH /api/v1/tasks/{id}/notes", s.guardWithUICookie(roleArchitect, s.handleUpdateTaskNotes))
 	mux.HandleFunc("GET /api/v1/observers", s.guardWithUICookie(roleAny, s.handleObservers))
 
 	// 执行器与架构师均可调用的任务流转端点。

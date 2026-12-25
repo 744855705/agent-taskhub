@@ -11,6 +11,11 @@ type Group struct {
 	Title             string      `json:"title"`
 	// Notes 是面向人类阅读的备注（可随时修改；Title 建组后严格只读不可改）。
 	Notes string `json:"notes"`
+	// Purpose / Goal / ImpactScope 是任务组详情页展示的三大核心元数据：
+	// 具体目的、要达成的目标与影响面评估。
+	Purpose     string `json:"purpose"`
+	Goal        string `json:"goal"`
+	ImpactScope string `json:"impact_scope"`
 	// ManifestPath 指向主仓内自包含交接文档（如 .tasks/G261225-001-<slug>/MANIFEST.md），
 	// 保证任意空白新对话无需历史上下文即可完整启动与托管该任务组。
 	ManifestPath string      `json:"manifest_path"`
@@ -26,10 +31,14 @@ type Group struct {
 // DependsOn 不落 tasks 表，而是由 db 层从 task_deps 关联表拼装，
 // 保证依赖关系只有一处真值来源。
 type Task struct {
-	TaskID             string     `json:"task_id"`
-	GroupID            string     `json:"group_id"`
-	Title              string     `json:"title"`
-	TaskDir            string     `json:"task_dir"`
+	TaskID      string     `json:"task_id"`
+	GroupID     string     `json:"group_id"`
+	Title       string     `json:"title"`
+	Notes       string     `json:"notes"`
+	Purpose     string     `json:"purpose"`
+	Goal        string     `json:"goal"`
+	ImpactScope string     `json:"impact_scope"`
+	TaskDir     string     `json:"task_dir"`
 	Status             TaskStatus `json:"status"`
 	DependsOn          []string   `json:"depends_on"`
 	WorktreePath       string     `json:"worktree_path"`

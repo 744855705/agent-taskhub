@@ -62,12 +62,16 @@ func NewEngine(store *db.Store) *Engine {
 
 // CreateTaskInput 描述建组时提交的单个任务。
 type CreateTaskInput struct {
-	TaskID     string
-	Title      string
-	TaskDir    string
-	DependsOn  []string
-	MaxRejects int
-	MaxReworks int
+	TaskID      string
+	Title       string
+	Notes       string
+	Purpose     string
+	Goal        string
+	ImpactScope string
+	TaskDir     string
+	DependsOn   []string
+	MaxRejects  int
+	MaxReworks  int
 }
 
 // CreateGroupInput 描述一次建组请求。
@@ -78,6 +82,9 @@ type CreateGroupInput struct {
 	IntegrationBranch string
 	Title             string
 	Notes             string
+	Purpose           string
+	Goal              string
+	ImpactScope       string
 	ManifestPath      string
 	// DispatchMode 为空时按 model.DispatchGated 建组；非空且不是
 	// "gated"/"auto" 会被拒绝（见 CreateGroup）。

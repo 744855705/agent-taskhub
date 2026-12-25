@@ -64,11 +64,15 @@ func (e *Engine) AddTask(ctx context.Context, groupID string, in CreateTaskInput
 
 		now := model.Now()
 		task = &model.Task{
-			TaskID:     taskID,
-			GroupID:    groupID,
-			Title:      in.Title,
-			TaskDir:    in.TaskDir,
-			Status:     status,
+			TaskID:      taskID,
+			GroupID:     groupID,
+			Title:       in.Title,
+			Notes:       in.Notes,
+			Purpose:     in.Purpose,
+			Goal:        in.Goal,
+			ImpactScope: in.ImpactScope,
+			TaskDir:     in.TaskDir,
+			Status:      status,
 			DependsOn:  deps,
 			MaxRejects: defaultIfNotPositive(in.MaxRejects, defaultMaxRejects),
 			MaxReworks: defaultIfNotPositive(in.MaxReworks, defaultMaxReworks),

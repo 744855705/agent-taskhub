@@ -324,8 +324,13 @@
       <button id="drawer-close" class="icon-btn" type="button" aria-label="关闭详情">✕</button>
     </header>
     <div id="drawer-content" class="drawer-content">
+      <section id="detail-overview" class="card">加载中…</section>
       <section id="detail-summary" class="card">加载中…</section>
       <section id="detail-actions" class="card hidden"></section>
+      <section class="card">
+        <h3>TASK.md 规格只读预览</h3>
+        <div id="detail-task-md"></div>
+      </section>
       <section class="card">
         <h3>直接给执行会话发消息</h3>
         <p class="muted">架构师 → 执行端的自由对话指令；核心会自动在正文前附上已批准文件清单与授权边界</p>
@@ -361,6 +366,24 @@
       <section class="card">
         <h3>delivery_report.md 只读预览</h3>
         <div id="detail-report"></div>
+      </section>
+    </div>
+  </aside>
+
+  <aside id="group-drawer" class="drawer" aria-hidden="true" aria-label="任务组详情">
+    <header class="drawer-head">
+      <div>
+        <p class="eyebrow">任务组详情</p>
+        <h2 id="group-drawer-title">—</h2>
+      </div>
+      <button id="group-drawer-close" class="icon-btn" type="button" aria-label="关闭任务组详情">✕</button>
+    </header>
+    <div id="group-drawer-content" class="drawer-content">
+      <section id="group-detail-overview" class="card">加载中…</section>
+      <section id="group-detail-tasks" class="card">加载中…</section>
+      <section class="card">
+        <h3>MANIFEST.md 交接单只读预览</h3>
+        <div id="group-detail-manifest"></div>
       </section>
     </div>
   </aside>

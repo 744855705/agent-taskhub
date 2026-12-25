@@ -122,8 +122,8 @@ func nonNilStrings(in []string) []string {
 func insertTaskTx(ctx context.Context, tx *sql.Tx, t model.Task) error {
 	_, err := tx.ExecContext(ctx,
 		`INSERT INTO tasks (`+taskColumns+`)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.TaskID, t.GroupID, t.Title, t.TaskDir, string(t.Status), t.WorktreePath,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.TaskID, t.GroupID, t.Title, t.Notes, t.Purpose, t.Goal, t.ImpactScope, t.TaskDir, string(t.Status), t.WorktreePath,
 		t.BranchName, t.Executor, t.SessionID, t.PlanRev, t.ApprovalID,
 		t.ApprovedScopeJSON, t.PatchPath, t.DeliveryReportPath,
 		t.RejectCount, t.ReworkCount, t.MaxRejects, t.MaxReworks,

@@ -143,9 +143,18 @@ func (s *Server) handleTaskDetail(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, err)
 		return
 	}
+	taskDoc, err := previewTaskFile(group.RepoPath, taskPreviewCandidate("", task.TaskDir, "TASK.md"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_path", err.Error())
+		return
+	}
+	overview := resolveOverview(task.Purpose, task.Goal, task.ImpactScope, taskDoc.Content, task.Title)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                    true,
 		"task_id":               task.TaskID,
+		"task":                  task,
+		"overview":              overview,
+		"task_md":               taskDoc,
 		"events":                events,
 		"approvals":             approvals,
 		"patch":                 patch,
@@ -156,6 +165,168 @@ func (s *Server) handleTaskDetail(w http.ResponseWriter, r *http.Request) {
 		"effective_base_commit": effectiveBaseCommit(group, task),
 		"merge_commit":          task.MergeCommit,
 	})
+}
+
+// detailOverview 是任务组与子任务详情页顶部的核心四要素（目的/目标/影响面）。
+type detailOverview struct {
+	Purpose     string `json:"purpose"`
+	Goal        string `json:"goal"`
+	ImpactScope string `json:"impact_scope"`
+}
+
+// handleGroupDetail 返回任务组详情页所需的全部结构化数据：名称、备注、目的、目标、影响面、交接单与子任务列表。
+func (s *Server) handleGroupDetail(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	groupID := strings.TrimSpace(r.PathValue("id"))
+	group, err := s.engine.GetGroup(ctx, groupID)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	tasks, err := s.engine.ListTasks(ctx, groupID, "")
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	manifestCandidate := resolveGroupManifestCandidate(group, tasks)
+	manifest, err := previewTaskFile(group.RepoPath, manifestCandidate)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_path", err.Error())
+		return
+	}
+	overview := resolveOverview(group.Purpose, group.Goal, group.ImpactScope, manifest.Content, group.Title)
+	if overview.ImpactScope == "" && len(tasks) > 0 {
+		overview.ImpactScope = fmt.Sprintf("涉及 %d 个子任务，开发集成枝 %s（不直接改动主分支）", len(tasks), group.IntegrationBranch)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"group":    group,
+		"tasks":    tasks,
+		"manifest": manifest,
+		"overview": overview,
+	})
+}
+
+// resolveGroupManifestCandidate 推导任务组 MANIFEST.md 相对路径：优先显式 manifest_path，缺省从首个 task_dir 上一级推断。
+func resolveGroupManifestCandidate(group *model.Group, tasks []model.Task) string {
+	if group != nil && strings.TrimSpace(group.ManifestPath) != "" {
+		return strings.TrimSpace(group.ManifestPath)
+	}
+	for _, t := range tasks {
+		dir := strings.TrimRight(strings.TrimSpace(t.TaskDir), `/\`)
+		if dir == "" {
+			continue
+		}
+		parent := filepath.Dir(dir)
+		if parent != "" && parent != "." {
+			return filepath.Join(parent, "MANIFEST.md")
+		}
+	}
+	return ""
+}
+
+// resolveOverview 优先使用数据库显式字段；历史任务/组未显式填时，自动从 TASK.md / MANIFEST.md 抽取目的、目标与影响面。
+func resolveOverview(purpose, goal, impact, markdown, fallbackTitle string) detailOverview {
+	ov := detailOverview{
+		Purpose:     strings.TrimSpace(purpose),
+		Goal:        strings.TrimSpace(goal),
+		ImpactScope: strings.TrimSpace(impact),
+	}
+	if strings.TrimSpace(markdown) != "" {
+		if ov.Purpose == "" {
+			ov.Purpose = firstNonEmpty(
+				extractBulletValue(markdown, "具体目的（Purpose）", "具体目的", "目的", "背景"),
+				extractMarkdownSection(markdown, "背景与目标", "需求背景与已定稿架构决策", "需求背景", "目的", "背景"),
+				extractBulletValue(markdown, "总目标", "最终目标"),
+			)
+		}
+		if ov.Goal == "" {
+			ov.Goal = firstNonEmpty(
+				extractBulletValue(markdown, "要达成的目标（Goal）", "要达成的目标", "最终目标", "总目标", "目标"),
+				extractMarkdownSection(markdown, "验收标准与命令", "精确契约", "整组总验收与人工实测指引"),
+			)
+		}
+		if ov.ImpactScope == "" {
+			ov.ImpactScope = firstNonEmpty(
+				extractBulletValue(markdown, "影响面评估（Impact Scope）", "影响面评估", "影响面有多大", "影响面", "允许修改/新建范围", "允许改动范围", "明确不做"),
+				extractMarkdownSection(markdown, "硬护栏与禁改清单", "允许改动范围", "影响面", "改动范围"),
+			)
+		}
+	}
+	if ov.Purpose == "" {
+		ov.Purpose = strings.TrimSpace(fallbackTitle)
+	}
+	if ov.Goal == "" {
+		ov.Goal = strings.TrimSpace(fallbackTitle)
+	}
+	return ov
+}
+
+// extractBulletValue 从 Markdown 的 `- **<键>**：值` 行中提取值。
+func extractBulletValue(md string, keys ...string) string {
+	for _, line := range strings.Split(md, "\n") {
+		trimmed := strings.TrimSpace(line)
+		for _, key := range keys {
+			for _, sep := range []string{"：", ":"} {
+				needle := "**" + key + "**" + sep
+				if idx := strings.Index(trimmed, needle); idx >= 0 {
+					val := strings.TrimSpace(trimmed[idx+len(needle):])
+					if val != "" {
+						return val
+					}
+				}
+				needle2 := "**" + key + sep + "**"
+				if idx := strings.Index(trimmed, needle2); idx >= 0 {
+					val := strings.TrimSpace(trimmed[idx+len(needle2):])
+					if val != "" {
+						return val
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// extractMarkdownSection 抽取首个匹配标题（## / ###）下的正文摘要（最多 8 行 / 500 字符）。
+func extractMarkdownSection(md string, headings ...string) string {
+	lines := strings.Split(md, "\n")
+	collecting := false
+	buf := make([]string, 0, 8)
+	for _, raw := range lines {
+		trimmed := strings.TrimSpace(raw)
+		if strings.HasPrefix(trimmed, "#") {
+			if collecting {
+				break
+			}
+			title := strings.TrimSpace(strings.TrimLeft(trimmed, "#"))
+			for _, h := range headings {
+				if strings.Contains(title, h) {
+					collecting = true
+					break
+				}
+			}
+			continue
+		}
+		if !collecting {
+			continue
+		}
+		if trimmed == "" && len(buf) == 0 {
+			continue
+		}
+		if trimmed != "" {
+			buf = append(buf, trimmed)
+			if len(buf) >= 8 {
+				break
+			}
+		}
+	}
+	out := strings.TrimSpace(strings.Join(buf, "\n"))
+	runes := []rune(out)
+	if len(runes) > 500 {
+		out = string(runes[:500]) + "…"
+	}
+	return out
 }
 
 // taskPreviewCandidate 选择要预览的文件：优先任务记录路径，缺省回退任务目录内约定文件。

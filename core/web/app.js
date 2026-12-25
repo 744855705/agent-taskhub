@@ -27,7 +27,7 @@
   };
   var QUESTION_STATUS_LABELS = { pending: "待答复", answered: "已答复", cancelled: "已取消", escalated: "需人工介入" };
   var QUESTION_SOURCE_LABELS = { bridge_modal: "弹窗拦截", cli_ask: "执行端提问" };
-  var requestSeq = { board: 0, drawer: 0, notifier: 0, deliveries: 0, health: 0, issues: 0, runtime: 0 };
+  var requestSeq = { board: 0, drawer: 0, groupDrawer: 0, notifier: 0, deliveries: 0, health: 0, issues: 0, runtime: 0 };
   // boardIssueLimit 限制看板预取问题账本的并发面：本地控制台任务量有限，
   // 但仓库很多时仍要防止一次刷新打爆 SQLite 读连接。
   var boardIssueLimit = 60;
@@ -43,7 +43,8 @@
     activeTab: "board", issues: [], runtimeByTask: {},
     issueBusy: false, messageBusy: false, nudgeBusy: false, questionBusy: false,
     groupStatusFilter: "active", repoFilter: "", datePreset: "all", dateFrom: "", dateTo: "", groupSearch: "",
-    editingNotesGroupId: "", notesBusy: false, expandedDoneGroups: {}
+    editingNotesGroupId: "", notesBusy: false, expandedDoneGroups: {},
+    selectedGroupId: null, taskNotesBusy: false, groupDetailNotesBusy: false
   };
 
   function byId(id) {
@@ -328,6 +329,7 @@
       void loadBoardIssues(seq);
       void loadBoardRuntime(seq);
       if (state.selectedTaskId) { void refreshDrawer(state.selectedTaskId, true); }
+      if (state.selectedGroupId) { void refreshGroupDrawer(state.selectedGroupId, true); }
     } catch (err) {
       if (seq !== requestSeq.board) { return; }
       showNotice("board-error", "看板加载失败：" + err.message, "error");
@@ -669,8 +671,10 @@
       <header class="group-head">
         <div>
           <div class="group-title">
-            <span class="group-id">${escapeHtml(group.group_id)}</span>
-            <h2>${escapeHtml(group.title || group.group_id)}</h2>
+            <button class="group-title-link" type="button" data-open-group="${escapeHtml(group.group_id)}" title="点击查看任务组详情">
+              <span class="group-id">${escapeHtml(group.group_id)}</span>
+              <h2>${escapeHtml(group.title || group.group_id)}</h2>
+            </button>
             <span class="status-badge status-${escapeHtml(status === "done" ? "done" : status === "running" ? "in-progress" : "staged")}">${escapeHtml(GROUP_STATUS_LABELS[status] || status)}</span>
             <span class="dispatch-badge dispatch-${escapeHtml(mode)}">${escapeHtml(dispatchModeLabel(mode))}</span>
           </div>
@@ -685,6 +689,7 @@
         </div>
         <div class="group-actions">
           <span class="group-count">${tasks.length} 个任务</span>
+          <button class="btn btn-sm" type="button" data-open-group="${escapeHtml(group.group_id)}">详情</button>
           ${dispatchButton}
           ${deleteButton}
           ${collapseButton}
@@ -766,13 +771,16 @@
 
   function openDrawer(taskId) {
     if (!taskId) { return; }
+    closeGroupDrawer(true);
     state.selectedTaskId = taskId;
     byId("drawer-backdrop").classList.remove("hidden");
     byId("drawer").classList.add("open");
     byId("drawer").setAttribute("aria-hidden", "false");
     document.body.classList.add("no-scroll");
+    byId("detail-overview").innerHTML = `<p class="muted">加载中…</p>`;
     byId("detail-summary").innerHTML = `<p class="muted">加载中…</p>`;
     byId("detail-actions").classList.add("hidden");
+    byId("detail-task-md").innerHTML = `<p class="muted">加载中…</p>`;
     byId("detail-message").innerHTML = `<p class="muted">加载中…</p>`;
     byId("detail-issues").innerHTML = `<p class="muted">加载中…</p>`;
     byId("detail-runtime").innerHTML = `<p class="muted">加载中…</p>`;
@@ -784,14 +792,152 @@
     void refreshDrawer(taskId, false);
   }
 
-  function closeDrawer() {
+  function closeDrawer(keepBackdrop) {
     state.selectedTaskId = null;
     state.drawerTask = null;
     state.drawerGroup = null;
-    byId("drawer-backdrop").classList.add("hidden");
     byId("drawer").classList.remove("open");
     byId("drawer").setAttribute("aria-hidden", "true");
-    document.body.classList.remove("no-scroll");
+    if (!keepBackdrop && !state.selectedGroupId) {
+      byId("drawer-backdrop").classList.add("hidden");
+      document.body.classList.remove("no-scroll");
+    }
+  }
+
+  function openGroupDrawer(groupId) {
+    if (!groupId) { return; }
+    closeDrawer(true);
+    state.selectedGroupId = groupId;
+    byId("drawer-backdrop").classList.remove("hidden");
+    byId("group-drawer").classList.add("open");
+    byId("group-drawer").setAttribute("aria-hidden", "false");
+    document.body.classList.add("no-scroll");
+    byId("group-detail-overview").innerHTML = `<p class="muted">加载中…</p>`;
+    byId("group-detail-tasks").innerHTML = `<p class="muted">加载中…</p>`;
+    byId("group-detail-manifest").innerHTML = `<p class="muted">加载中…</p>`;
+    void refreshGroupDrawer(groupId, false);
+  }
+
+  function closeGroupDrawer(keepBackdrop) {
+    state.selectedGroupId = null;
+    byId("group-drawer").classList.remove("open");
+    byId("group-drawer").setAttribute("aria-hidden", "true");
+    if (!keepBackdrop && !state.selectedTaskId) {
+      byId("drawer-backdrop").classList.add("hidden");
+      document.body.classList.remove("no-scroll");
+    }
+  }
+
+  async function refreshGroupDrawer(groupId, silent) {
+    var seq = ++requestSeq.groupDrawer;
+    try {
+      var detail = await api("/api/v1/groups/" + encodeURIComponent(groupId) + "/detail");
+      if (seq !== requestSeq.groupDrawer || state.selectedGroupId !== groupId) { return; }
+      if (!detail || !detail.group) {
+        throw new Error("任务组详情响应异常");
+      }
+      renderGroupDrawer(detail.group, detail.tasks || [], detail.overview || {}, detail.manifest || null);
+    } catch (err) {
+      if (seq !== requestSeq.groupDrawer || state.selectedGroupId !== groupId) { return; }
+      byId("group-detail-overview").innerHTML = `<div class="notice error">任务组详情加载失败：${escapeHtml(err.message)}</div>`;
+      if (!silent) { showToast("任务组详情加载失败：" + err.message, "error"); }
+    }
+  }
+
+  function renderGroupDrawer(group, tasks, overview, manifest) {
+    var status = String(group.status || "staged");
+    var ymd = groupDateYMD(group);
+    byId("group-drawer-title").textContent = (group.group_id || "任务组") + " · " + (group.title || "");
+    byId("group-detail-overview").innerHTML = `
+      <div class="overview-header">
+        <div>
+          <div class="overview-name-row">
+            <span class="group-id">${escapeHtml(group.group_id)}</span>
+            <h3 class="overview-name">${escapeHtml(group.title || group.group_id)}</h3>
+            <span class="status-badge status-${escapeHtml(status === "done" ? "done" : status === "running" ? "in-progress" : "staged")}">${escapeHtml(GROUP_STATUS_LABELS[status] || status)}</span>
+          </div>
+          <p class="hint">标题建组后锁定不可修改 · 日期 ${escapeHtml(ymd || "—")} · 工作区 <code>${escapeHtml(group.repo_path || "—")}</code> · Base <code>${escapeHtml(group.base_commit || "—")}</code> · 集成枝 <code>${escapeHtml(group.integration_branch || "—")}</code></p>
+        </div>
+      </div>
+      <div class="overview-fields">
+        <div class="overview-field">
+          <span class="overview-label">🎯 具体目的</span>
+          <div class="overview-value">${escapeHtml(overview.purpose || group.title || "（暂无）")}</div>
+        </div>
+        <div class="overview-field">
+          <span class="overview-label">🏁 要达成的目标</span>
+          <div class="overview-value">${escapeHtml(overview.goal || group.title || "（暂无）")}</div>
+        </div>
+        <div class="overview-field">
+          <span class="overview-label">🌊 影响面评估</span>
+          <div class="overview-value">${escapeHtml(overview.impact_scope || "（暂无）")}</div>
+        </div>
+      </div>
+      <div class="overview-notes-box">
+        <label class="overview-label" for="group-detail-notes-input">📝 人类备注（可在此直接修改）</label>
+        <textarea id="group-detail-notes-input" class="notes-textarea" rows="3" placeholder="记录给人类查看的说明、排期或注意点（留空保存可清空；标题不可改）">${escapeHtml(group.notes || "")}</textarea>
+        <div class="form-actions">
+          <button id="group-detail-notes-save" class="btn btn-primary btn-sm" type="button" data-group-notes-save="${escapeHtml(group.group_id)}">保存备注</button>
+          ${status === "staged" ? `<button class="btn btn-danger btn-sm" type="button" data-group-detail-delete="${escapeHtml(group.group_id)}">删除暂存组</button>` : ""}
+        </div>
+      </div>
+    `;
+    var taskRows = tasks.length ? tasks.map(function (t) {
+      var cls = statusClass(t.status);
+      var tNotes = String(t.notes || "").trim();
+      return `<button type="button" class="group-task-link" data-jump-task="${escapeHtml(t.task_id)}">
+        <span class="task-id">${escapeHtml(t.task_id)}</span>
+        <span class="group-task-link-body">
+          <strong>${escapeHtml(t.title || t.task_id)}</strong>
+          ${tNotes ? `<small class="muted">📝 ${escapeHtml(tNotes)}</small>` : ""}
+        </span>
+        <span class="status-badge status-${cls}">${escapeHtml(statusLabel(t.status))}</span>
+      </button>`;
+    }).join("") : `<p class="muted">该任务组暂无子任务。</p>`;
+    byId("group-detail-tasks").innerHTML = `<h3>组内子任务（${tasks.length} 个 · 点击进入子任务详情）</h3><div class="group-task-list">${taskRows}</div>`;
+    byId("group-detail-manifest").innerHTML = renderPreview(manifest, "暂无 MANIFEST.md");
+  }
+
+  async function saveGroupDetailNotes(groupId, button) {
+    if (!groupId || state.groupDetailNotesBusy) { return; }
+    var input = byId("group-detail-notes-input");
+    var notes = input ? input.value : "";
+    state.groupDetailNotesBusy = true;
+    setBusy(button, true);
+    try {
+      await api("/api/v1/groups/" + encodeURIComponent(groupId) + "/notes", {
+        method: "PATCH",
+        body: { notes: notes }
+      });
+      showToast("已保存任务组 " + groupId + " 备注", "ok");
+      await Promise.all([loadBoard(), refreshGroupDrawer(groupId, true)]);
+    } catch (err) {
+      showToast("保存备注失败：" + err.message, "error");
+    } finally {
+      state.groupDetailNotesBusy = false;
+      setBusy(button, false);
+    }
+  }
+
+  async function saveTaskDetailNotes(taskId, button) {
+    if (!taskId || state.taskNotesBusy) { return; }
+    var input = byId("task-detail-notes-input");
+    var notes = input ? input.value : "";
+    state.taskNotesBusy = true;
+    setBusy(button, true);
+    try {
+      await api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/notes", {
+        method: "PATCH",
+        body: { notes: notes }
+      });
+      showToast("已保存任务 " + taskId + " 备注", "ok");
+      await Promise.all([loadBoard(), refreshDrawer(taskId, true)]);
+    } catch (err) {
+      showToast("保存任务备注失败：" + err.message, "error");
+    } finally {
+      state.taskNotesBusy = false;
+      setBusy(button, false);
+    }
   }
 
   async function refreshDrawer(taskId, silent) {
@@ -840,6 +986,42 @@
     var baseValue = effectiveBase(task, group) || "—";
     var mergeValue = String(task.merge_commit || detail.merge_commit || "").trim();
     var issueCount = openIssues(detail.issues).length;
+    var overview = detail.overview || {};
+    var taskNotes = String(task.notes || "");
+    byId("detail-overview").innerHTML = `
+      <div class="overview-header">
+        <div>
+          <div class="overview-name-row">
+            <span class="task-id">${escapeHtml(task.task_id)}</span>
+            <h3 class="overview-name">${escapeHtml(task.title || task.task_id)}</h3>
+            <span class="status-badge status-${statusClass(task.status)}">${escapeHtml(statusLabel(task.status))}</span>
+          </div>
+          <p class="hint">任务名锁定不可修改 · 所属组 <code>${escapeHtml(task.group_id || "—")}</code></p>
+        </div>
+        ${task.group_id ? `<button class="btn btn-ghost btn-sm" type="button" data-open-group-from-task="${escapeHtml(task.group_id)}">查看任务组详情</button>` : ""}
+      </div>
+      <div class="overview-fields">
+        <div class="overview-field">
+          <span class="overview-label">🎯 具体目的</span>
+          <div class="overview-value">${escapeHtml(overview.purpose || task.title || "（暂无）")}</div>
+        </div>
+        <div class="overview-field">
+          <span class="overview-label">🏁 要达成的目标</span>
+          <div class="overview-value">${escapeHtml(overview.goal || task.title || "（暂无）")}</div>
+        </div>
+        <div class="overview-field">
+          <span class="overview-label">🌊 影响面有多大</span>
+          <div class="overview-value">${escapeHtml(overview.impact_scope || "（暂无）")}</div>
+        </div>
+      </div>
+      <div class="overview-notes-box">
+        <label class="overview-label" for="task-detail-notes-input">📝 任务备注（可在此直接修改）</label>
+        <textarea id="task-detail-notes-input" class="notes-textarea" rows="2" placeholder="记录给人类查看的备注（留空保存可清空；任务名不可改）">${escapeHtml(taskNotes)}</textarea>
+        <div class="form-actions">
+          <button id="task-detail-notes-save" class="btn btn-primary btn-sm" type="button" data-task-notes-save="${escapeHtml(task.task_id)}">保存任务备注</button>
+        </div>
+      </div>
+    `;
     byId("detail-summary").innerHTML = `
       <div class="detail-grid">
         ${renderDetailItem("Task ID", `<code>${escapeHtml(task.task_id)}</code>`)}
@@ -864,6 +1046,7 @@
     renderQuestionsSection(task, questionList);
     byId("detail-timeline").innerHTML = renderTimeline(detail.events);
     byId("detail-approvals").innerHTML = renderApprovals(detail.approvals);
+    byId("detail-task-md").innerHTML = renderPreview(detail.task_md, "暂无 TASK.md");
     byId("detail-patch").innerHTML = renderPreview(detail.patch, "暂无 PATCH.md");
     byId("detail-report").innerHTML = renderPreview(detail.delivery_report, "暂无 delivery_report.md");
   }
@@ -1777,6 +1960,11 @@
         renderBoard();
         return;
       }
+      var openGroupBtn = event.target.closest("[data-open-group]");
+      if (openGroupBtn) {
+        openGroupDrawer(openGroupBtn.getAttribute("data-open-group"));
+        return;
+      }
       var card = event.target.closest(".task-card");
       if (card) { openDrawer(card.getAttribute("data-task-id")); }
     });
@@ -1788,10 +1976,49 @@
         openDrawer(card.getAttribute("data-task-id"));
       }
     });
-    byId("drawer-close").addEventListener("click", closeDrawer);
-    byId("drawer-backdrop").addEventListener("click", closeDrawer);
+    byId("drawer-close").addEventListener("click", function () { closeDrawer(false); });
+    byId("group-drawer-close").addEventListener("click", function () { closeGroupDrawer(false); });
+    byId("drawer-backdrop").addEventListener("click", function () {
+      closeDrawer(false);
+      closeGroupDrawer(false);
+    });
     document.addEventListener("keydown", function (event) {
-      if (event.key === "Escape" && state.selectedTaskId) { closeDrawer(); }
+      if (event.key === "Escape") {
+        if (state.selectedTaskId) { closeDrawer(false); }
+        if (state.selectedGroupId) { closeGroupDrawer(false); }
+      }
+    });
+    byId("detail-overview").addEventListener("click", function (event) {
+      var saveBtn = event.target.closest("button[data-task-notes-save]");
+      if (saveBtn) {
+        void saveTaskDetailNotes(saveBtn.getAttribute("data-task-notes-save"), saveBtn);
+        return;
+      }
+      var jumpGroupBtn = event.target.closest("button[data-open-group-from-task]");
+      if (jumpGroupBtn) {
+        openGroupDrawer(jumpGroupBtn.getAttribute("data-open-group-from-task"));
+      }
+    });
+    byId("group-drawer-content").addEventListener("click", function (event) {
+      var saveBtn = event.target.closest("button[data-group-notes-save]");
+      if (saveBtn) {
+        void saveGroupDetailNotes(saveBtn.getAttribute("data-group-notes-save"), saveBtn);
+        return;
+      }
+      var delBtn = event.target.closest("button[data-group-detail-delete]");
+      if (delBtn) {
+        var gid = delBtn.getAttribute("data-group-detail-delete");
+        void deleteStagedGroup(gid, delBtn).then(function () {
+          if (!state.groups.some(function (g) { return g.group_id === gid; })) {
+            closeGroupDrawer(false);
+          }
+        });
+        return;
+      }
+      var jumpTaskBtn = event.target.closest("button[data-jump-task]");
+      if (jumpTaskBtn) {
+        openDrawer(jumpTaskBtn.getAttribute("data-jump-task"));
+      }
     });
     byId("detail-actions").addEventListener("click", async function (event) {
       var button = event.target.closest("button[data-drawer-action]");

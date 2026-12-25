@@ -9,7 +9,7 @@ import (
 	"github.com/744855705/agent-taskhub/core/internal/model"
 )
 
-const taskColumns = `task_id, group_id, title, task_dir, status, worktree_path, branch_name,
+const taskColumns = `task_id, group_id, title, notes, purpose, goal, impact_scope, task_dir, status, worktree_path, branch_name,
 	executor, session_id, plan_rev, approval_id, approved_scope_json, patch_path,
 	delivery_report_path, reject_count, rework_count, max_rejects, max_reworks,
 	last_seq, escalation_reason, effective_base_commit, merge_commit, report_rev,
@@ -23,7 +23,7 @@ type rowScanner interface {
 // scanTask 按 taskColumns 的顺序解出一行任务；DependsOn 由调用方补全。
 func scanTask(sc rowScanner) (*model.Task, error) {
 	var t model.Task
-	err := sc.Scan(&t.TaskID, &t.GroupID, &t.Title, &t.TaskDir, &t.Status,
+	err := sc.Scan(&t.TaskID, &t.GroupID, &t.Title, &t.Notes, &t.Purpose, &t.Goal, &t.ImpactScope, &t.TaskDir, &t.Status,
 		&t.WorktreePath, &t.BranchName, &t.Executor, &t.SessionID, &t.PlanRev,
 		&t.ApprovalID, &t.ApprovedScopeJSON, &t.PatchPath, &t.DeliveryReportPath,
 		&t.RejectCount, &t.ReworkCount, &t.MaxRejects, &t.MaxReworks,
@@ -76,17 +76,17 @@ func getTaskTx(ctx context.Context, tx *sql.Tx, taskID string) (*model.Task, err
 	return t, nil
 }
 
-// updateTaskTx 把任务快照整体写回（只更新可变列，主键与创建时间不动）。
+// updateTaskTx 把任务快照整体写回（严禁改 title，保留主键与创建时间不动）。
 func updateTaskTx(ctx context.Context, tx *sql.Tx, t *model.Task) error {
 	_, err := tx.ExecContext(ctx, `UPDATE tasks SET
-		  group_id = ?, title = ?, task_dir = ?, status = ?, worktree_path = ?,
+		  group_id = ?, notes = ?, purpose = ?, goal = ?, impact_scope = ?, task_dir = ?, status = ?, worktree_path = ?,
 		  branch_name = ?, executor = ?, session_id = ?, plan_rev = ?, approval_id = ?,
 		  approved_scope_json = ?, patch_path = ?, delivery_report_path = ?,
 		  reject_count = ?, rework_count = ?, max_rejects = ?, max_reworks = ?,
 		  last_seq = ?, escalation_reason = ?, effective_base_commit = ?,
 		  merge_commit = ?, report_rev = ?, updated_at = ?
 		WHERE task_id = ?`,
-		t.GroupID, t.Title, t.TaskDir, string(t.Status), t.WorktreePath,
+		t.GroupID, t.Notes, t.Purpose, t.Goal, t.ImpactScope, t.TaskDir, string(t.Status), t.WorktreePath,
 		t.BranchName, t.Executor, t.SessionID, t.PlanRev, t.ApprovalID,
 		t.ApprovedScopeJSON, t.PatchPath, t.DeliveryReportPath,
 		t.RejectCount, t.ReworkCount, t.MaxRejects, t.MaxReworks,
@@ -123,10 +123,10 @@ func appendEventTx(ctx context.Context, tx *sql.Tx, groupID, taskID, eventType, 
 func getGroupTx(ctx context.Context, tx *sql.Tx, groupID string) (*model.Group, error) {
 	var g model.Group
 	err := tx.QueryRowContext(ctx,
-		`SELECT group_id, repo_path, base_commit, integration_branch, title, notes, manifest_path, status, dispatch_mode, created_at, updated_at
+		`SELECT group_id, repo_path, base_commit, integration_branch, title, notes, purpose, goal, impact_scope, manifest_path, status, dispatch_mode, created_at, updated_at
 		 FROM groups WHERE group_id = ?`, groupID).
 		Scan(&g.GroupID, &g.RepoPath, &g.BaseCommit, &g.IntegrationBranch, &g.Title,
-			&g.Notes, &g.ManifestPath, &g.Status, &g.DispatchMode, &g.CreatedAt, &g.UpdatedAt)
+			&g.Notes, &g.Purpose, &g.Goal, &g.ImpactScope, &g.ManifestPath, &g.Status, &g.DispatchMode, &g.CreatedAt, &g.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("%w: group %s", model.ErrNotFound, groupID)
