@@ -18,7 +18,8 @@ import process from 'node:process';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_SERVER_URL } from '../../../packages/taskhub-executor-sdk/src/index.js';
-import { resolveTokenPath, startCodexBridge } from '../src/index.js';
+import { createCodexAdapter, resolveTokenPath, startCodexBridge } from '../src/index.js';
+import { launchCodexApp } from '../src/app-launcher.js';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const SUBCOMMANDS = new Set(['up', 'down', 'status', 'run']);
@@ -42,6 +43,9 @@ Options:
   --codex-bin <path>         Codex CLI binary (default: "codex")
   --approval-policy <policy> Codex approvalPolicy for thread/start (default: "never")
   --sandbox <mode>           Codex sandbox mode for thread/start (default: "danger-full-access")
+  --launch-app               Optionally open Codex desktop app if not already running (default: off)
+  --app-cmd <cmd>            Custom desktop app command used when --launch-app is set
+  --no-preflight             Skip startup codex app-server initialize check before registering online
   --dry-run                  Print resolved JSON options and exit without connecting
   -h, --help                 Show this help message
 `;
@@ -173,6 +177,9 @@ function parseArgs(argv) {
     codexBin: 'codex',
     approvalPolicy: 'never',
     sandbox: 'danger-full-access',
+    launchApp: false,
+    appCmd: '',
+    preflight: true,
     dryRun: false,
     help: false,
     internalDaemon: false,
@@ -228,6 +235,15 @@ function parseArgs(argv) {
       case '--sandbox':
         opts.sandbox = nextValue();
         break;
+      case '--launch-app':
+        opts.launchApp = true;
+        break;
+      case '--app-cmd':
+        opts.appCmd = nextValue();
+        break;
+      case '--no-preflight':
+        opts.preflight = false;
+        break;
       default:
         throw new Error(`unknown option: ${arg}`);
     }
@@ -281,8 +297,12 @@ async function handleUp(opts, resolvedTokenPath) {
     '--approval-policy', opts.approvalPolicy,
     '--sandbox', opts.sandbox,
   ];
+  if (opts.launchApp) childArgs.push('--launch-app');
+  if (opts.appCmd) childArgs.push('--app-cmd', opts.appCmd);
+  if (!opts.preflight) childArgs.push('--no-preflight');
   const child = spawn(process.execPath, childArgs, {
     detached: true,
+    windowsHide: true,
     stdio: ['ignore', logFd, logFd],
     env: process.env,
   });
@@ -298,18 +318,32 @@ async function handleUp(opts, resolvedTokenPath) {
     codex_bin: opts.codexBin,
     approval_policy: opts.approvalPolicy,
     sandbox: opts.sandbox,
+    launch_app: opts.launchApp,
+    app_cmd: opts.appCmd,
+    preflight: opts.preflight,
     log_file: logFile,
     started_at: new Date().toISOString(),
   };
   writeDaemonState(stateFile, state);
 
-  await sleep(350);
-  if (!isPidAlive(child.pid)) {
-    removeDaemonState(stateFile, child.pid);
-    process.stderr.write(`error: codex-taskhub-bridge daemon exited early; see log: ${logFile}\n`);
-    process.exit(1);
+  const deadline = Date.now() + 8000;
+  let reg = null;
+  while (Date.now() < deadline) {
+    await sleep(150);
+    if (!isPidAlive(child.pid)) {
+      removeDaemonState(stateFile, child.pid);
+      let tail = '';
+      try {
+        const raw = fs.readFileSync(logFile, 'utf8').trim();
+        const lines = raw.split(/\r?\n/);
+        tail = lines.slice(-10).join('\n');
+      } catch { /* ignore */ }
+      process.stderr.write(`error: codex-taskhub-bridge daemon exited early (preflight or startup failed); see log: ${logFile}\n${tail ? `${tail}\n` : ''}`);
+      process.exit(1);
+    }
+    reg = await fetchRegisteredStatus(opts.serverUrl, resolvedTokenPath, opts.executorId);
+    if (reg === 'online') break;
   }
-  const reg = await fetchRegisteredStatus(opts.serverUrl, resolvedTokenPath, opts.executorId);
   process.stdout.write(`${JSON.stringify({
     ok: true,
     started: true,
@@ -415,6 +449,9 @@ async function main() {
       codex_bin: opts.codexBin,
       approval_policy: opts.approvalPolicy,
       sandbox: opts.sandbox,
+      launch_app: opts.launchApp,
+      app_cmd: opts.appCmd,
+      preflight: opts.preflight,
       state_file: stateFile,
       log_file: logFile,
     }, null, 2)}\n`);
@@ -457,7 +494,33 @@ async function main() {
     debug: () => {},
   };
 
+  const adapter = createCodexAdapter({
+    executorId: opts.executorId,
+    displayName: opts.displayName,
+    codexBin: opts.codexBin,
+    approvalPolicy: opts.approvalPolicy,
+    sandbox: opts.sandbox,
+    logger,
+  });
+
+  if (opts.preflight) {
+    try {
+      const probe = await adapter.preflight();
+      logger.info(`[codex-taskhub-bridge] preflight ok (${probe.userAgent || opts.codexBin})`);
+    } catch (err) {
+      logger.error(`[codex-taskhub-bridge] preflight failed (${err instanceof Error ? err.message : String(err)}); refusing to register online`);
+      await adapter.dispose();
+      if (opts.internalDaemon) removeDaemonState(stateFile, process.pid);
+      process.exit(1);
+    }
+  }
+
+  if (opts.launchApp) {
+    launchCodexApp({ appCmd: opts.appCmd, logger });
+  }
+
   const bridge = startCodexBridge({
+    adapter,
     executorId: opts.executorId,
     displayName: opts.displayName,
     serverUrl: opts.serverUrl,

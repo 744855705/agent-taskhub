@@ -114,6 +114,7 @@ class CodexExecutorAdapter {
     this._emitters = new Set();
     this._client = null;
     this._clientPromise = null;
+    this._initResult = null;
     this._unsubscribeNotifications = null;
     this._unsubscribeClose = null;
     this._disposePromise = null;
@@ -134,10 +135,24 @@ class CodexExecutorAdapter {
     }
   }
 
+  async preflight() {
+    await this._ensureClient();
+    const res = this._initResult && typeof this._initResult === 'object' ? this._initResult : {};
+    return {
+      ok: true,
+      userAgent: readString(res.userAgent) ?? null,
+      codexHome: readString(res.codexHome) ?? null,
+    };
+  }
+
   async createSession(req) {
     const worktreePath = readString(req?.worktreePath);
     const repoPath = readString(req?.repoPath);
-    const cwd = worktreePath ?? repoPath;
+    // Anchor thread cwd to the main workspace repoPath (matching dsh-taskhub-bridge)
+    // so Codex Desktop App (`project_roots` exact cwd match) and `codex resume`
+    // display TaskHub-spawned sessions under the user's project. Code edits still
+    // run inside worktreePath per the TaskHub prompt.
+    const cwd = repoPath ?? worktreePath;
     if (!cwd) throw new Error('codex-taskhub-bridge: worktreePath or repoPath is required');
     const prompt = typeof req?.prompt === 'string' ? req.prompt : '';
     const client = await this._ensureClient();
@@ -337,12 +352,14 @@ class CodexExecutorAdapter {
         if (typeof client.onClose === 'function') {
           this._unsubscribeClose = client.onClose((err) => this._handleClientClose(err));
         }
+        let initResult = null;
         if (typeof client.initialize === 'function') {
-          await client.initialize(this._config.clientInfo);
+          initResult = await client.initialize(this._config.clientInfo);
         } else {
-          await client.request('initialize', { clientInfo: this._config.clientInfo });
+          initResult = await client.request('initialize', { clientInfo: this._config.clientInfo });
           await client.notify('initialized');
         }
+        this._initResult = initResult;
         return client;
       } catch (err) {
         this._client = null;
@@ -386,6 +403,7 @@ class CodexExecutorAdapter {
     }
     this._client = null;
     this._clientPromise = null;
+    this._initResult = null;
     for (const state of this._sessions.values()) this._resolveWaiters(state, null);
   }
 

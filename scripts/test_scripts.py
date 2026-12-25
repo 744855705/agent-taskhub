@@ -291,6 +291,14 @@ class InstallScriptTests(unittest.TestCase):
             self.assertFalse((fake_home / ".codex" / "skills" / "taskhub").exists())
             self.assertFalse((fake_home / ".dsh" / "skills" / "taskhub-architect").exists())
 
+    def test_windows_powershell_installers_parity(self) -> None:
+        ps_install = (REPO_ROOT / "scripts" / "install.ps1").read_text(encoding="utf-8")
+        ps_exec = (REPO_ROOT / "scripts" / "install-executors.ps1").read_text(encoding="utf-8")
+        for token in ("-Architects", "-Executors", "-WithCodexBridge", "architect-kit\\adapters", "install-executors.ps1"):
+            self.assertIn(token, ps_install)
+        for token in ("codex-taskhub-bridge.cmd", ".codex\\skills\\taskhub-executor", ".dsh\\skills\\taskhub", "dsh", "codex"):
+            self.assertIn(token, ps_exec)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

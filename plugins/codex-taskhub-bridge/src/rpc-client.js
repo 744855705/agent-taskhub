@@ -5,6 +5,8 @@
  * JSON object per line. This client supports an injected in-memory transport
  * ({ stdin, stdout, kill }) for offline tests or spawns a real child process.
  */
+import fs from 'node:fs';
+import path from 'node:path';
 import { spawn as spawnChildProcess } from 'node:child_process';
 
 const DEFAULT_COMMAND = 'codex';
@@ -57,10 +59,13 @@ export function createCodexRpcClient(options = {}) {
       transport = config.transport;
     } else {
       try {
-        child = spawnChildProcess(config.command, config.args, {
+        const target = resolveSpawnTarget(config.command, config.args, process.platform, config.env);
+        child = spawnChildProcess(target.command, target.args, {
           stdio: ['pipe', 'pipe', 'pipe'],
           cwd: config.cwd,
           env: config.env,
+          shell: target.shell,
+          windowsHide: true,
         });
       } catch (err) {
         handleTransportClosed(err);
@@ -491,4 +496,38 @@ function createLogger(logger) {
     debug: (message) => emit('debug', message),
     error: (message) => emit('error', message),
   };
+}
+
+/**
+ * Resolve cross-platform spawn command/args, handling Windows `.cmd`/`.bat` shims
+ * (such as npm-installed `codex.cmd`) without breaking POSIX direct exec.
+ */
+export function resolveSpawnTarget(command, args = [], platform = process.platform, env = process.env, existsSync = fs.existsSync) {
+  const cmd = String(command || '').trim() || DEFAULT_COMMAND;
+  const argv = Array.isArray(args) ? args.map((a) => String(a)) : [];
+  if (platform !== 'win32') {
+    return { command: cmd, args: argv, shell: false };
+  }
+  const lower = cmd.toLowerCase();
+  if (lower.endsWith('.cmd') || lower.endsWith('.bat')) {
+    return { command: cmd, args: argv, shell: true };
+  }
+  if (lower.endsWith('.exe') || lower.endsWith('.com')) {
+    return { command: cmd, args: argv, shell: false };
+  }
+  const hasSep = cmd.includes('\\') || cmd.includes('/');
+  if (!hasSep) {
+    const pathVar = env?.PATH || env?.Path || '';
+    const dirs = pathVar.split(';').map((d) => d.trim()).filter(Boolean);
+    for (const dir of dirs) {
+      const exe = path.win32.join(dir, `${cmd}.exe`);
+      if (existsSync(exe)) return { command: exe, args: argv, shell: false };
+      const cmdFile = path.win32.join(dir, `${cmd}.cmd`);
+      if (existsSync(cmdFile)) return { command: cmdFile, args: argv, shell: true };
+      const batFile = path.win32.join(dir, `${cmd}.bat`);
+      if (existsSync(batFile)) return { command: batFile, args: argv, shell: true };
+    }
+    return { command: cmd, args: argv, shell: true };
+  }
+  return { command: cmd, args: argv, shell: false };
 }

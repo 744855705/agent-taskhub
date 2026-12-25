@@ -14,8 +14,9 @@ import { PassThrough } from 'node:stream';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { createCodexRpcClient } from '../src/rpc-client.js';
+import { createCodexRpcClient, resolveSpawnTarget } from '../src/rpc-client.js';
 import { createCodexAdapter, startCodexBridge } from '../src/index.js';
+import { resolveAppLaunchCandidates } from '../src/app-launcher.js';
 import { validateAdapter } from '../../../packages/taskhub-executor-sdk/src/index.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -408,7 +409,7 @@ test('adapter: createSession maps initialize/thread/start/turn/start and steer/i
   assert.equal(init.params.clientInfo.title, 'Codex TaskHub Bridge');
   assert.equal(typeof init.params.clientInfo.version, 'string');
   const threadStart = mock.received.find((message) => message.method === 'thread/start');
-  assert.deepEqual(threadStart.params, { cwd: '/tmp/repo/.worktrees/T04', approvalPolicy: 'on-request', sandbox: 'danger-full-access' });
+  assert.deepEqual(threadStart.params, { cwd: '/tmp/repo', approvalPolicy: 'on-request', sandbox: 'danger-full-access' });
   const turnStart = mock.received.find((message) => message.method === 'turn/start');
   assert.deepEqual(turnStart.params, { threadId: 'thr_test_1', input: [{ type: 'text', text: 'implement feature' }] });
   assert.ok(events.some((event) => event.type === 'status' && event.status === 'running'));
@@ -558,10 +559,10 @@ test('startCodexBridge: launch, steer, interrupt wake, cancel, telemetry and dis
 test('CLI: --help exits 0, --dry-run prints resolved options, and invalid flags fail', () => {
   const help = spawnSync(process.execPath, [BIN, '--help'], { encoding: 'utf8' });
   assert.equal(help.status, 0, help.stderr);
-  for (const flag of ['--executor-id', '--display-name', '--server-url', '--token-path', '--codex-bin', '--approval-policy', '--sandbox', '--dry-run', '--help']) {
+  for (const flag of ['--executor-id', '--display-name', '--server-url', '--token-path', '--codex-bin', '--approval-policy', '--sandbox', '--launch-app', '--app-cmd', '--no-preflight', '--dry-run', '--help']) {
     assert.ok(help.stdout.includes(flag), 'help should document ' + flag);
   }
-  const dry = spawnSync(process.execPath, [BIN, '--dry-run', '--executor-id', 'codex-test', '--display-name', 'Test Codex', '--server-url', 'http://127.0.0.1:9999', '--token-path', '/tmp/codex-token', '--codex-bin', '/tmp/fake-codex', '--approval-policy', 'on-request', '--sandbox', 'workspace-write'], { encoding: 'utf8' });
+  const dry = spawnSync(process.execPath, [BIN, '--dry-run', '--executor-id', 'codex-test', '--display-name', 'Test Codex', '--server-url', 'http://127.0.0.1:9999', '--token-path', '/tmp/codex-token', '--codex-bin', '/tmp/fake-codex', '--approval-policy', 'on-request', '--sandbox', 'workspace-write', '--launch-app', '--app-cmd', '/opt/Codex'], { encoding: 'utf8' });
   assert.equal(dry.status, 0, dry.stderr);
   const parsed = JSON.parse(dry.stdout);
   assert.equal(parsed.ok, true);
@@ -573,6 +574,9 @@ test('CLI: --help exits 0, --dry-run prints resolved options, and invalid flags 
   assert.equal(parsed.codex_bin, '/tmp/fake-codex');
   assert.equal(parsed.approval_policy, 'on-request');
   assert.equal(parsed.sandbox, 'workspace-write');
+  assert.equal(parsed.launch_app, true);
+  assert.equal(parsed.app_cmd, '/opt/Codex');
+  assert.equal(parsed.preflight, true);
   const unknown = spawnSync(process.execPath, [BIN, '--unknown'], { encoding: 'utf8' });
   assert.equal(unknown.status, 2);
   assert.match(unknown.stderr, /unknown option/);
@@ -634,7 +638,37 @@ test('adapter: default codexBin spawns app-server stdio and respawns cleanly aft
   await adapter.dispose();
 });
 
-test('CLI daemon: up -> status -> down manages detached process and registers with TaskHub', { skip: process.platform === 'win32' }, async (t) => {
+test('cross-platform: resolveSpawnTarget and resolveAppLaunchCandidates cover win32/darwin/linux', () => {
+  assert.deepEqual(resolveSpawnTarget('codex', ['app-server'], 'linux'), { command: 'codex', args: ['app-server'], shell: false });
+  assert.deepEqual(resolveSpawnTarget('codex', ['app-server'], 'darwin'), { command: 'codex', args: ['app-server'], shell: false });
+  const winCmd = resolveSpawnTarget('codex', ['app-server'], 'win32', { PATH: 'C:\\npm' }, (p) => p === 'C:\\npm\\codex.cmd');
+  assert.deepEqual(winCmd, { command: 'C:\\npm\\codex.cmd', args: ['app-server'], shell: true });
+  const winExe = resolveSpawnTarget('codex', ['app-server'], 'win32', { PATH: 'C:\\bin' }, (p) => p === 'C:\\bin\\codex.exe');
+  assert.deepEqual(winExe, { command: 'C:\\bin\\codex.exe', args: ['app-server'], shell: false });
+
+  const macPlan = resolveAppLaunchCandidates({ platform: 'darwin' });
+  assert.equal(macPlan[0].command, 'open');
+  assert.deepEqual(macPlan[0].args, ['-a', 'Codex']);
+
+  const winPlan = resolveAppLaunchCandidates({
+    platform: 'win32',
+    env: { LOCALAPPDATA: 'C:\\Users\\demo\\AppData\\Local' },
+    existsSync: (p) => p.endsWith('\\Programs\\Codex\\Codex.exe'),
+  });
+  assert.equal(winPlan[0].command, 'C:\\Users\\demo\\AppData\\Local\\Programs\\Codex\\Codex.exe');
+
+  const linuxPlan = resolveAppLaunchCandidates({
+    platform: 'linux',
+    existsSync: (p) => p === '/usr/lib/chatgpt/ChatGPT',
+  });
+  assert.equal(linuxPlan[0].command, '/usr/lib/chatgpt/ChatGPT');
+
+  const customPlan = resolveAppLaunchCandidates({ platform: 'linux', appCmd: '/custom/codex-gui' });
+  assert.equal(customPlan[0].command, '/custom/codex-gui');
+  assert.equal(customPlan[0].shell, true);
+});
+
+test('CLI daemon: up fails fast without registering online when codex preflight fails', { skip: process.platform === 'win32' }, async (t) => {
   const dir = createTempDir(t);
   const home = path.join(dir, 'taskhub-home');
   fs.mkdirSync(home, { recursive: true });
@@ -645,9 +679,41 @@ test('CLI daemon: up -> status -> down manages detached process and registers wi
 
   const up = spawnSync(process.execPath, [
     BIN, 'up',
+    '--executor-id', 'codex-bad',
+    '--server-url', server.baseUrl,
+    '--token-path', tokenPath,
+    '--codex-bin', path.join(dir, 'does-not-exist-codex'),
+  ], { encoding: 'utf8', env });
+  assert.notEqual(up.status, 0, 'up must exit non-zero when codex preflight fails');
+  assert.match(up.stderr, /preflight|exited early/i);
+  assert.equal(server.state.registrations.length, 0, 'must never register online if codex preflight fails');
+});
+
+test('CLI daemon: up -> status -> down passes preflight and manages detached process', { skip: process.platform === 'win32' }, async (t) => {
+  const dir = createTempDir(t);
+  const home = path.join(dir, 'taskhub-home');
+  fs.mkdirSync(home, { recursive: true });
+  const tokenPath = path.join(home, 'executor.token');
+  fs.writeFileSync(tokenPath, 'codex-test-token\n', 'utf8');
+  const fakeCodex = path.join(dir, 'fake-codex-ok');
+  fs.writeFileSync(fakeCodex, [
+    '#!/usr/bin/env node',
+    "const rl = require('node:readline').createInterface({ input: process.stdin });",
+    "rl.on('line', (line) => {",
+    "  if (!line.trim()) return;",
+    "  const msg = JSON.parse(line);",
+    "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ id: msg.id, result: { userAgent: 'fake-codex/0.180.0' } }) + '\\n');",
+    '});',
+  ].join('\n'), { mode: 0o755 });
+  const server = await createTaskHubMock(t);
+  const env = { ...process.env, TASKHUB_HOME: home };
+
+  const up = spawnSync(process.execPath, [
+    BIN, 'up',
     '--executor-id', 'codex-bg',
     '--server-url', server.baseUrl,
     '--token-path', tokenPath,
+    '--codex-bin', fakeCodex,
   ], { encoding: 'utf8', env });
   assert.equal(up.status, 0, up.stderr);
   const upData = JSON.parse(up.stdout);

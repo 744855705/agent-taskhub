@@ -126,11 +126,12 @@ bash scripts/install.sh --architects all --executors all
 # 仅单独安装执行器（不重编 Go，不触碰架构师 Skill）
 bash scripts/install-executors.sh --executors dsh,codex
 
-# Codex 执行器后台守护常用命令（安装后位于 ~/.local/bin/codex-taskhub-bridge）
-codex-taskhub-bridge up       # 后台启动并注册为在线执行器 codex
-codex-taskhub-bridge status   # 查看守护进程 PID 与 TaskHub 在线注册状态
-codex-taskhub-bridge down     # 优雅停止后台守护进程
-codex-taskhub-bridge --help   # 查看 --executor-id / --server-url / --approval-policy 等全部参数
+# Codex 执行器后台守护常用命令（安装后位于 ~/.local/bin/codex-taskhub-bridge，三平台一致）
+codex-taskhub-bridge up                 # 先做真实 codex app-server initialize 预检，通过后再注册为在线执行器 codex
+codex-taskhub-bridge up --launch-app    # 可选：启动时顺带拉起 Codex 桌面端（默认不自动拉起，支持手动开启桌面端查看同一工作区对话）
+codex-taskhub-bridge status             # 查看守护进程 PID 与 TaskHub 在线注册状态
+codex-taskhub-bridge down               # 优雅停止后台守护进程
+codex-taskhub-bridge --help             # 查看 --executor-id / --server-url / --approval-policy / --sandbox / --launch-app / --app-cmd 等全部参数
 ```
 
 - 二进制与命令安装位置：`~/.local/bin/taskhub`、`~/.local/bin/codex-taskhub-bridge`。
@@ -140,18 +141,28 @@ codex-taskhub-bridge --help   # 查看 --executor-id / --server-url / --approval
 
 ### 4.2 Windows（PowerShell）
 
+Windows 除安装入口使用 PowerShell 脚本外，其余命令与行为与 Linux / macOS 完全一致：
+
 ```powershell
 # 先预览
 powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -DryRun
-# 实际安装
-powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
-# 让当前会话找到 taskhub.exe（可写入 PowerShell profile 持久化）
+# v2.0：同时安装全部 4 个架构师适配器 + DSH & Codex 执行器（双身份 Skill 路径不冲突）
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Architects all -Executors all
+# 仅单独安装执行器（不重编 Go，不触碰架构师 Skill）
+powershell -ExecutionPolicy Bypass -File .\scripts\install-executors.ps1 -Executors dsh,codex
+# 让当前会话找到 taskhub.exe 与 codex-taskhub-bridge.cmd（可写入 PowerShell profile 持久化）
 $env:Path = "$HOME\.local\bin;$env:Path"
+
+# 与 Linux / macOS 完全一致的 Codex 执行器运维命令：
+codex-taskhub-bridge up                 # 预检 codex app-server 通过后静默后台上线（无黑框）
+codex-taskhub-bridge up --launch-app    # 可选：顺带打开 Codex 桌面端
+codex-taskhub-bridge status
+codex-taskhub-bridge down
 ```
 
-- 二进制安装位置：`%USERPROFILE%\.local\bin\taskhub.exe`。
-- 架构师插件目录联接：`%USERPROFILE%\.gemini\config\plugins\plan-and-verify` 指向本仓 `plugins\antigravity`。
-- 执行端 Skill 目录联接：`%USERPROFILE%\.dsh\skills\taskhub` 指向本仓 `dsh-kit\skills\taskhub`。
+- 二进制与命令位置：`%USERPROFILE%\.local\bin\taskhub.exe`、`%USERPROFILE%\.local\bin\codex-taskhub-bridge.cmd`。
+- 架构师目录联接：`%USERPROFILE%\.gemini\config\plugins\plan-and-verify`、`%USERPROFILE%\.claude\skills\taskhub`、`%USERPROFILE%\.codex\skills\taskhub`、`%USERPROFILE%\.dsh\skills\taskhub-architect`。
+- 执行端 Skill 目录联接：`%USERPROFILE%\.dsh\skills\taskhub`、`%USERPROFILE%\.codex\skills\taskhub-executor`。
 - 旧目录联接会被安全替换；真实目录/文件不会被自动删除，需手工确认后重试。
 
 安装完成后，脚本会直接打印下一步的 `dsh plugin --profile web add ...`、`dsh plugin --profile desktop add ...`（含 `dsh.profile.bundles` 启用提示）与 `taskhub ui` 命令。
