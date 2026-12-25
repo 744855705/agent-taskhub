@@ -121,17 +121,22 @@ export PATH="$HOME/.local/bin:$PATH"
 
 # v2.0：仅预览多架构师适配器安装计划（严格不写 $HOME）
 bash scripts/install.sh --dry-run --architects antigravity,claude-code,dsh,codex
-# v2.0：安装全部 4 个架构师客户端适配器（按 architect-kit/adapters/*.json 驱动）
-bash scripts/install.sh --architects all
-# 附 Codex 执行器桥接接入计划
-bash scripts/install.sh --architects codex --with-codex-bridge
+# v2.0：同时安装全部 4 个架构师适配器 + DSH & Codex 执行器（双身份 Skill 路径不冲突）
+bash scripts/install.sh --architects all --executors all
+# 仅单独安装执行器（不重编 Go，不触碰架构师 Skill）
+bash scripts/install-executors.sh --executors dsh,codex
+
+# Codex 执行器后台守护常用命令（安装后位于 ~/.local/bin/codex-taskhub-bridge）
+codex-taskhub-bridge up       # 后台启动并注册为在线执行器 codex
+codex-taskhub-bridge status   # 查看守护进程 PID 与 TaskHub 在线注册状态
+codex-taskhub-bridge down     # 优雅停止后台守护进程
+codex-taskhub-bridge --help   # 查看 --executor-id / --server-url / --approval-policy 等全部参数
 ```
 
-- 二进制安装位置：`~/.local/bin/taskhub`。
-- 架构师插件软链：`~/.gemini/config/plugins/plan-and-verify -> <仓库>/plugins/antigravity`。
-- 执行端 Skill 软链：`~/.dsh/skills/taskhub -> <仓库>/dsh-kit/skills/taskhub`。
-- v2.0 `--architects` 适配器：按 `architect-kit/adapters/*.json` 的 `skill_target` 安装（如 `~/.claude/skills/taskhub` / `~/.codex/skills/taskhub` / 架构师协议版 `~/.dsh/skills/taskhub`），并按 `mcp_config` 打印 MCP 接入片段；`opencode` 等未提供适配器的名称会非 0 退出且不修改 `$HOME`。
-- 若目标位置已有旧软链，会安全替换；若存在真实目录/文件，则中止并提示先手工移走，绝不递归删除。
+- 二进制与命令安装位置：`~/.local/bin/taskhub`、`~/.local/bin/codex-taskhub-bridge`。
+- 架构师软链：`~/.gemini/config/plugins/plan-and-verify`、`~/.claude/skills/taskhub`、`~/.codex/skills/taskhub`、`~/.dsh/skills/taskhub-architect`（不覆盖执行端 Skill）。
+- 执行端 Skill 软链：`~/.dsh/skills/taskhub -> <仓库>/dsh-kit/skills/taskhub`、`~/.codex/skills/taskhub-executor -> <仓库>/executor-kit/skills/taskhub`。
+- `opencode` 等未提供适配器的名称会非 0 退出且不修改 `$HOME`；若目标位置存在真实非软链目录/文件，会安全中止保护用户文件。
 
 ### 4.2 Windows（PowerShell）
 
