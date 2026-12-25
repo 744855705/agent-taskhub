@@ -334,16 +334,27 @@ func TestTaskDetailCarriesIssueLedgerAndChainedCommits(t *testing.T) {
 	if !strings.Contains(string(raw), `"issues":[]`) {
 		t.Fatalf("empty issue ledger must serialize to []: %s", string(raw))
 	}
+	if !strings.Contains(string(raw), `"questions":[]`) {
+		t.Fatalf("empty question ledger must serialize to []: %s", string(raw))
+	}
 	var emptyDetail struct {
-		Issues         []model.TaskIssue `json:"issues"`
-		Patch          taskFilePreview   `json:"patch"`
-		DeliveryReport taskFilePreview   `json:"delivery_report"`
+		Issues         []model.TaskIssue      `json:"issues"`
+		Questions      []model.TaskQuestion   `json:"questions"`
+		RuntimeState   model.TaskRuntimeState `json:"runtime_state"`
+		Patch          taskFilePreview        `json:"patch"`
+		DeliveryReport taskFilePreview        `json:"delivery_report"`
 	}
 	if err := json.Unmarshal(raw, &emptyDetail); err != nil {
 		t.Fatalf("decode empty detail response: %v (%s)", err, string(raw))
 	}
 	if len(emptyDetail.Issues) != 0 {
 		t.Fatalf("fresh task must have 0 issues, got %+v", emptyDetail.Issues)
+	}
+	if emptyDetail.Questions == nil || len(emptyDetail.Questions) != 0 {
+		t.Fatalf("fresh task must have an empty questions array, got %+v", emptyDetail.Questions)
+	}
+	if emptyDetail.RuntimeState.TaskID != taskID || emptyDetail.RuntimeState.RuntimeStatus != model.RuntimeUnknown {
+		t.Fatalf("fresh task must expose default runtime_state, got %+v", emptyDetail.RuntimeState)
 	}
 	if emptyDetail.Patch.Exists || emptyDetail.DeliveryReport.Exists {
 		t.Fatalf("previews should report exists=false before any file is written: patch=%+v report=%+v", emptyDetail.Patch, emptyDetail.DeliveryReport)
@@ -355,21 +366,27 @@ func TestTaskDetailCarriesIssueLedgerAndChainedCommits(t *testing.T) {
 		"location": "core/web/app.js:1",
 		"summary":  "detail 缺少问题账本",
 	}, http.StatusCreated)
+	h.mustDo(http.MethodPost, "/api/v1/tasks/"+taskID+"/questions", testExecutorToken, map[string]any{
+		"source":   "cli_ask",
+		"question": "detail 是否需要问答账本？",
+	}, http.StatusCreated)
 
 	code, raw, _ = uiGet(t, detailURL, cookie)
 	if code != http.StatusOK {
 		t.Fatalf("GET detail with issues: got %d want 200 (%s)", code, string(raw))
 	}
 	var detail struct {
-		OK                  bool              `json:"ok"`
-		TaskID              string            `json:"task_id"`
-		Events              []eventData       `json:"events"`
-		Approvals           []model.Approval  `json:"approvals"`
-		Patch               taskFilePreview   `json:"patch"`
-		DeliveryReport      taskFilePreview   `json:"delivery_report"`
-		Issues              []model.TaskIssue `json:"issues"`
-		EffectiveBaseCommit string            `json:"effective_base_commit"`
-		MergeCommit         string            `json:"merge_commit"`
+		OK                  bool                   `json:"ok"`
+		TaskID              string                 `json:"task_id"`
+		Events              []eventData            `json:"events"`
+		Approvals           []model.Approval       `json:"approvals"`
+		Patch               taskFilePreview        `json:"patch"`
+		DeliveryReport      taskFilePreview        `json:"delivery_report"`
+		Issues              []model.TaskIssue      `json:"issues"`
+		Questions           []model.TaskQuestion   `json:"questions"`
+		RuntimeState        model.TaskRuntimeState `json:"runtime_state"`
+		EffectiveBaseCommit string                 `json:"effective_base_commit"`
+		MergeCommit         string                 `json:"merge_commit"`
 	}
 	if err := json.Unmarshal(raw, &detail); err != nil {
 		t.Fatalf("decode detail response: %v (%s)", err, string(raw))
@@ -379,6 +396,13 @@ func TestTaskDetailCarriesIssueLedgerAndChainedCommits(t *testing.T) {
 	}
 	if len(detail.Issues) != 1 {
 		t.Fatalf("detail must carry exactly 1 issue, got %+v", detail.Issues)
+	}
+	if len(detail.Questions) != 1 || detail.Questions[0].QuestionID != "Q-01" ||
+		!strings.Contains(detail.Questions[0].QuestionsJSON, "detail 是否需要问答账本？") {
+		t.Fatalf("detail must carry the question ledger, got %+v", detail.Questions)
+	}
+	if detail.RuntimeState.TaskID != taskID || detail.RuntimeState.RuntimeStatus != model.RuntimeUnknown {
+		t.Fatalf("detail must carry the runtime_state snapshot, got %+v", detail.RuntimeState)
 	}
 	issue := detail.Issues[0]
 	if issue.IssueID != "ISS-01" || issue.Source != model.IssueSourceArchitect ||

@@ -32,16 +32,19 @@ async function waitFor(predicate, { timeout = 3000, interval = 10 } = {}) {
   return Boolean(await predicate());
 }
 
-function createMockHost() {
+function createMockHost(options = {}) {
   const listeners = new Map();
   const disposers = [];
   const sessions = new Map();
   const logs = [];
-  const state = { createdSessions: [], prompts: [], presetSets: [], titles: [] };
+  const state = { createdSessions: [], prompts: [], presetSets: [], titles: [], workspaceCreates: [] };
+  const listedWorkspaces = Array.isArray(options.workspaces) ? options.workspaces : null;
 
   const services = {
     workspaceRegistry: {
+      ...(listedWorkspaces ? { list() { return listedWorkspaces; } } : {}),
       async create(workspacePath) {
+        state.workspaceCreates.push(workspacePath);
         return { id: `ws-${state.createdSessions.length + 1}`, path: workspacePath };
       },
     },
@@ -100,6 +103,11 @@ function createMockHost() {
       const bucket = listeners.get('approval/request') ?? [];
       if (bucket.length === 0) return next();
       return bucket[0](request, next);
+    },
+    emit(event, ...args) {
+      const bucket = listeners.get(event) ?? [];
+      if (bucket.length === 0) return undefined;
+      return bucket[0](...args);
     },
     listenerCount(event) {
       return (listeners.get(event) ?? []).length;
@@ -301,7 +309,8 @@ test('launch: ignores incomplete payloads, skips silently on a lost lease, and o
 
   for (const res of live) writeSseEvent(res, 'launch_session', { task_id: '', worktree_path: '', title: 'x', prompt: 'x' });
   await delay(150);
-  assert.equal(requests.length, 0, 'malformed payloads must not reach the daemon');
+  const launchRequests = requests.filter((entry) => !(entry.method === 'GET' && entry.url === '/api/v1/tasks'));
+  assert.equal(launchRequests.length, 0, 'malformed payloads must not reach the daemon');
 
   for (const res of live) {
     writeSseEvent(res, 'launch_session', { task_id: 'G001-T06', worktree_path: '/tmp/wt', title: 'lost', prompt: 'go' });
@@ -491,9 +500,17 @@ test('dispose: idempotent, detaches the approval listener and stops all retries'
   await mountBridge(t, host.ctx, { serverUrl: server.baseUrl, tokenPath, reconnectBaseMs: 20, reconnectMaxMs: 40 });
   assert.ok(await waitFor(() => live.size === 1));
   assert.equal(host.ctx.listenerCount('approval/request'), 1);
+  assert.equal(host.ctx.listenerCount('user-questions/request'), 1);
+  assert.equal(host.ctx.listenerCount('agent/status'), 1);
+  assert.equal(host.ctx.listenerCount('agent/error'), 1);
+  assert.equal(host.ctx.listenerCount('session/event'), 1);
 
   await host.ctx.dispose();
   assert.equal(host.ctx.listenerCount('approval/request'), 0, 'the approval listener must be detached');
+  assert.equal(host.ctx.listenerCount('user-questions/request'), 0, 'the question listener must be detached');
+  assert.equal(host.ctx.listenerCount('agent/status'), 0, 'the agent/status listener must be detached');
+  assert.equal(host.ctx.listenerCount('agent/error'), 0, 'the agent/error listener must be detached');
+  assert.equal(host.ctx.listenerCount('session/event'), 0, 'the session/event listener must be detached');
   assert.ok(await waitFor(() => live.size === 0, { timeout: 2000 }), 'the stream must be closed on disposal');
 
   const attemptsAfterDispose = attempts;
@@ -503,4 +520,408 @@ test('dispose: idempotent, detaches the approval listener and stops all retries'
 
   const forwarded = await host.ctx.emitApproval({ agent: { id: 'sess-1' }, toolName: 'bash' }, () => 'next-after-dispose');
   assert.equal(forwarded, 'next-after-dispose', 'disposal must also stop approval forwarding');
+});
+
+test('v1.2 telemetry: hydration, managed-only state reports, excerpt tail, errors and heartbeat', async (t) => {
+  const dir = tempTokenDir(t);
+  const tokenPath = writeToken(dir);
+  const live = new Set();
+  const stateReports = [];
+  let tasksFetched = false;
+  const server = await createServer((req, res) => {
+    if (req.url.startsWith('/api/v1/events/launcher')) {
+      writeSseHead(res);
+      live.add(res);
+      req.on('close', () => live.delete(res));
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/api/v1/tasks') {
+      tasksFetched = true;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        ok: true,
+        tasks: [
+          { task_id: 'G900-T01', status: 'in_progress', session_id: 'sess-managed' },
+          { task_id: 'G900-T02', status: 'done', session_id: 'sess-done' },
+          { task_id: 'G900-T03', status: 'in_progress', session_id: '' },
+        ],
+      }));
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/api/v1/tasks/G900-T01/session-state') {
+      readBody(req).then((body) => {
+        stateReports.push(body);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end('{}');
+  });
+  t.after(() => server.close());
+
+  const host = createMockHost();
+  await mountBridge(t, host.ctx, {
+    serverUrl: server.baseUrl,
+    tokenPath,
+    heartbeatMs: 35,
+    reconnectBaseMs: 10,
+    reconnectMaxMs: 20,
+  });
+  assert.ok(await waitFor(() => live.size === 1 && tasksFetched, { timeout: 3000 }), 'bridge should subscribe and hydrate');
+  await delay(50);
+
+  const longText = 'abcd'.repeat(170) + 'TAIL-END';
+  const expectedExcerpt = ['prefix', longText].join('\n').slice(-600);
+  host.ctx.emit('session/event', { id: 'sess-managed' }, {
+    type: 'assistant/message',
+    data: { message: { content: [{ type: 'text', text: 'prefix' }, { type: 'text', text: longText }, { type: 'image' }] } },
+  });
+  host.ctx.emit('agent/status', { agent: { id: 'sess-managed' }, status: 'running' });
+  assert.ok(await waitFor(() => stateReports.some((s) => s.runtime_status === 'running')), 'running status should be reported');
+  assert.ok(stateReports.every((s) => s.session_id === 'sess-managed'), 'manual/terminal sessions must not leak telemetry');
+  assert.ok(
+    stateReports.some((s) => s.runtime_status === 'running' && s.last_assistant_excerpt === expectedExcerpt),
+    'assistant excerpt must keep the tail <=600 chars',
+  );
+
+  const runningBefore = stateReports.filter((s) => s.runtime_status === 'running').length;
+  assert.ok(
+    await waitFor(() => stateReports.filter((s) => s.runtime_status === 'running').length > runningBefore, { timeout: 1000 }),
+    'running state should keep sending heartbeats',
+  );
+
+  host.ctx.emit('session/event', { id: 'sess-managed' }, {
+    type: 'turn/end',
+    reason: { kind: 'error', message: 'turn exploded' },
+  });
+  host.ctx.emit('agent/status', { agent: { id: 'sess-managed' }, status: 'idle' });
+  assert.ok(
+    await waitFor(() => stateReports.some((s) => s.runtime_status === 'idle' && (s.last_error || '').includes('turn exploded'))),
+    'idle report must carry the cached turn/end error',
+  );
+  const stableCount = stateReports.length;
+  await delay(120);
+  assert.equal(stateReports.length, stableCount, 'idle state must stop heartbeats');
+
+  host.ctx.emit('agent/error', { agent: { id: 'sess-managed' }, error: { code: 'E_RATE', message: 'rate limited' } });
+  assert.ok(
+    await waitFor(() => stateReports.some((s) => s.runtime_status === 'error' && (s.last_error || '').includes('rate limited'))),
+    'agent/error must report runtime_status error with last_error',
+  );
+
+  const beforeManual = stateReports.length;
+  host.ctx.emit('session/event', { id: 'sess-manual' }, {
+    type: 'assistant/message',
+    data: { message: { content: [{ type: 'text', text: 'manual text' }] } },
+  });
+  host.ctx.emit('agent/status', { agent: { id: 'sess-manual' }, status: 'idle' });
+  host.ctx.emit('agent/error', { agent: { id: 'sess-manual' }, error: 'manual boom' });
+  host.ctx.emit('agent/status', { agent: { id: 'sess-done' }, status: 'idle' });
+  await delay(80);
+  assert.equal(stateReports.length, beforeManual, 'unmanaged and terminal sessions must be ignored by telemetry');
+});
+
+test('v1.2 questions: managed interception answers without next, manual passes through, answer_text fallback', async (t) => {
+  const dir = tempTokenDir(t);
+  const tokenPath = writeToken(dir);
+  const live = new Set();
+  const stateReports = [];
+  const questionPosts = [];
+  let questionMode = 'json';
+  let pollCount = 0;
+  const server = await createServer(async (req, res) => {
+    if (req.url.startsWith('/api/v1/events/launcher')) {
+      writeSseHead(res);
+      live.add(res);
+      req.on('close', () => live.delete(res));
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/api/v1/tasks') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, tasks: [{ task_id: 'G900-T01', status: 'in_progress', session_id: 'sess-managed' }] }));
+      return;
+    }
+    const body = req.method === 'POST' ? await readBody(req) : {};
+    if (req.method === 'POST' && req.url === '/api/v1/tasks/G900-T01/session-state') {
+      stateReports.push(body);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/api/v1/tasks/G900-T01/questions') {
+      questionPosts.push(body);
+      res.writeHead(201, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, question: { question_id: 'Q-01', status: 'pending' } }));
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/api/v1/tasks/G900-T01/questions/Q-01') {
+      pollCount += 1;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      if (pollCount < 2) {
+        res.end(JSON.stringify({ ok: true, question: { question_id: 'Q-01', status: 'pending' } }));
+        return;
+      }
+      if (questionMode === 'text') {
+        res.end(JSON.stringify({ ok: true, question: { question_id: 'Q-01', status: 'answered', answers_json: '', answer_text: 'do it' } }));
+        return;
+      }
+      res.end(JSON.stringify({
+        ok: true,
+        question: {
+          question_id: 'Q-01',
+          status: 'answered',
+          answers_json: JSON.stringify([{ id: 'q1', selected: ['A'], custom: 'confirmed' }]),
+          answer_text: 'confirmed',
+        },
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end('{}');
+  });
+  t.after(() => server.close());
+
+  const host = createMockHost();
+  await mountBridge(t, host.ctx, {
+    serverUrl: server.baseUrl,
+    tokenPath,
+    questionPollMs: 10,
+    questionTimeoutMs: 500,
+    reconnectBaseMs: 10,
+    reconnectMaxMs: 20,
+  });
+  assert.ok(await waitFor(() => live.size === 1, { timeout: 3000 }));
+  await delay(50);
+
+  let manualNextCalled = false;
+  const manual = await host.ctx.emit(
+    'user-questions/request',
+    { agent: { id: 'sess-manual' }, questions: [{ id: 'm1', question: 'Manual?' }] },
+    async () => { manualNextCalled = true; return { answers: [{ id: 'm1', selected: ['No'] }] }; },
+  );
+  assert.equal(manualNextCalled, true, 'manual sessions must delegate to next()');
+  assert.equal(manual.answers[0].selected[0], 'No');
+  assert.equal(questionPosts.length, 0, 'manual sessions must not post questions');
+  assert.equal(stateReports.length, 0, 'manual sessions must not report state');
+
+  let managedNextCalled = false;
+  const questions = [{ id: 'q1', question: 'Use A?', options: [{ label: 'A' }, { label: 'B' }] }];
+  const managed = await host.ctx.emit(
+    'user-questions/request',
+    { agent: { id: 'sess-managed' }, questions },
+    async () => { managedNextCalled = true; return { answers: [{ id: 'q1', selected: ['B'] }] }; },
+  );
+  assert.equal(managedNextCalled, false, 'managed interception must not delegate when the architect answers');
+  assert.equal(questionPosts.length, 1);
+  assert.equal(questionPosts[0].source, 'bridge_modal');
+  assert.deepEqual(questionPosts[0].questions, questions);
+  assert.equal(managed.answers[0].id, 'q1');
+  assert.equal(managed.answers[0].selected[0], 'A');
+  assert.ok(await waitFor(() => stateReports.some((s) => s.runtime_status === 'waiting_question' && s.pending_input === 'question')));
+  assert.ok(await waitFor(() => stateReports.some((s) => s.runtime_status === 'running' && s.pending_input === '')));
+
+  questionMode = 'text';
+  pollCount = 0;
+  const fallbackQuestions = [{ id: 'a1', question: 'First?' }, { id: 'a2', question: 'Second?' }];
+  const textAnswered = await host.ctx.emit(
+    'user-questions/request',
+    { agent: { id: 'sess-managed' }, questions: fallbackQuestions },
+    async () => ({ answers: [{ id: 'a1', selected: ['X'] }] }),
+  );
+  assert.equal(textAnswered.answers.length, 2, 'answer_text fallback must cover every question id');
+  assert.deepEqual(textAnswered.answers[0], { id: 'a1', selected: [], custom: 'do it' });
+  assert.deepEqual(textAnswered.answers[1], { id: 'a2', selected: [], custom: 'do it' });
+});
+
+test('v1.2 questions: failures, cancelled/escalated, timeout and request abort safely delegate to next()', async (t) => {
+  const dir = tempTokenDir(t);
+  const tokenPath = writeToken(dir);
+  const live = new Set();
+  const stateReports = [];
+  let postFail = false;
+  let pollFail = false;
+  let statusMode = 'pending';
+  const server = await createServer(async (req, res) => {
+    if (req.url.startsWith('/api/v1/events/launcher')) {
+      writeSseHead(res);
+      live.add(res);
+      req.on('close', () => live.delete(res));
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/api/v1/tasks') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, tasks: [{ task_id: 'G900-T01', status: 'in_progress', session_id: 'sess-managed' }] }));
+      return;
+    }
+    const body = req.method === 'POST' ? await readBody(req) : {};
+    if (req.method === 'POST' && req.url === '/api/v1/tasks/G900-T01/session-state') {
+      stateReports.push(body);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/api/v1/tasks/G900-T01/questions') {
+      if (postFail) {
+        res.writeHead(503, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: false }));
+        return;
+      }
+      res.writeHead(201, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, question: { question_id: 'Q-09', status: 'pending' } }));
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/api/v1/tasks/G900-T01/questions/Q-09') {
+      if (pollFail) {
+        res.writeHead(503, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: false }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      const status = statusMode === 'pending' ? 'pending' : statusMode;
+      res.end(JSON.stringify({ ok: true, question: { question_id: 'Q-09', status } }));
+      return;
+    }
+    res.writeHead(404);
+    res.end('{}');
+  });
+  t.after(() => server.close());
+
+  const host = createMockHost();
+  await mountBridge(t, host.ctx, {
+    serverUrl: server.baseUrl,
+    tokenPath,
+    questionPollMs: 10,
+    questionTimeoutMs: 150,
+    reconnectBaseMs: 10,
+    reconnectMaxMs: 20,
+  });
+  assert.ok(await waitFor(() => live.size === 1, { timeout: 3000 }));
+  await delay(50);
+
+  const managedRequest = (id, extra = {}) => ({
+    agent: { id: 'sess-managed' },
+    questions: [{ id, question: 'Fallback ' + id + '?' }],
+    ...extra,
+  });
+  const expectDelegate = async (label, request, expected) => {
+    let nextCalls = 0;
+    const result = await host.ctx.emit('user-questions/request', request, async () => {
+      nextCalls += 1;
+      return expected;
+    });
+    assert.equal(nextCalls, 1, label + ' must call next() exactly once');
+    assert.equal(result, expected, label + ' must return the next() result');
+  };
+
+  postFail = true;
+  await expectDelegate('POST failure', managedRequest('q1'), 'next-post');
+  postFail = false;
+  pollFail = true;
+  await expectDelegate('poll failure', managedRequest('q2'), 'next-poll');
+  pollFail = false;
+  statusMode = 'cancelled';
+  await expectDelegate('cancelled', managedRequest('q3'), 'next-cancelled');
+  statusMode = 'escalated';
+  await expectDelegate('escalated', managedRequest('q4'), 'next-escalated');
+  statusMode = 'pending';
+  const timeoutStarted = Date.now();
+  await expectDelegate('timeout', managedRequest('q5'), 'next-timeout');
+  assert.ok(Date.now() - timeoutStarted < 1500, 'question timeout must delegate promptly');
+
+  const abortController = new AbortController();
+  setTimeout(() => abortController.abort(), 20);
+  await expectDelegate('request abort', managedRequest('q6', { signal: abortController.signal }), 'next-abort');
+
+  assert.ok(
+    await waitFor(() => stateReports.filter((s) => s.runtime_status === 'waiting_question' && s.pending_input === 'question').length >= 6, { timeout: 2000 }),
+    'every intercepted question should report waiting_question/pending_input=question',
+  );
+  assert.ok(
+    await waitFor(() => stateReports.filter((s) => s.pending_input === '').length >= 6, { timeout: 2000 }),
+    'every fallback path must restore pending_input',
+  );
+  assert.ok(stateReports.every((s) => s.session_id === 'sess-managed'), 'only the managed session may report');
+});
+
+test('v1.2 workspace anchor: launch reuses the existing main-repo workspace and only creates when unmatched', async (t) => {
+  const dir = tempTokenDir(t);
+  const tokenPath = writeToken(dir);
+  const live = new Set();
+  const server = await createServer(async (req, res) => {
+    if (req.url.startsWith('/api/v1/events/launcher')) {
+      writeSseHead(res);
+      live.add(res);
+      req.on('close', () => live.delete(res));
+      return;
+    }
+    const body = await readBody(req);
+    if (req.method === 'GET' && req.url === '/api/v1/tasks') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, tasks: [] }));
+      return;
+    }
+    if (req.method === 'POST' && req.url.endsWith('/launch-lease')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, acquired: true }));
+      return;
+    }
+    if (req.method === 'POST' && req.url.endsWith('/session-bound')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, session_id: body.session_id }));
+      return;
+    }
+    res.writeHead(404);
+    res.end('{}');
+  });
+  t.after(() => server.close());
+
+  const anchoredHost = createMockHost({ workspaces: [{ id: 'ws-anchored-main', path: '/tmp/anchored-repo' }] });
+  await mountBridge(t, anchoredHost.ctx, {
+    serverUrl: server.baseUrl,
+    tokenPath,
+    reconnectBaseMs: 10,
+    reconnectMaxMs: 20,
+  });
+  assert.ok(await waitFor(() => live.size === 1, { timeout: 3000 }));
+  for (const res of live) {
+    writeSseEvent(res, 'launch_session', {
+      task_id: 'G900-T02',
+      group_id: 'G900',
+      title: 'Anchored',
+      repo_path: '/tmp/anchored-repo/',
+      worktree_path: '/tmp/anchored-repo/.worktrees/G900-T02',
+      prompt: 'worktree prompt',
+    });
+  }
+  assert.ok(await waitFor(() => anchoredHost.state.createdSessions.length === 1, { timeout: 3000 }));
+  assert.equal(anchoredHost.state.workspaceCreates.length, 0, 'must not create a worktree workspace when the main workspace is anchored');
+  assert.equal(anchoredHost.state.createdSessions[0].workspaceId, 'ws-anchored-main');
+  assert.equal(anchoredHost.state.prompts.length, 1);
+  assert.deepEqual(anchoredHost.state.prompts[0].content, [{ type: 'text', text: 'worktree prompt' }]);
+  await anchoredHost.ctx.dispose();
+  assert.ok(await waitFor(() => live.size === 0, { timeout: 2000 }), 'anchored host stream must close on disposal');
+
+  const fallbackHost = createMockHost({ workspaces: [{ id: 'ws-other', path: '/tmp/other-repo' }] });
+  await mountBridge(t, fallbackHost.ctx, {
+    serverUrl: server.baseUrl,
+    tokenPath,
+    reconnectBaseMs: 10,
+    reconnectMaxMs: 20,
+  });
+  assert.ok(await waitFor(() => live.size === 1, { timeout: 3000 }), 'second host should subscribe');
+  for (const res of live) {
+    writeSseEvent(res, 'launch_session', {
+      task_id: 'G900-T03',
+      group_id: 'G900',
+      title: 'Fallback',
+      repo_path: '/tmp/new-repo',
+      worktree_path: '/tmp/new-repo/.worktrees/G900-T03',
+      prompt: 'fallback prompt',
+    });
+  }
+  assert.ok(await waitFor(() => fallbackHost.state.createdSessions.length === 1, { timeout: 3000 }));
+  assert.equal(fallbackHost.state.workspaceCreates.length, 1);
+  assert.equal(fallbackHost.state.workspaceCreates[0], '/tmp/new-repo', 'unmatched workspace must create at repo_path, not worktree_path');
 });

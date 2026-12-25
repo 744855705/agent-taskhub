@@ -7,7 +7,8 @@
     "task_updated", "plan_submitted", "plan_approved", "plan_rejected", "execution_started",
     "verify_submitted", "rework_requested", "merge_started", "merge_reverted", "task_done",
     "task_escalated", "task_cancelled", "wake_session", "launch_session",
-    "task_added", "task_dispatched", "architect_message", "issue_recorded", "issue_updated"
+    "task_added", "task_dispatched", "architect_message", "issue_recorded", "issue_updated",
+    "session_state_updated", "session_nudged", "session_stalled", "executor_question", "question_answered"
   ];
   var STATUS_LABELS = {
     staged: "已登记", blocked: "阻塞", ready: "就绪", planning: "规划中",
@@ -20,16 +21,24 @@
   var ISSUE_STATUS_LABELS = { open: "未处理", resolved: "已解决", wontfix: "不修（保留记录）" };
   var ISSUE_SOURCE_LABELS = { architect: "架构师", executor: "执行端" };
   var ISSUE_SEVERITY_LABELS = { blocker: "阻塞", suggestion: "建议", deferred: "延后" };
-  var requestSeq = { board: 0, drawer: 0, notifier: 0, deliveries: 0, health: 0, issues: 0 };
+  var RUNTIME_LABELS = {
+    unknown: "⚪ 未上报", running: "🟢 运行中", waiting_question: "🟡 等架构师答复",
+    idle: "⚪ 空闲停摆", error: "🔴 停摆需介入", stalled: "🔴 停摆需介入", disconnected: "⚫ 桥接失联"
+  };
+  var QUESTION_STATUS_LABELS = { pending: "待答复", answered: "已答复", cancelled: "已取消", escalated: "需人工介入" };
+  var QUESTION_SOURCE_LABELS = { bridge_modal: "弹窗拦截", cli_ask: "执行端提问" };
+  var requestSeq = { board: 0, drawer: 0, notifier: 0, deliveries: 0, health: 0, issues: 0, runtime: 0 };
   // boardIssueLimit 限制看板预取问题账本的并发面：本地控制台任务量有限，
   // 但仓库很多时仍要防止一次刷新打爆 SQLite 读连接。
   var boardIssueLimit = 60;
+  var boardRuntimeLimit = 60;
   var state = {
     groups: [], tasks: [], observers: [], notifierConfig: null,
     selectedTaskId: null, drawerTask: null, drawerGroup: null,
     qrScode: "", qrPollTimer: null, qrPolling: false,
     refreshTimer: null, toastTimer: null, eventSource: null,
-    activeTab: "board", issues: [], issueBusy: false, messageBusy: false
+    activeTab: "board", issues: [], runtimeByTask: {},
+    issueBusy: false, messageBusy: false, nudgeBusy: false, questionBusy: false
   };
 
   function byId(id) {
@@ -130,6 +139,48 @@
     return state.issues.filter(function (issue) {
       return String(issue.task_id || "") === String(taskId || "");
     });
+  }
+
+  function runtimeForTask(taskId) {
+    return state.runtimeByTask[String(taskId || "")] || null;
+  }
+
+  function runtimeKey(runtime) {
+    if (!runtime) { return "unknown"; }
+    if (runtime.stalled_emitted) { return "stalled"; }
+    var status = String(runtime.runtime_status || "unknown");
+    return RUNTIME_LABELS[status] ? status : "unknown";
+  }
+
+  function runtimeBadgeHtml(runtime) {
+    var key = runtimeKey(runtime);
+    return '<span class="runtime-badge runtime-' + escapeHtml(key) + '">' + escapeHtml(RUNTIME_LABELS[key]) + '</span>';
+  }
+
+  function runtimeNudgeHtml(runtime) {
+    var count = Number(runtime && runtime.nudge_count) || 0;
+    return '<span class="runtime-nudge">已抽 ' + escapeHtml(count) + '/2</span>';
+  }
+
+  function parseJsonList(value) {
+    if (Array.isArray(value)) { return value; }
+    if (typeof value !== "string" || !value.trim()) { return []; }
+    try {
+      var parsed = JSON.parse(value);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (err) {
+      return [];
+    }
+  }
+
+  function questionStatusClass(status) {
+    switch (status) {
+      case "answered": return "done";
+      case "cancelled": return "cancelled";
+      case "escalated": return "escalated";
+      case "pending": return "pending";
+      default: return "ready";
+    }
   }
 
   // dispatchableTasks 判定「可门控推送」：仅有前置已满足的 ready 任务，
@@ -259,6 +310,7 @@
       renderRepoFilter();
       renderBoard();
       void loadBoardIssues(seq);
+      void loadBoardRuntime(seq);
       if (state.selectedTaskId) { void refreshDrawer(state.selectedTaskId, true); }
     } catch (err) {
       if (seq !== requestSeq.board) { return; }
@@ -294,6 +346,33 @@
     });
     if (seq !== requestSeq.issues || boardSeq !== requestSeq.board) { return; }
     state.issues = collected;
+    renderBoard();
+  }
+
+  // loadBoardRuntime 为带会话的可见任务预取运行态，供卡片与抽屉显示徽章和抽动计数。
+  // 单任务失败静默降级，不影响看板主体刷新。
+  async function loadBoardRuntime(boardSeq) {
+    var seq = ++requestSeq.runtime;
+    var visible = visibleGroups().map(function (group) { return group.group_id; });
+    var targets = state.tasks.filter(function (task) {
+      return visible.indexOf(task.group_id) !== -1 && String(task.session_id || "").trim() !== "";
+    }).slice(0, boardRuntimeLimit);
+    if (!targets.length) {
+      state.runtimeByTask = {};
+      if (seq === requestSeq.runtime && boardSeq === requestSeq.board) { renderBoard(); }
+      return;
+    }
+    var results = await Promise.all(targets.map(function (task) {
+      return api("/api/v1/tasks/" + encodeURIComponent(task.task_id) + "/session-state").catch(function () {
+        return null;
+      });
+    }));
+    if (seq !== requestSeq.runtime || boardSeq !== requestSeq.board) { return; }
+    var collected = {};
+    results.forEach(function (payload, index) {
+      if (payload && payload.state) { collected[targets[index].task_id] = payload.state; }
+    });
+    state.runtimeByTask = collected;
     renderBoard();
   }
 
@@ -378,11 +457,16 @@
       : "";
     var branch = escapeHtml(task.branch_name || "—");
     var sessionId = escapeHtml(task.session_id || "未绑定");
+    var runtime = runtimeForTask(task.task_id);
+    var runtimeHtml = runtime
+      ? '<div class="runtime-strip">' + runtimeBadgeHtml(runtime) + runtimeNudgeHtml(runtime) + '</div>'
+      : "";
     return `<article class="task-card status-border-${cls}" data-task-id="${escapeHtml(task.task_id)}" tabindex="0" role="button" aria-label="查看任务 ${escapeHtml(task.task_id)} 详情">
       <div class="task-head">
         <div><span class="task-id">${escapeHtml(task.task_id)}</span><span class="task-title">${escapeHtml(task.title || "")}</span></div>
         <span class="status-badge status-${cls}" title="${escapeHtml(task.status || "")}">${escapeHtml(statusLabel(task.status))}</span>
       </div>
+      ${runtimeHtml}
       <div class="task-meta-grid">
         ${renderMeta("Effective Base", `<code>${baseCommit}</code>`)}
         ${mergeHtml}
@@ -468,6 +552,8 @@
     byId("detail-actions").classList.add("hidden");
     byId("detail-message").innerHTML = `<p class="muted">加载中…</p>`;
     byId("detail-issues").innerHTML = `<p class="muted">加载中…</p>`;
+    byId("detail-runtime").innerHTML = `<p class="muted">加载中…</p>`;
+    byId("detail-questions").innerHTML = `<p class="muted">加载中…</p>`;
     byId("detail-timeline").innerHTML = `<p class="muted">加载中…</p>`;
     byId("detail-approvals").innerHTML = `<p class="muted">加载中…</p>`;
     byId("detail-patch").innerHTML = `<p class="muted">加载中…</p>`;
@@ -490,7 +576,9 @@
     try {
       var results = await Promise.all([
         api("/api/v1/tasks/" + encodeURIComponent(taskId)),
-        api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/detail")
+        api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/detail"),
+        api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/session-state").catch(function () { return null; }),
+        api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/questions").catch(function () { return null; })
       ]);
       if (seq !== requestSeq.drawer || state.selectedTaskId !== taskId) { return; }
       var task = results[0];
@@ -498,7 +586,11 @@
       if (!task || task.task_id !== taskId) {
         throw new Error("任务详情响应异常");
       }
-      renderDrawer(task, detail);
+      var runtime = results[2] && results[2].state ? results[2].state : (detail.runtime_state || null);
+      var questions = results[3] && Array.isArray(results[3].questions)
+        ? results[3].questions
+        : (Array.isArray(detail.questions) ? detail.questions : []);
+      renderDrawer(task, detail, runtime, questions);
     } catch (err) {
       if (seq !== requestSeq.drawer || state.selectedTaskId !== taskId) { return; }
       byId("detail-summary").innerHTML = `<div class="notice error">任务详情加载失败：${escapeHtml(err.message)}</div>`;
@@ -510,10 +602,12 @@
     return `<div class="detail-item"><span class="meta-label">${escapeHtml(label)}</span><span class="meta-value">${valueHtml}</span></div>`;
   }
 
-  function renderDrawer(task, detail) {
+  function renderDrawer(task, detail, runtimeState, questions) {
     var group = state.groups.find(function (item) { return item.group_id === task.group_id; }) || {};
     state.drawerTask = task;
     state.drawerGroup = group;
+    var runtime = runtimeState || detail.runtime_state || null;
+    var questionList = Array.isArray(questions) ? questions : (Array.isArray(detail.questions) ? detail.questions : []);
     byId("drawer-title").textContent = (task.task_id || "任务") + " · " + (task.title || "");
     var observers = state.observers.filter(function (obs) { return obs.task_id === task.task_id; });
     var online = observers.some(function (obs) { return !!obs.online; });
@@ -535,6 +629,7 @@
         ${renderDetailItem("worktree 路径", `<code>${escapeHtml(task.worktree_path || "—")}</code>`)}
         ${renderDetailItem("绑定的会话 ID", `<code>${escapeHtml(task.session_id || "未绑定")}</code>`)}
         ${renderDetailItem("观察者状态", `<span class="${online ? "observer-online" : "observer-offline"}">${online ? "🟢监听中" : "⚪已休眠"}</span>`)}
+        ${renderDetailItem("实时运行态", runtime ? runtimeBadgeHtml(runtime) + " " + runtimeNudgeHtml(runtime) : runtimeBadgeHtml(null))}
         ${renderDetailItem("打回 / 返工", `<span class="counters">打回 ${Number(task.reject_count) || 0}/${maxReject} · 返工 ${Number(task.rework_count) || 0}/${maxRework}</span>`)}
         ${renderDetailItem("depends_on 前置", depList)}
       </div>
@@ -542,6 +637,8 @@
     renderDrawerActions(task, group);
     renderMessagePanel(task);
     renderIssueSection(task, detail.issues);
+    renderRuntimeSection(task, runtime);
+    renderQuestionsSection(task, questionList);
     byId("detail-timeline").innerHTML = renderTimeline(detail.events);
     byId("detail-approvals").innerHTML = renderApprovals(detail.approvals);
     byId("detail-patch").innerHTML = renderPreview(detail.patch, "暂无 PATCH.md");
@@ -634,6 +731,98 @@
         </div>
         <p class="hint">登记后立即写入主仓 delivery_report.md 的锚点问题表；来源由当前调用角色自动判定。</p>
       </div>`;
+  }
+
+  function renderRuntimeSection(task, runtime) {
+    var box = byId("detail-runtime");
+    if (!box) { return; }
+    var state = runtime || null;
+    var bound = !!String(task.session_id || "").trim();
+    var excerpt = state && state.last_assistant_excerpt ? String(state.last_assistant_excerpt) : "";
+    var lastError = state && state.last_error ? String(state.last_error) : "";
+    var idleSince = state && state.idle_since ? formatTime(state.idle_since) : "";
+    var lastHeartbeat = state && state.last_heartbeat_at ? formatTime(state.last_heartbeat_at) : "";
+    var lastNudged = state && state.last_nudged_at ? formatTime(state.last_nudged_at) : "";
+    box.innerHTML = `
+      <div class="runtime-head">
+        ${runtimeBadgeHtml(state)}
+        ${state ? runtimeNudgeHtml(state) : ""}
+        ${state && state.stalled_emitted ? '<span class="runtime-note">已触发停摆升级</span>' : ""}
+      </div>
+      <p class="hint">最近心跳：${escapeHtml(lastHeartbeat)} ${idleSince ? "· 进入空闲：" + escapeHtml(idleSince) : ""} ${lastNudged ? "· 上次抽动：" + escapeHtml(lastNudged) : ""}</p>
+      <div class="runtime-block">
+        <span class="meta-label">末条回复摘要（last_assistant_excerpt）</span>
+        <pre class="preview small">${escapeHtml(excerpt || "（暂无）")}</pre>
+      </div>
+      <div class="runtime-block">
+        <span class="meta-label">最近错误（last_error）</span>
+        <pre class="preview small">${escapeHtml(lastError || "（无）")}</pre>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn-warning" type="button" data-runtime-action="nudge"${bound ? "" : " disabled"}>手动抽一下（Nudge）</button>
+      </div>
+      ${bound ? "" : '<p class="hint">当前任务尚未绑定会话，无法执行 Nudge。</p>'}
+    `;
+  }
+
+  function renderQuestionsSection(task, questions) {
+    var box = byId("detail-questions");
+    if (!box) { return; }
+    var list = Array.isArray(questions) ? questions : [];
+    if (!list.length) {
+      box.innerHTML = `<p class="muted">暂无托管提问。</p>`;
+      return;
+    }
+    box.innerHTML = list.map(function (question) {
+      var qid = String(question.question_id || "");
+      var status = String(question.status || "pending");
+      var items = parseJsonList(question.questions_json);
+      var answers = parseJsonList(question.answers_json);
+      var itemsHtml = items.length ? items.map(function (item) {
+        var optionList = Array.isArray(item.options) ? item.options : [];
+        var optionsHtml = optionList.length ? '<div class="chip-row">' + optionList.map(function (opt) {
+          return '<span class="chip">' + escapeHtml(opt && opt.label != null ? opt.label : opt) + '</span>';
+        }).join("") + '</div>' : "";
+        return `<div class="question-item">
+          <div class="question-text">${item.header ? "<strong>" + escapeHtml(item.header) + "</strong> " : ""}${escapeHtml(item.question || "")}</div>
+          ${item.detail ? '<p class="hint">' + escapeHtml(item.detail) + '</p>' : ""}
+          ${optionsHtml}
+        </div>`;
+      }).join("") : '<div class="question-text">（未解析到提问正文）</div>';
+      var answersHtml = answers.length ? answers.map(function (answer) {
+        var selected = Array.isArray(answer.selected) ? answer.selected.join("、") : "";
+        var custom = answer.custom ? String(answer.custom) : "";
+        var parts = [];
+        if (selected) { parts.push("选项：" + selected); }
+        if (custom) { parts.push("补充：" + custom); }
+        return '<div class="question-answer-item"><code>' + escapeHtml(answer.id || "q") + '</code> ' + escapeHtml(parts.join(" · ") || "（空）") + '</div>';
+      }).join("") : "";
+      var answerTextHtml = !answersHtml && question.answer_text
+        ? '<div class="question-answer-item">答复：' + escapeHtml(question.answer_text) + '</div>'
+        : "";
+      var pendingHtml = status === "pending" ? `
+        <label class="form-row" for="question-answer-${escapeHtml(qid)}">
+          <span>答复正文（简写答复将覆盖该提问的全部问题 ID）</span>
+          <input id="question-answer-${escapeHtml(qid)}" type="text" data-question-answer="${escapeHtml(qid)}" placeholder="输入答复后点击「提交答复」">
+        </label>
+        <div class="form-actions">
+          <button class="btn btn-primary" type="button" data-question-action="answer" data-question-id="${escapeHtml(qid)}">提交答复</button>
+        </div>` : "";
+      return `<article class="question-card question-status-${escapeHtml(status)}" data-question-id="${escapeHtml(qid)}">
+        <header class="question-head">
+          <div>
+            <code>${escapeHtml(qid || "Q-?")}</code>
+            <span class="status-badge status-${escapeHtml(questionStatusClass(status))}">${escapeHtml(QUESTION_STATUS_LABELS[status] || status)}</span>
+            <span class="muted">${escapeHtml(QUESTION_SOURCE_LABELS[question.source] || question.source || "")}</span>
+          </div>
+          <span class="muted">${escapeHtml(formatTime(question.created_at))}</span>
+        </header>
+        ${itemsHtml}
+        ${answersHtml}
+        ${answerTextHtml}
+        ${pendingHtml}
+      </article>`;
+    }).join("");
   }
 
   function setBusy(button, busy) {
@@ -749,6 +938,54 @@
       showToast("标记已解决失败：" + err.message, "error");
     } finally {
       state.issueBusy = false;
+      setBusy(button, false);
+    }
+  }
+
+  async function nudgeTask(button) {
+    var taskId = state.selectedTaskId;
+    if (!taskId || state.nudgeBusy) { return; }
+    state.nudgeBusy = true;
+    setBusy(button, true);
+    try {
+      var result = await api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/nudge", {
+        method: "POST",
+        body: {}
+      });
+      var count = result && result.nudge_count != null ? result.nudge_count : "?";
+      showToast("已手动抽动（已抽 " + count + "/2）", "ok");
+      await Promise.all([loadBoard(), refreshDrawer(taskId, true)]);
+    } catch (err) {
+      showToast("手动抽动失败：" + err.message, "error");
+    } finally {
+      state.nudgeBusy = false;
+      setBusy(button, false);
+    }
+  }
+
+  async function answerQuestion(button) {
+    var taskId = state.selectedTaskId;
+    var qid = button ? button.getAttribute("data-question-id") : "";
+    if (!taskId || !qid || state.questionBusy) { return; }
+    var input = byId("question-answer-" + qid);
+    var answer = input ? input.value.trim() : "";
+    if (!answer) {
+      showToast("答复内容不能为空", "error");
+      return;
+    }
+    state.questionBusy = true;
+    setBusy(button, true);
+    try {
+      await api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/questions/" + encodeURIComponent(qid) + "/answer", {
+        method: "POST",
+        body: { answer: answer }
+      });
+      showToast("已提交答复 " + qid, "ok");
+      await Promise.all([loadBoard(), refreshDrawer(taskId, true)]);
+    } catch (err) {
+      showToast("提交答复失败：" + err.message, "error");
+    } finally {
+      state.questionBusy = false;
       setBusy(button, false);
     }
   }
@@ -1303,6 +1540,14 @@
       if (addBtn) { void addIssue(addBtn); return; }
       var resolveBtn = event.target.closest("button[data-issue-action='resolve']");
       if (resolveBtn) { void resolveIssue(resolveBtn); }
+    });
+    byId("detail-runtime").addEventListener("click", function (event) {
+      var nudgeBtn = event.target.closest("button[data-runtime-action='nudge']");
+      if (nudgeBtn) { void nudgeTask(nudgeBtn); }
+    });
+    byId("detail-questions").addEventListener("click", function (event) {
+      var answerBtn = event.target.closest("button[data-question-action='answer']");
+      if (answerBtn) { void answerQuestion(answerBtn); }
     });
     byId("notify-save-all").addEventListener("click", function () { void saveNotifierConfig(); });
     byId("webhook-save").addEventListener("click", function () { void saveNotifierConfig(); });

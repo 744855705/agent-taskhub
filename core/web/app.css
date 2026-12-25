@@ -356,6 +356,28 @@ tr:last-child td { border-bottom: none; }
 .toast.toast-ok { border-color: rgba(61, 220, 151, 0.5); }
 .toast.toast-error { border-color: rgba(255, 107, 107, 0.55); color: #ffd1d1; }
 
+.runtime-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-top: 0.45rem; }
+.runtime-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; margin-bottom: 0.45rem; }
+.runtime-badge { display: inline-flex; align-items: center; padding: 0.12rem 0.5rem; border-radius: 999px; font-size: 0.74rem; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.04); white-space: nowrap; }
+.runtime-running { color: #8ff0c6; border-color: rgba(61, 220, 151, 0.45); background: var(--ok-bg); }
+.runtime-waiting_question { color: #ffd98a; border-color: rgba(246, 183, 60, 0.45); background: var(--warn-bg); }
+.runtime-idle { color: #d8e0ec; border-color: rgba(190, 202, 220, 0.4); }
+.runtime-error, .runtime-stalled { color: #ffb3b3; border-color: rgba(255, 107, 107, 0.55); background: rgba(255, 107, 107, 0.12); }
+.runtime-disconnected { color: #a99ab5; border-color: rgba(169, 154, 181, 0.45); }
+.runtime-unknown { color: var(--muted); }
+.runtime-nudge { font-size: 0.72rem; color: var(--muted); }
+.runtime-note { font-size: 0.72rem; color: #ffb3b3; }
+.runtime-block { display: flex; flex-direction: column; gap: 0.3rem; margin-top: 0.55rem; }
+.runtime-block .preview { margin: 0; }
+.question-card { margin-top: 0.65rem; padding: 0.62rem; border: 1px solid var(--line-soft); border-radius: 9px; background: rgba(11, 14, 20, 0.35); }
+.question-card:first-child { margin-top: 0; }
+.question-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.35rem; margin-bottom: 0.4rem; }
+.question-item { margin-top: 0.35rem; }
+.question-text { font-size: 0.82rem; color: #dbe5f4; word-break: break-word; }
+.question-answer-item { margin-top: 0.3rem; font-size: 0.78rem; color: #bfe9d5; word-break: break-word; }
+.question-card.question-status-pending { border-color: rgba(246, 183, 60, 0.35); }
+.question-card .form-row { margin-top: 0.5rem; }
+
 @media (max-width: 1050px) {
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .grid-2 { grid-template-columns: 1fr; }

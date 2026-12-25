@@ -133,6 +133,16 @@ func (s *Server) handleTaskDetail(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, err)
 		return
 	}
+	runtimeState, err := s.engine.GetRuntimeState(ctx, task.TaskID)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	questions, err := s.engine.ListQuestions(ctx, task.TaskID, "")
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                    true,
 		"task_id":               task.TaskID,
@@ -141,6 +151,8 @@ func (s *Server) handleTaskDetail(w http.ResponseWriter, r *http.Request) {
 		"patch":                 patch,
 		"delivery_report":       report,
 		"issues":                issues,
+		"runtime_state":         runtimeState,
+		"questions":             questions,
 		"effective_base_commit": effectiveBaseCommit(group, task),
 		"merge_commit":          task.MergeCommit,
 	})

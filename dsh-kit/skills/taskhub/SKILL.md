@@ -142,6 +142,16 @@ taskhub watch <TaskID> --since-seq <N> --timeout 3600
 - `.pending_plan.json` / `.pending_submit.json` 落在**主仓库对应的任务目录 `.tasks/<GroupID>/<TaskID>/`**（不放在临时 worktree 内，避免清理丢失），内容含 `task_id`、`delivery_report_path`/`plan` 与摘要，供 `taskhub recover` 幂等补交。
 - 恢复后先读这两个文件校准现状，再续跑；不要凭记忆重做。
 
+## 4.1 运行态看门狗、托管提问与工作区锚定（v1.2）
+
+- **真实运行态上报**：桥接仅对托管会话监听 `agent/status` / `agent/error` / `session/event`，上报 `running` / `idle` / `waiting_question` / `error` 与末条回复摘要、最近错误；`running` 期间按心跳续报，避免误判失联。看门狗只在 `idle` / `error` 且无活跃 `watch` 时按防抖窗自动抽动，同一任务状态轮次最多 2 次，达到上限后发送 `session_stalled` 唤醒架构师；任务状态正向推进或收到人工/架构师消息后计数清零。不要用固定等待时间猜测执行器在做什么。
+- **收到 `session_stalled`**：执行 `taskhub session-state <TaskID>` 查看 `last_assistant_excerpt` 与 `last_error`，按架构师指令继续或等待；断联与停摆都不是回滚已完成成果的理由。
+- **执行端主动提问**：需要架构师确认时调用 `taskhub ask <TaskID> --question "..." [--options "A,B"]`，记录返回的 `question_id` 与 `seq`，后台挂 `taskhub watch` 等待 `question_answered`；严禁自答或伪造答复。
+- **托管弹窗直转架构师**：托管会话的宿主弹窗提问被桥接拦截并转交架构师（`source=bridge_modal`），架构师用 `taskhub answer <TaskID> <Q-xx> --answer "..."` 或 Web 看板「托管提问与答复（Questions）」答复；桥接等待超时或 TaskHub 不可达时自动安全降级回宿主人工弹窗，普通手工会话始终原样透传。
+- **手动抽动**：架构师可用 `taskhub nudge <TaskID> [--message "..."]` 手动催动；执行端不得调用架构师专属命令。
+- **主工作区锚定与代码隔离**：托管会话归属主仓 `repo_path` 对应的工作区以共用项目记忆；所有代码改动与测试严格限定在隔离的 `worktree_path` 内，绝不改动主仓工作树。任务组 `integration_branch`（默认 `taskhub/<GroupID>`）是开发集成枝，后置任务运行期以 `taskhub` 实时下发的动态 `Effective Base Commit` 为当前真实基线。
+- **只合入开发集成枝，人工实测后再合主分支**：执行端与架构师不得自动改动主分支；整组 `done` 后由用户切到开发分支亲自实测，仅在用户确认可用并明确下令后才合回主分支、彻底关闭需求。
+
 ## 5. 退出码参考（`taskhub watch`）
 
 | rc | 含义 | 处置 |

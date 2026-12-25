@@ -44,6 +44,15 @@ taskhub watch-group <GroupID> --role architect
 4. **渐进推送下一波（`gated` 模式）**：
    - 确认上游已合入集成枝、基线干净后，再调 `taskhub dispatch <GroupID>` 渐进推送下一波后置任务（单任务可用 `taskhub dispatch <GroupID> --task <TaskID>`）；
    - 活跃组需要追加后续波次任务时用 `taskhub add-task <GroupID> --file <task.json>`（或 `--task-id/--title/--task-dir/--depends-on`），追加只落库不自动开树，不要绕过门控提前开窗。
+5. **`executor_question`（托管提问直达架构师）**：收到后先查 `TASK.md` 与 `delivery_report.md`，常规技术问题直接 `taskhub answer <TaskID> <Q-xx> --answer "..."` 拍板，仅真正业务冲突交人工。
+6. **`session_stalled`（防停摆熔断）**：收到后调 `taskhub session-state <TaskID>` 读末条回复摘要与报错，再决定用 `taskhub send` 定向解卡、`taskhub nudge` 手动催动或转交人工；会话处于 `running` 态时看门狗不会误抽。
+
+### 最终工作流规则（v1.2）
+
+- **首次工作区锚定触发归用户**：拆包并 `create-group` 注册 `staged` 后，由用户在自己锚定的主项目工作区完成唯一一次启动触发（`taskhub start-group <GroupID>`）；此后全部审批、问答、停摆抽动、终验与波次 `dispatch` 由架构师后台循环 `watch-group --role architect` 全权托管，用户零介入执行器，仅看看板进度。
+- **架构师终验直修边界**：终验审读时若发现为达成最终需求或衔接下游波次所需的低风险小微调，不打回返工、不多问一轮，架构师直接在任务隔离的 `worktree_path` 内当场微调并全量复验，在裁决报告中明示微调内容后调用 `approve-delivery` 一并提交；只有真实阻塞、功能缺失或业务冲突才判 `REWORK` 或交人工。
+- **动态 `Effective Base Commit` 优先**：后置任务运行期以 `taskhub` 实时下发的 `Effective Base Commit` 为当前真实基线。
+- **只合入开发集成枝，人工实测后再合主分支**：所有开发成果仅提交并合入开发集成枝（`integration_branch`，默认 `taskhub/<GroupID>`，可自定义如 `dev/<slug>`），严禁自动改动主分支；整组 `done` 后通知用户切到开发分支亲自实测，仅在用户确认可用并明确下令后才合回主分支、彻底关闭需求。
 
 ### 架构师侧协作纪律（v1.1）
 

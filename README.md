@@ -20,7 +20,7 @@ flowchart LR
 ```
 
 - **`core/`**：单二进制 `taskhub`，包含 SQLite WAL 持久层、DAG 状态机、双闸门审批、`git worktree` 真并行与安全合并、HTTP/SSE 服务、内嵌 Web 控制台、单向推送引擎、CLI 与分角色 MCP。
-- **`plugins/antigravity/`**：Architect 侧插件 `plan-and-verify`（v0.4.0），提供 `plan-split`、`rescue-patch`、`verify-audit` 三个技能；v0.4.0 覆盖渐进门控推送（`taskhub dispatch` / `taskhub add-task`）、架构师自由发消息（`taskhub send`）与 `delivery_report.md` 活文档问题账本（`taskhub issue add` / `taskhub issue resolve`）。插件保持 100% 执行器无关，只通过中立的 `taskhub` 协议协作。
+- **`plugins/antigravity/`**：Architect 侧插件 `plan-and-verify`（v0.5.0），提供 `plan-split`、`rescue-patch`、`verify-audit` 三个技能；v0.5.0 覆盖渐进门控推送（`taskhub dispatch` / `taskhub add-task`）、架构师自由发消息（`taskhub send`）、活文档问题账本（`taskhub issue add` / `taskhub issue resolve`）、运行态看门狗问答闭环（`taskhub ask` / `taskhub answer` / `taskhub nudge` / `taskhub session-state`）、主工作区锚定与开发集成枝人工实测规则。插件保持 100% 执行器无关，只通过中立的 `taskhub` 协议协作。
 - **`plugins/dsh-taskhub-bridge/`**：DeepSeek Harness 桥接插件（Web + Windows/Linux/macOS Desktop 通用），接收 `launch_session` / `wake_session` 事件，在防重复开窗租约下创建顶层同级普通对话并投递任务指令。
 - **`dsh-kit/`**：配套同步到 DSH 的 `taskhub` Skill 与规则指引。
 - **`scripts/`**：Linux/macOS 与 Windows 的交叉编译、一键安装和脚本自测。
@@ -179,6 +179,9 @@ dsh plugin --profile desktop add "<仓库绝对路径>/plugins/dsh-taskhub-bridg
 - 安装脚本运行结束后会打印上述命令的实际绝对路径，直接复制执行即可。
 - 桥接插件默认连接 `http://127.0.0.1:7420`，从 `~/.taskhub/executor.token` 读取凭据，并以 `danger-full-access` 配置它自动创建的托管任务会话；普通手工会话不经过桥接审批接管。
 - 插件通过反向 SSE 订阅 `launch_session` / `wake_session`，使用原子 `launch-lease` 防止 Web 与 Desktop 同时重复开窗；创建顶层同级普通对话后投递任务指令。
+- 托管会话的运行态（`agent/status` / `agent/error` / `session/event`）仅按 `managedSessions` 上报，`running` 期间按 `heartbeatMs`（默认 30000）续报心跳；桥接重启或重连成功后调用 `GET /api/v1/tasks` 回填非终态托管会话。
+- 托管会话的宿主弹窗提问通过 `user-questions/request` 拦截转交架构师答复（轮询 `questionPollMs` 默认 1000，`questionTimeoutMs` 默认 300000）；TaskHub 不可达、超时或问题取消/升级时安全降级回宿主人工弹窗；普通手工会话 100% `return next()` 透传。
+- `launch_session` 的 `repo_path` 用于复用宿主机中已锚定的主项目工作区（复用 `workspaceRegistry.list` 命中的 `workspace.id`，不把 `.worktrees/<TaskID>` 建成临时工作区）；代码改动与测试仍严格限定在隔离的 `worktree_path` 内执行。
 - 配套的执行器流程说明位于 `dsh-kit/skills/taskhub/SKILL.md`：`claim` → `submit-plan` → 后台 `watch` → `start-execution` → `submit-verify`。
 
 > 权限与授权边界：托管通道仅认 `taskhub` 实时返回的 `status=approved` 与一次性 `approval_id`；桥接插件只接管它创建并登记的托管会话，普通手工会话的审批行为保持宿主默认策略。
@@ -288,7 +291,40 @@ TaskHub 明确区分两条授权通道，二者互不继承：
 
 - Web 控制台升级：任务组卡片展示 `dispatch_mode` 徽章与「推送就绪任务」按钮；任务卡片展示 `Effective Base` / `Merge Commit` 与未处理问题提示；详情抽屉新增「直接给执行会话发消息」与「未处理问题登记表（Issues）」，支持网页登记问题、一键标记已解决并实时刷新 `delivery_report.md` 只读预览。
 
-## 11. 开发验证
+## 11. v1.2 运行态看门狗、手动抽动、托管问答与开发集成枝
+
+### 11.1 运行态、防停摆看门狗与手动抽动
+
+- 托管会话通过桥接上报 `runtime_status`（`unknown` / `running` / `idle` / `waiting_question` / `error` / `disconnected`）、末条回复摘要 `last_assistant_excerpt` 与最近错误 `last_error`；`running` 期间桥接周期发送心跳。
+- 防停摆看门狗仅在任务待推进、无活跃 `watch`、`runtime_status` 为 `idle` 或 `error` 且 `pending_input` 为空时，按防抖窗与冷却间隔自动抽动；同一任务状态轮次最多自动抽动 2 次，达到上限后记录 `session_stalled` 并唤醒架构师，绝不无限烧额度；任务状态正向推进或收到架构师/人工消息后计数清零。心跳超时则标记 `disconnected` 并按事件开关推送 `session_stalled`。
+- 人工/架构师可随时手动抽一下（Web 抽屉「手动抽一下（Nudge）」或 CLI）：
+
+  ```bash
+  taskhub session-state <TaskID>                    # 查看运行态、末条回复摘要、错误与已抽动次数
+  taskhub nudge <TaskID> --message "按计划继续"       # 手动抽动（留空 message 由服务端按状态生成催动语）
+  ```
+
+### 11.2 托管提问与答复（`ask` / `answer` / Questions 面板）
+
+- 执行端可用 `taskhub ask <TaskID> --question "..." [--options "A,B"]` 主动向架构师提问；托管会话的宿主弹窗提问由桥接拦截并以 `source=bridge_modal` 转交架构师，架构师答复后原路回填给宿主；若 TaskHub 不可达、问题取消/升级或超过等待超时，桥接自动安全降级回宿主人工弹窗，普通手工会话完全不受影响。
+- 架构师可用 CLI 或 Web 控制台「托管提问与答复（Questions）」面板答复，问答同步写入主仓 `delivery_report.md` 的问答锚点块：
+
+  ```bash
+  taskhub answer <TaskID> <Q-xx> --answer "..." [--selected "A"]
+  taskhub answer <TaskID> <Q-xx> --answers-json '[{"id":"q1","selected":["A"],"custom":"..."}]'
+  ```
+
+- Web 控制台任务卡片与详情抽屉展示运行态徽章（`🟢 运行中` / `🟡 等架构师答复` / `⚪ 空闲停摆` / `🔴 停摆需介入` / `⚫ 桥接失联`）与 `已抽 N/2`，抽屉展示 `last_assistant_excerpt`、`last_error`、Nudge 按钮与问答提交表单；SSE 实时监听 `session_state_updated` / `session_nudged` / `session_stalled` / `executor_question` / `question_answered`。
+
+### 11.3 主工作区锚定、动态 Effective Base Commit 与开发集成枝
+
+- **首次工作区锚定触发归用户**：拆包并 `create-group` 注册 `staged` 后，由用户在自己锚定的主项目工作区做唯一一次启动触发（`taskhub start-group <GroupID>`）；此后审批、问答、停摆抽动、终验与波次 `dispatch` 均由架构师后台 `watch-group --role architect` 全权托管。
+- **主工作区锚定**：托管会话归属主仓 `repo_path` 对应的工作区以共用项目记忆；`launch_session` 优先复用已有的主工作区，不把 `.worktrees/<TaskID>` 建成临时工作区；所有代码改动与测试严格限定在隔离的 `worktree_path` 内执行。
+- **动态 `Effective Base Commit` 优先**：后置任务运行期以 `taskhub` 实时下发的 `Effective Base Commit`（由集成枝当前 HEAD 链式串联）为当前真实基线。
+- **只合入开发集成枝，人工实测后再合主分支**：所有开发成果仅提交并合入开发集成枝 `integration_branch`（默认 `taskhub/<GroupID>`，可自定义如 `dev/<slug>`），严禁自动改动主分支；整组 `done` 后通知用户切到开发分支亲自实测，仅在用户确认可用并明确下令后才合回主分支。
+- **架构师终验直修边界**：终验审读时，若为达成最终需求或衔接下游波次所需的低风险小微调，不打回返工、不多问一轮，架构师直接在任务隔离的 `worktree_path` 内当场微调并全量复验，在裁决报告中明示微调内容后调用 `approve-delivery` 一并提交；只有真实阻塞、功能缺失或业务冲突才判 `REWORK` 或交人工。
+
+## 12. 开发验证
 
 ```bash
 # 构建脚本、安装脚本 dry-run 与校验和自测
@@ -299,7 +335,7 @@ python3 scripts/test_scripts.py
 node --test plugins/dsh-taskhub-bridge/test/bridge.test.mjs
 ```
 
-## 12. 常见问题
+## 13. 常见问题
 
 - **`taskhub: command not found`**：确认 `~/.local/bin`（Windows 为 `%USERPROFILE%\.local\bin`）已加入 PATH，或直接使用完整路径运行。
 - **插件安装失败**：`dsh plugin --profile <web|desktop> add` 的路径必须指向存在 `package.json`、`cordis.patch.yml` 与 `lib/index.js` 的 `plugins/dsh-taskhub-bridge` 目录；复制脚本打印的绝对路径。
