@@ -337,11 +337,42 @@ type botConn struct {
 	once    sync.Once
 }
 
+// wecomWSRoundTripper 修正企业微信 openws.work.weixin.qq.com（Wwebsvr）对
+// WebSocket 握手头大小写敏感的怪癖：Go net/http 的 Header.Set 会把
+// "Sec-WebSocket-Key" / "Sec-WebSocket-Version" 规范化成小写 "s"（Sec-Websocket-*），
+// 导致企微服务端直接回 404；这里在写出前把 map 键恢复成 RFC 6455 驼峰拼写。
+type wecomWSRoundTripper struct {
+	base http.RoundTripper
+}
+
+func (rt wecomWSRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	cloned := req.Clone(req.Context())
+	for canonical, camel := range map[string]string{
+		"Sec-Websocket-Key":        "Sec-WebSocket-Key",
+		"Sec-Websocket-Version":    "Sec-WebSocket-Version",
+		"Sec-Websocket-Protocol":   "Sec-WebSocket-Protocol",
+		"Sec-Websocket-Extensions": "Sec-WebSocket-Extensions",
+	} {
+		if vals, ok := cloned.Header[canonical]; ok {
+			delete(cloned.Header, canonical)
+			cloned.Header[camel] = vals
+		}
+	}
+	return rt.base.RoundTrip(cloned)
+}
+
 // newBotConn 建立并接管一条 WebSocket 连接。
 func newBotConn(ctx context.Context, wsURL string) (*botConn, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, botHandshakeTimeout)
 	defer cancel()
-	conn, _, err := websocket.Dial(dialCtx, wsURL, nil)
+	base := http.DefaultTransport
+	if tr, ok := http.DefaultTransport.(*http.Transport); ok {
+		base = tr.Clone()
+	}
+	client := &http.Client{Transport: wecomWSRoundTripper{base: base}}
+	conn, _, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
+		HTTPClient: client,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("notify: dial wecom aibot: %w", err)
 	}
@@ -506,6 +537,7 @@ func (e *Engine) runAIBotSession(ctx context.Context) bool {
 	}
 	conn, err := newBotConn(ctx, cfg.WSURL)
 	if err != nil {
+		e.setBotError("长连接握手失败: " + err.Error())
 		return false
 	}
 	defer conn.close()
@@ -540,10 +572,16 @@ func (e *Engine) runAIBotSession(ctx context.Context) bool {
 	}
 	if err := conn.writeFrame(ctx, subscribe); err != nil {
 		conn.forget(reqID)
+		e.setBotError("发送认证帧失败: " + err.Error())
 		return false
 	}
 	ack, err := conn.wait(ctx, reqID, authCh, botHandshakeTimeout)
-	if err != nil || ack.ErrCode != 0 {
+	if err != nil {
+		e.setBotError("等待认证回执失败: " + err.Error())
+		return false
+	}
+	if ack.ErrCode != 0 {
+		e.setBotError(fmt.Sprintf("企微认证拒绝 (errcode=%d): %s", ack.ErrCode, ack.ErrMsg))
 		return false
 	}
 
@@ -555,7 +593,9 @@ func (e *Engine) runAIBotSession(ctx context.Context) bool {
 	select {
 	case <-ctx.Done():
 	case <-drop:
+		e.setBotError("长连接中断，正在重连…")
 	case <-fatal:
+		e.setBotError("收到 disconnected_event（可能有其他客户端使用同一 BotID 顶掉了连接）")
 		fatalStop = true
 	}
 	return fatalStop

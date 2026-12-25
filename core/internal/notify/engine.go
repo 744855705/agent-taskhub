@@ -66,6 +66,7 @@ type Engine struct {
 	saveMu        sync.Mutex
 	botMu         sync.Mutex
 	liveConnValue *botConn
+	botLastError  string
 	authOK        atomic.Bool
 }
 
@@ -392,6 +393,20 @@ func (e *Engine) AIBotConnected() bool {
 	return e.liveConn() != nil
 }
 
+// AIBotLastError 返回后台长连接最近一次连接/认证失败摘要（不含任何凭据）。
+func (e *Engine) AIBotLastError() string {
+	e.botMu.Lock()
+	defer e.botMu.Unlock()
+	return e.botLastError
+}
+
+// setBotError 记录最近一次连接/认证错误（成功认证时清空）。
+func (e *Engine) setBotError(msg string) {
+	e.botMu.Lock()
+	e.botLastError = strings.TrimSpace(msg)
+	e.botMu.Unlock()
+}
+
 // ActiveAIBotTarget 返回当前生效的推送目标（优先 DefaultTargets，否则自动学习的 KnownTargets）。
 func (e *Engine) ActiveAIBotTarget() string {
 	return pickTarget(e.LoadConfig().WecomAIBot)
@@ -408,6 +423,7 @@ func (e *Engine) liveConn() *botConn {
 func (e *Engine) setLiveConn(conn *botConn) {
 	e.botMu.Lock()
 	e.liveConnValue = conn
+	e.botLastError = ""
 	e.botMu.Unlock()
 	e.authOK.Store(true)
 }

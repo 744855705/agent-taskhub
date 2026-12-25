@@ -410,3 +410,35 @@ func TestRenderQRSVG(t *testing.T) {
 		t.Fatalf("expected standard svg document, got prefix %q", svg[:min(24, len(svg))])
 	}
 }
+
+// TestWecomWSRoundTripperPreservesCamelCaseHeaders 防止回归：企业微信 Wwebsvr 大小写敏感，
+// 必须把 Go 规范化的 Sec-Websocket-* 恢复为 RFC 6455 驼峰拼写 Sec-WebSocket-*。
+func TestWecomWSRoundTripperPreservesCamelCaseHeaders(t *testing.T) {
+	var captured http.Header
+	rt := wecomWSRoundTripper{base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		captured = r.Header
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})}
+	req, err := http.NewRequest(http.MethodGet, "https://openws.work.weixin.qq.com/", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	req.Header.Set("Sec-WebSocket-Version", "13")
+	if _, err := rt.RoundTrip(req); err != nil {
+		t.Fatalf("RoundTrip: %v", err)
+	}
+	if _, ok := captured["Sec-WebSocket-Key"]; !ok {
+		t.Fatalf("expected camel-case Sec-WebSocket-Key key, got %v", captured)
+	}
+	if _, ok := captured["Sec-WebSocket-Version"]; !ok {
+		t.Fatalf("expected camel-case Sec-WebSocket-Version key, got %v", captured)
+	}
+	if _, bad := captured["Sec-Websocket-Key"]; bad {
+		t.Fatalf("canonical lowercase Sec-Websocket-Key must be removed, got %v", captured)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

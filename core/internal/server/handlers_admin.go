@@ -22,6 +22,7 @@ func (s *Server) handleNotifiersStatus(w http.ResponseWriter, r *http.Request) {
 		"ok":              true,
 		"aibot_enabled":   masked.WecomAIBot.Enabled,
 		"aibot_connected": s.notifier.AIBotConnected(),
+		"aibot_error":     s.notifier.AIBotLastError(),
 		"active_target":   s.notifier.ActiveAIBotTarget(),
 		"default_targets": masked.WecomAIBot.DefaultTargets,
 		"known_targets":   masked.WecomAIBot.KnownTargets,

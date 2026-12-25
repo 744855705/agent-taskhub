@@ -2230,8 +2230,9 @@
         connEl.textContent = activeTarget ? ("🟢 长连接在线 · 默认目标 " + activeTarget) : "🟢 长连接已在线（等待学习默认会话）";
         connEl.className = "ok-text";
       } else {
-        connEl.textContent = "🟡 长连接握手/重连中…";
-        connEl.className = "muted";
+        var botErr = statusObj && statusObj.aibot_error ? String(statusObj.aibot_error) : "";
+        connEl.textContent = botErr ? ("🔴 " + botErr) : "🟡 长连接握手/重连中…";
+        connEl.className = botErr ? "error-text" : "muted";
       }
     }
     var needGuide = enabled && !!String(aibot.bot_id || "").trim() && !activeTarget;
