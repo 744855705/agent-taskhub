@@ -141,6 +141,21 @@ func (e *Engine) CompleteTask(ctx context.Context, taskID, commitSHA string) (co
 			if !satisfied {
 				continue
 			}
+			if cand.ManualHold {
+				// 上游依赖已全部完成，但该任务设了人工前置闸门：保持 blocked 并记录等待人工放行事件。
+				ms, err := appendEventTx(ctx, tx, cand.GroupID, cand.TaskID, eventTaskManualGateWaiting, eventPayload(
+					"trigger", t.TaskID,
+					"reason", cand.ManualHoldReason,
+				), "system")
+				if err != nil {
+					return err
+				}
+				cand.LastSeq = ms
+				if err := touchTask(ctx, tx, cand); err != nil {
+					return err
+				}
+				continue
+			}
 			cand.Status = model.StatusReady
 			us, err := appendEventTx(ctx, tx, cand.GroupID, cand.TaskID, eventTaskUnlocked, eventPayload(
 				"trigger", t.TaskID,

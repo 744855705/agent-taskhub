@@ -85,15 +85,17 @@ func (e *Engine) CreateGroup(ctx context.Context, in CreateGroupInput) (*model.G
 		tasks = make([]model.Task, 0, len(in.Tasks))
 		for _, t := range in.Tasks {
 			task := model.Task{
-				TaskID:      t.TaskID,
-				GroupID:     groupID,
-				Title:       t.Title,
-				Notes:       t.Notes,
-				Purpose:     t.Purpose,
-				Goal:        t.Goal,
-				ImpactScope: t.ImpactScope,
-				TaskDir:     t.TaskDir,
-				Status:      model.StatusStaged,
+				TaskID:           t.TaskID,
+				GroupID:          groupID,
+				Title:            t.Title,
+				Notes:            t.Notes,
+				Purpose:          t.Purpose,
+				Goal:             t.Goal,
+				ImpactScope:      t.ImpactScope,
+				ManualHold:       t.ManualHold,
+				ManualHoldReason: strings.TrimSpace(t.ManualHoldReason),
+				TaskDir:          t.TaskDir,
+				Status:           model.StatusStaged,
 				DependsOn:   dedupeDeps(t.DependsOn),
 				MaxRejects:  defaultIfNotPositive(t.MaxRejects, defaultMaxRejects),
 				MaxReworks:  defaultIfNotPositive(t.MaxReworks, defaultMaxReworks),
@@ -154,10 +156,20 @@ func (e *Engine) StartGroupWithBase(ctx context.Context, groupID, baseCommitOver
 		}
 		for i := range tasks {
 			t := &tasks[i]
-			if len(t.DependsOn) == 0 {
+			if len(t.DependsOn) == 0 && !t.ManualHold {
 				t.Status = model.StatusReady
 			} else {
 				t.Status = model.StatusBlocked
+			}
+			if len(t.DependsOn) == 0 && t.ManualHold {
+				ms, err := appendEventTx(ctx, tx, t.GroupID, t.TaskID, eventTaskManualGateWaiting, eventPayload(
+					"trigger", "group_started",
+					"reason", t.ManualHoldReason,
+				), "system")
+				if err != nil {
+					return err
+				}
+				t.LastSeq = ms
 			}
 			if err := touchTask(ctx, tx, t); err != nil {
 				return err

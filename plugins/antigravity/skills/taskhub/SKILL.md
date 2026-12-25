@@ -58,7 +58,8 @@ description: >-
    - 更新主仓 `.tasks/INDEX.md`（只追加/原地更新状态，严禁删历史行）。
 5. **生成 `group.json` 并注册为 `staged`（持久化到 TaskHub）**：
    - `group.json` 必须填写 `group_id`、`repo_path`、`base_commit`、`dispatch_mode`（默认 `"gated"`）、`integration_branch`（默认 `"taskhub/<GroupID>"`）、`title`（**建组后锁定不可修改**）、`notes`（面向人类阅读的可选备注，后续可随时在详情页/CLI 改）、`purpose`（**具体目的**）、`goal`（**要达成的目标**）、`impact_scope`（**影响面有多大**）、`design_doc_path`（**原始总需求设计文档相对路径**，如 `.tasks/<GroupID>-<slug>/DESIGN.md`）、`manifest_path`（相对主仓路径如 `.tasks/<GroupID>-<slug>/MANIFEST.md`）与 `tasks` 列表；
-   - `tasks` 中的每个子任务同样必须填写 `task_id`、`title`（锁定不可改）、`purpose`（具体目的）、`goal`（要达成的目标）、`impact_scope`（影响面有多大）、可选 `notes`（人类备注）、`task_dir`、`depends_on`，确保 Web 控制台任务组详情页与子任务详情页开箱即用。
+   - `tasks` 中的每个子任务同样必须填写 `task_id`、`title`（锁定不可改）、`purpose`（具体目的）、`goal`（要达成的目标）、`impact_scope`（影响面有多大）、可选 `notes`（人类备注）、`task_dir`、`depends_on`，确保 Web 控制台任务组详情页与子任务详情页开箱即用；
+   - **人工前置闸门（可选）**：若某个子任务需要**人类手动确认/准备外部条件（如下载模型、人工核检）后才能放行**（即使没有任何代码前置 `depends_on`），直接在该任务里声明 `"manual_hold": true` 与 `"manual_hold_reason": "<明确写清需人类做什么>"`。建组时 TaskHub 会自动发单向提醒推送，且未放行前绝不自动开工。
    - 执行：
      ```bash
      taskhub up

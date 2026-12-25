@@ -46,6 +46,7 @@ taskhub watch-group <GroupID> --role architect
    - 活跃组需要追加后续波次任务时用 `taskhub add-task <GroupID> --file <task.json>`（或 `--task-id/--title/--task-dir/--depends-on`），追加只落库不自动开树，不要绕过门控提前开窗。
 5. **`executor_question`（托管提问直达架构师）**：收到后先查 `TASK.md` 与 `delivery_report.md`，常规技术问题直接 `taskhub answer <TaskID> <Q-xx> --answer "..."` 拍板，仅真正业务冲突交人工。
 6. **`session_stalled`（防停摆熔断）**：收到后调 `taskhub session-state <TaskID>` 读末条回复摘要与报错，再决定用 `taskhub send` 定向解卡、`taskhub nudge` 手动催动或转交人工；会话处于 `running` 态时看门狗不会误抽。
+7. **`task_manual_gate_waiting` / `task_manual_released`（人工前置闸门）**：当任务设有 `manual_hold: true` 时，严禁架构师绕过或自动放行——保持等待人类在 Web 控制台或 `taskhub release <TaskID>` 点击放行；一旦收到 `task_manual_released`（及随之触发的 `task_unlocked`），立即按正常波次纪律调用 `taskhub dispatch <GroupID> --task <TaskID>` 派发执行。
 
 ### 最终工作流规则（v1.2）
 

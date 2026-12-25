@@ -279,6 +279,8 @@ func (s *Server) routes() {
 	mux.HandleFunc("POST /api/v1/tasks/{id}/request-rework", s.guard(roleArchitect, s.handleRequestRework))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/approve-delivery", s.guard(roleArchitect, s.handleApproveDelivery))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/resolve-escalation", s.guardWithUICookie(roleArchitect, s.handleResolveEscalation))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/hold", s.guardWithUICookie(roleArchitect, s.handleHoldTask))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/release", s.guardWithUICookie(roleArchitect, s.handleReleaseTask))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/cancel", s.guardWithUICookie(roleArchitect, s.handleCancel))
 	mux.HandleFunc("POST /api/v1/recover", s.guardWithUICookie(roleArchitect, s.handleRecover))
 

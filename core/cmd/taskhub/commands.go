@@ -349,6 +349,38 @@ func cmdResolveEscalation(args []string) int {
 	})
 }
 
+// cmdHoldTask 手动 Block 指定任务（加人工前置闸门）。
+func cmdHoldTask(args []string) int {
+	fs := newCommand("hold")
+	reason := fs.String("reason", "", "手动 Block 原因（展示在页面与推送提醒中）")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return fail(err)
+	}
+	if err := requirePositional(pos, 1, "taskhub hold <task_id> [--reason <text>]"); err != nil {
+		return fail(err)
+	}
+	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/tasks/"+escapePath(pos[0])+"/hold", map[string]any{
+		"reason": *reason,
+	})
+}
+
+// cmdReleaseTask 手动放行指定任务的人工前置闸门。
+func cmdReleaseTask(args []string) int {
+	fs := newCommand("release")
+	reason := fs.String("reason", "", "放行备注（可选）")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return fail(err)
+	}
+	if err := requirePositional(pos, 1, "taskhub release <task_id> [--reason <text>]"); err != nil {
+		return fail(err)
+	}
+	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/tasks/"+escapePath(pos[0])+"/release", map[string]any{
+		"reason": *reason,
+	})
+}
+
 // cmdCancelTask 人工终止任务。
 func cmdCancelTask(args []string) int {
 	fs := newCommand("cancel")

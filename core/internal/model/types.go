@@ -42,8 +42,13 @@ type Task struct {
 	Goal        string     `json:"goal"`
 	ImpactScope string     `json:"impact_scope"`
 	TaskDir     string     `json:"task_dir"`
-	Status             TaskStatus `json:"status"`
-	DependsOn          []string   `json:"depends_on"`
+	Status      TaskStatus `json:"status"`
+	// ManualHold 是正交于 depends_on 的人工前置闸门：为 true 时即使无前置依赖或上游已全完成，
+	// 也不会自动进入 ready，必须由人类在控制台或 CLI 显式点击「手动放行」后才解锁。
+	ManualHold       bool       `json:"manual_hold"`
+	ManualHoldReason string     `json:"manual_hold_reason"`
+	ManualReleasedAt string     `json:"manual_released_at"`
+	DependsOn        []string   `json:"depends_on"`
 	WorktreePath       string     `json:"worktree_path"`
 	BranchName         string     `json:"branch_name"`
 	Executor           string     `json:"executor"`

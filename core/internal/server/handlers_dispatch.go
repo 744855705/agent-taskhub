@@ -36,22 +36,27 @@ func (s *Server) handleAddTask(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	groupID := strings.TrimSpace(r.PathValue("id"))
 	task, seq, err := s.engine.AddTask(ctx, groupID, dag.CreateTaskInput{
-		TaskID:      strings.TrimSpace(req.TaskID),
-		Title:       req.Title,
-		Notes:       req.Notes,
-		Purpose:     req.Purpose,
-		Goal:        req.Goal,
-		ImpactScope: req.ImpactScope,
-		TaskDir:     req.TaskDir,
-		DependsOn:   req.DependsOn,
-		MaxRejects:  req.MaxRejects,
-		MaxReworks:  req.MaxReworks,
+		TaskID:           strings.TrimSpace(req.TaskID),
+		Title:            req.Title,
+		Notes:            req.Notes,
+		Purpose:          req.Purpose,
+		Goal:             req.Goal,
+		ImpactScope:      req.ImpactScope,
+		ManualHold:       req.ManualHold,
+		ManualHoldReason: req.ManualHoldReason,
+		TaskDir:          req.TaskDir,
+		DependsOn:        req.DependsOn,
+		MaxRejects:       req.MaxRejects,
+		MaxReworks:       req.MaxReworks,
 	})
 	if err != nil {
 		s.writeErr(w, err)
 		return
 	}
 	s.publishNewEvents(ctx)
+	if task.ManualHold {
+		s.notifyManualGateCreated(ctx, groupID, []model.Task{*task})
+	}
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"ok":      true,
 		"task":    task,
@@ -107,6 +112,11 @@ func (s *Server) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
 	task, err := s.engine.GetTask(ctx, taskID)
 	if err != nil {
 		s.writeErr(w, err)
+		return
+	}
+	if task.ManualHold {
+		writeError(w, http.StatusConflict, "manual_hold",
+			"task "+taskID+" is held by manual gate; release it before dispatching")
 		return
 	}
 	if task.Status != model.StatusReady {

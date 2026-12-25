@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/744855705/agent-taskhub/core/internal/dag"
 	"github.com/744855705/agent-taskhub/core/internal/model"
@@ -39,8 +40,10 @@ type createTaskRequest struct {
 	Notes       string   `json:"notes"`
 	Purpose     string   `json:"purpose"`
 	Goal        string   `json:"goal"`
-	ImpactScope string   `json:"impact_scope"`
-	TaskDir     string   `json:"task_dir"`
+	ImpactScope      string   `json:"impact_scope"`
+	ManualHold       bool     `json:"manual_hold"`
+	ManualHoldReason string   `json:"manual_hold_reason"`
+	TaskDir          string   `json:"task_dir"`
 	DependsOn   []string `json:"depends_on"`
 	MaxRejects  int      `json:"max_rejects"`
 	MaxReworks  int      `json:"max_reworks"`
@@ -117,13 +120,15 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 			TaskID:      strings.TrimSpace(task.TaskID),
 			Title:       task.Title,
 			Notes:       task.Notes,
-			Purpose:     task.Purpose,
-			Goal:        task.Goal,
-			ImpactScope: task.ImpactScope,
-			TaskDir:     task.TaskDir,
-			DependsOn:   task.DependsOn,
-			MaxRejects:  task.MaxRejects,
-			MaxReworks:  task.MaxReworks,
+			Purpose:          task.Purpose,
+			Goal:             task.Goal,
+			ImpactScope:      task.ImpactScope,
+			ManualHold:       task.ManualHold,
+			ManualHoldReason: task.ManualHoldReason,
+			TaskDir:          task.TaskDir,
+			DependsOn:        task.DependsOn,
+			MaxRejects:       task.MaxRejects,
+			MaxReworks:       task.MaxReworks,
 		})
 	}
 	group, tasks, err := s.engine.CreateGroup(ctx, input)
@@ -132,6 +137,15 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.publishNewEvents(ctx)
+	var heldTasks []model.Task
+	for _, t := range tasks {
+		if t.ManualHold {
+			heldTasks = append(heldTasks, t)
+		}
+	}
+	if len(heldTasks) > 0 {
+		s.notifyManualGateCreated(ctx, group.GroupID, heldTasks)
+	}
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"ok":                 true,
 		"group":              group,
@@ -249,6 +263,66 @@ func (s *Server) handleUpdateTaskNotes(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleHoldTask 手动 Block（锁住）任务：设置人工前置闸门；若任务为 ready 则安全撤回 blocked。
+func (s *Server) handleHoldTask(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if !s.readBody(w, r, &req) {
+		return
+	}
+	ctx := r.Context()
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	task, seq, err := s.engine.HoldTask(ctx, taskID, req.Reason)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	s.publishNewEvents(ctx)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"task": task,
+		"seq":  seq,
+	})
+}
+
+// handleReleaseTask 手动放行任务的人工前置闸门；若所属组已启动且上游依赖已全部完成，自动解锁为 ready。
+func (s *Server) handleReleaseTask(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if !s.readBody(w, r, &req) {
+		return
+	}
+	ctx := r.Context()
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	task, unlocked, seq, err := s.engine.ReleaseTask(ctx, taskID, req.Reason)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	s.publishNewEvents(ctx)
+	warnings := make([]string, 0)
+	if unlocked {
+		if group, gErr := s.engine.GetGroup(ctx, task.GroupID); gErr == nil && group.DispatchMode == model.DispatchAuto {
+			launched, _, dispatchErr := s.ensureDispatchedWorktree(ctx, group, task.TaskID)
+			if dispatchErr != nil {
+				warnings = append(warnings, task.TaskID+": "+dispatchErr.Error())
+			} else {
+				task = launched
+				s.launchTask(ctx, group, launched)
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"task":     task,
+		"unlocked": unlocked,
+		"warnings": warnings,
+		"seq":      seq,
+	})
+}
+
 // handleDeleteGroup 删除尚未启动的 staged 暂存组（running/done 一律 409 拒绝）。
 func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -329,6 +403,20 @@ func (s *Server) handleStartGroup(w http.ResponseWriter, r *http.Request) {
 		}
 		s.launchTask(ctx, group, window)
 		launched = append(launched, task.TaskID)
+	}
+	// 若暂存组创建已超过 5 分钟再启动，且存在无前置依赖但仍被人工闸门卡住的任务，则补充提醒一次（避免刚建组就启动时重复连发两条）。
+	if createdAt, parseErr := time.Parse(time.RFC3339, group.CreatedAt); parseErr == nil && time.Since(createdAt) > 5*time.Minute {
+		if allTasks, listErr := s.engine.ListTasks(ctx, groupID, ""); listErr == nil {
+			var waitingZeroDep []model.Task
+			for _, t := range allTasks {
+				if t.ManualHold && len(t.DependsOn) == 0 && t.Status == model.StatusBlocked {
+					waitingZeroDep = append(waitingZeroDep, t)
+				}
+			}
+			if len(waitingZeroDep) > 0 {
+				s.notifyManualGateCreated(ctx, groupID, waitingZeroDep)
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,

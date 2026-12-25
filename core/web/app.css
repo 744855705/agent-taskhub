@@ -489,12 +489,28 @@ tr:last-child td { border-bottom: none; }
 .git-commit-date { color: var(--faint); font-size: 0.74rem; margin-left: auto; }
 
 .group-task-list { display: flex; flex-direction: column; gap: 0.5rem; margin-top: 0.65rem; }
+.group-task-row { display: flex; align-items: center; gap: 0.6rem; padding: 0.65rem 0.85rem; border-radius: 10px; border: 1px solid var(--line-soft); background: rgba(11, 14, 20, 0.4); transition: border-color 0.15s, background 0.15s; }
+.group-task-row:hover { border-color: var(--accent); background: rgba(79, 140, 255, 0.07); }
+.group-task-row.row-held { border-color: rgba(246, 183, 60, 0.5); background: rgba(246, 183, 60, 0.07); }
+.group-task-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 0.7rem; padding: 0; border: 0; background: transparent; color: var(--text); cursor: pointer; text-align: left; }
 .group-task-link { display: flex; align-items: center; gap: 0.75rem; width: 100%; padding: 0.68rem 0.85rem; border-radius: 10px; border: 1px solid var(--line-soft); background: rgba(11, 14, 20, 0.4); color: var(--text); cursor: pointer; text-align: left; transition: border-color 0.15s, background 0.15s; }
 .group-task-link:hover { border-color: var(--accent); background: rgba(79, 140, 255, 0.07); }
 .group-task-link-body { flex: 1; display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; }
 .group-task-link-body strong { font-size: 0.88rem; font-weight: 600; color: var(--text); word-break: break-word; }
 .group-task-meta { display: flex; flex-wrap: wrap; gap: 0.35rem 0.65rem; font-size: 0.75rem; color: var(--muted); }
 .group-task-right { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+
+.task-card.task-card-held { border-color: rgba(246, 183, 60, 0.55); box-shadow: inset 0 0 0 1px rgba(246, 183, 60, 0.2); }
+.manual-hold-badge { display: inline-flex; align-items: center; padding: 0.1rem 0.48rem; border-radius: 999px; font-size: 0.72rem; font-weight: 600; color: #ffe09b; background: rgba(246, 183, 60, 0.18); border: 1px solid rgba(246, 183, 60, 0.5); white-space: nowrap; }
+.manual-hold-note { margin-top: 0.42rem; padding: 0.36rem 0.55rem; border-radius: 7px; background: rgba(246, 183, 60, 0.12); border: 1px solid rgba(246, 183, 60, 0.32); color: #ffe2a6; font-size: 0.76rem; word-break: break-word; }
+.card-quick-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.55rem; padding-top: 0.5rem; border-top: 1px solid var(--line-soft); }
+.btn-ok { background: rgba(61, 220, 151, 0.18); border-color: rgba(61, 220, 151, 0.55); color: #9cf5ce; }
+.btn-ok:hover { background: rgba(61, 220, 151, 0.28); }
+.manual-gate-banner { display: flex; flex-direction: column; gap: 0.55rem; padding: 0.8rem 0.95rem; border-radius: 10px; border: 1px solid rgba(246, 183, 60, 0.55); background: linear-gradient(135deg, rgba(246, 183, 60, 0.16), rgba(246, 183, 60, 0.05)); }
+.manual-gate-banner strong { color: #ffe19e; font-size: 0.92rem; }
+.manual-gate-banner p { margin: 0; font-size: 0.82rem; color: #e2d6bc; line-height: 1.5; }
+.manual-gate-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.55rem; padding: 0.6rem 0.8rem; border-radius: 9px; border: 1px dashed var(--line); background: rgba(11, 14, 20, 0.38); }
+.manual-gate-bar input { flex: 1; min-width: 220px; padding: 0.34rem 0.6rem; border-radius: 7px; border: 1px solid var(--line); background: rgba(11, 14, 20, 0.65); color: var(--text); font-size: 0.8rem; }
 
 .detail-col { display: flex; flex-direction: column; gap: 1rem; min-width: 0; }
 .detail-ops-grid, .detail-audit-grid { margin-bottom: 0; }

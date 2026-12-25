@@ -416,12 +416,91 @@ func (s *Server) approveDelivery(ctx context.Context, taskID, summary string) (*
 	if err := s.exportIndex(ctx, group.RepoPath); err != nil {
 		result.Warnings = append(result.Warnings, ".tasks/INDEX.md: "+err.Error())
 	}
+	s.notifyManualGateReadyAfterUpstream(ctx, group, taskID)
 	s.notifyEvent(ctx, notify.EventTaskDone, group.GroupID, taskID, "任务完成并合入集成枝", firstNonEmpty(summary, task.Title))
 	if groupDone {
 		s.notifyEvent(ctx, notify.EventGroupDone, group.GroupID, "", "任务组完成", "全部任务已终验并合并进 "+group.IntegrationBranch)
 		result.Warnings = append(result.Warnings, groupDoneWarning(group))
 	}
 	return result, nil
+}
+
+// consoleURL 返回本地 Web 控制台根地址（便于推送消息附带直达详情页链接）。
+func (s *Server) consoleURL() string {
+	addr := strings.TrimSpace(s.opts.Addr)
+	if addr == "" {
+		addr = "127.0.0.1:7420"
+	}
+	if strings.HasPrefix(addr, "http://") || strings.HasPrefix(addr, "https://") {
+		return strings.TrimRight(addr, "/")
+	}
+	return "http://" + addr
+}
+
+// notifyManualGateCreated 在创建含人工前置闸门的任务/任务组时发送提醒推送（时机 1）。
+func (s *Server) notifyManualGateCreated(ctx context.Context, groupID string, held []model.Task) {
+	if len(held) == 0 {
+		return
+	}
+	var lines []string
+	for _, t := range held {
+		line := fmt.Sprintf("- %s：%s", t.TaskID, firstNonEmpty(t.Title, t.TaskID))
+		if strings.TrimSpace(t.ManualHoldReason) != "" {
+			line += "（原因：" + strings.TrimSpace(t.ManualHoldReason) + "）"
+		}
+		lines = append(lines, line)
+	}
+	taskID := ""
+	link := s.consoleURL() + "/#/group/" + groupID
+	title := fmt.Sprintf("✋ 任务组 %s 含 %d 项人工放行任务", groupID, len(held))
+	if len(held) == 1 {
+		taskID = held[0].TaskID
+		link = s.consoleURL() + "/#/task/" + taskID
+		title = fmt.Sprintf("✋ 任务 %s 需要您手动放行", taskID)
+	}
+	body := "以下任务已设置人工前置闸门，未手动放行前不会自动进入执行：\n" +
+		strings.Join(lines, "\n") +
+		"\n请在准备好前置条件后前往控制台点击「手动放行」：" + link
+	s.notifyEvent(ctx, notify.EventManualGate, groupID, taskID, title, body)
+}
+
+// notifyManualGateReadyAfterUpstream 在上游任务完成后，提醒那些「前置已全完成、只差人工放行」的下游任务（时机 2）。
+func (s *Server) notifyManualGateReadyAfterUpstream(ctx context.Context, group *model.Group, completedTaskID string) {
+	if group == nil {
+		return
+	}
+	tasks, err := s.engine.ListTasks(ctx, group.GroupID, "")
+	if err != nil {
+		return
+	}
+	statuses := make(map[string]model.TaskStatus, len(tasks))
+	for _, t := range tasks {
+		statuses[t.TaskID] = t.Status
+	}
+	for _, t := range tasks {
+		if t.Status != model.StatusBlocked || !t.ManualHold || len(t.DependsOn) == 0 {
+			continue
+		}
+		dependsOnCompleted := false
+		allDone := true
+		for _, dep := range t.DependsOn {
+			if dep == completedTaskID {
+				dependsOnCompleted = true
+			}
+			if statuses[dep] != model.StatusDone {
+				allDone = false
+			}
+		}
+		if !dependsOnCompleted || !allDone {
+			continue
+		}
+		reason := firstNonEmpty(strings.TrimSpace(t.ManualHoldReason), "需人工确认后放行")
+		body := fmt.Sprintf("任务 %s（%s）的全部前置依赖（%s）已完成，目前仅等待您手动放行。\n卡住原因：%s\n直达详情页：%s/#/task/%s",
+			t.TaskID, firstNonEmpty(t.Title, t.TaskID), strings.Join(t.DependsOn, ", "),
+			reason, s.consoleURL(), t.TaskID)
+		s.notifyEvent(ctx, notify.EventManualGate, group.GroupID, t.TaskID,
+			"⏳ 前置已就绪，等待您手动放行", body)
+	}
 }
 
 // groupDoneWarning 是组完成时给运维的收尾提示（不构成错误，故走 warnings）。

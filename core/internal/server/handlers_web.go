@@ -231,8 +231,9 @@ type groupDetailStats struct {
 	EscalatedTasks int `json:"escalated_tasks"`
 	BlockedTasks   int `json:"blocked_tasks"`
 	ReadyTasks     int `json:"ready_tasks"`
-	StagedTasks    int `json:"staged_tasks"`
-	TotalRejects   int `json:"total_rejects"`
+	StagedTasks     int `json:"staged_tasks"`
+	ManualHeldTasks int `json:"manual_held_tasks"`
+	TotalRejects    int `json:"total_rejects"`
 	TotalReworks   int `json:"total_reworks"`
 	TotalNudges    int `json:"total_nudges"`
 	OpenIssues     int `json:"open_issues"`
@@ -312,6 +313,9 @@ func (s *Server) handleGroupDetail(w http.ResponseWriter, r *http.Request) {
 	stats := groupDetailStats{TotalTasks: len(tasks)}
 	badges := make(map[string]taskBadgeInfo, len(tasks))
 	for _, t := range tasks {
+		if t.ManualHold {
+			stats.ManualHeldTasks++
+		}
 		stats.TotalRejects += t.RejectCount
 		stats.TotalReworks += t.ReworkCount
 		switch t.Status {

@@ -23,6 +23,9 @@ func (e *Engine) ClaimTask(ctx context.Context, taskID, executor, sessionID stri
 		if err != nil {
 			return err
 		}
+		if t.ManualHold {
+			return fmt.Errorf("%w: task %s is held by manual gate (%s)", model.ErrDepsNotSatisfied, taskID, t.ManualHoldReason)
+		}
 		switch t.Status {
 		case model.StatusBlocked:
 			// 前置未完成：此时既不能施工也不能抢占，直接拒绝，下游保持原状等待解锁。

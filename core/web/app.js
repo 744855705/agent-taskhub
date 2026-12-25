@@ -1,10 +1,11 @@
 (function () {
   "use strict";
 
-  var EVENT_KEYS = ["escalated", "merge_conflict", "group_done", "task_done", "pending_verify", "rework"];
+  var EVENT_KEYS = ["escalated", "merge_conflict", "group_done", "manual_gate", "task_done", "pending_verify", "rework"];
   var SSE_EVENTS = [
     "group_created", "group_started", "group_done", "group_updated", "group_deleted", "task_claimed", "task_unlocked",
-    "task_updated", "plan_submitted", "plan_approved", "plan_rejected", "execution_started",
+    "task_updated", "task_manual_held", "task_manual_released", "task_manual_gate_waiting",
+    "plan_submitted", "plan_approved", "plan_rejected", "execution_started",
     "verify_submitted", "rework_requested", "merge_started", "merge_reverted", "task_done",
     "task_escalated", "task_cancelled", "wake_session", "launch_session",
     "task_added", "task_dispatched", "architect_message", "issue_recorded", "issue_updated",
@@ -46,7 +47,8 @@
     editingNotesGroupId: "", notesBusy: false, expandedDoneGroups: {},
     selectedGroupId: null, taskNotesBusy: false, groupDetailNotesBusy: false,
     groupDetailData: null, taskDetailBundle: null,
-    groupDocTab: "design", taskDocTab: "design", docRawMode: {}
+    groupDocTab: "design", taskDocTab: "design", docRawMode: {},
+    manualGateBusy: false
   };
 
   function byId(id) {
@@ -581,6 +583,59 @@
     return `<div class="meta-item"><span class="meta-label">${escapeHtml(label)}</span><span class="meta-value">${valueHtml}</span></div>`;
   }
 
+  function canManualHold(task) {
+    if (!task || task.manual_hold) { return false; }
+    if (task.status === "staged" || task.status === "blocked") { return true; }
+    return task.status === "ready" && !String(task.session_id || "").trim();
+  }
+
+  async function holdTask(taskId, reason, button) {
+    if (!taskId || state.manualGateBusy) { return; }
+    state.manualGateBusy = true;
+    setBusy(button, true);
+    try {
+      await api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/hold", {
+        method: "POST",
+        body: { reason: String(reason || "").trim() }
+      });
+      showToast("已手动 Block 任务 " + taskId + "（需人工点击放行后才会进入执行）", "ok");
+      var jobs = [loadBoard()];
+      if (state.selectedGroupId) { jobs.push(refreshGroupDrawer(state.selectedGroupId, true)); }
+      if (state.selectedTaskId === taskId) { jobs.push(refreshDrawer(taskId, true)); }
+      await Promise.all(jobs);
+    } catch (err) {
+      showToast("手动 Block 失败：" + err.message, "error");
+    } finally {
+      state.manualGateBusy = false;
+      setBusy(button, false);
+    }
+  }
+
+  async function releaseTask(taskId, reason, button) {
+    if (!taskId || state.manualGateBusy) { return; }
+    state.manualGateBusy = true;
+    setBusy(button, true);
+    try {
+      var res = await api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/release", {
+        method: "POST",
+        body: { reason: String(reason || "").trim() }
+      });
+      var msg = res && res.unlocked
+        ? "已手动放行 " + taskId + "，任务已立即解锁进入就绪队列"
+        : "已手动放行 " + taskId + "（解除人工闸门）";
+      showToast(msg, "ok");
+      var jobs = [loadBoard()];
+      if (state.selectedGroupId) { jobs.push(refreshGroupDrawer(state.selectedGroupId, true)); }
+      if (state.selectedTaskId === taskId) { jobs.push(refreshDrawer(taskId, true)); }
+      await Promise.all(jobs);
+    } catch (err) {
+      showToast("手动放行失败：" + err.message, "error");
+    } finally {
+      state.manualGateBusy = false;
+      setBusy(button, false);
+    }
+  }
+
   function renderTaskCard(task, group, taskMap, onlineTasks) {
     var deps = Array.isArray(task.depends_on) ? task.depends_on : [];
     var depHtml = deps.length ? deps.map(function (depId) {
@@ -601,7 +656,7 @@
     var mergeHtml = mergeCommit ? renderMeta("Merge Commit", `<code>${escapeHtml(mergeCommit)}</code>`) : "";
     var openCount = openIssues(issuesForTask(task.task_id)).length;
     var issueHtml = openCount > 0
-      ? `<div class="issue-strip">⚠ 未处理问题 ${openCount} 条（在任务详情抽屉中登记与处理）</div>`
+      ? `<div class="issue-strip">⚠ 未处理问题 ${openCount} 条（在任务详情中登记与处理）</div>`
       : "";
     var branch = escapeHtml(task.branch_name || "—");
     var sessionId = escapeHtml(task.session_id || "未绑定");
@@ -609,11 +664,25 @@
     var runtimeHtml = runtime
       ? '<div class="runtime-strip">' + runtimeBadgeHtml(runtime, task.status) + (isTerminalTask(task.status) ? "" : runtimeNudgeHtml(runtime)) + '</div>'
       : "";
-    return `<article class="task-card status-border-${cls}" data-task-id="${escapeHtml(task.task_id)}" tabindex="0" role="button" aria-label="查看任务 ${escapeHtml(task.task_id)} 详情">
+    var held = !!task.manual_hold;
+    var holdReason = String(task.manual_hold_reason || "").trim();
+    var holdNoteHtml = held
+      ? `<div class="manual-hold-note">✋ 人工前置闸门：${escapeHtml(holdReason || "需人工确认后放行")}</div>`
+      : "";
+    var quickActionHtml = held
+      ? `<div class="card-quick-actions"><button class="btn btn-ok btn-sm" type="button" data-quick-release="${escapeHtml(task.task_id)}">✅ 手动放行</button></div>`
+      : (canManualHold(task)
+          ? `<div class="card-quick-actions"><button class="btn btn-ghost btn-sm" type="button" data-quick-hold="${escapeHtml(task.task_id)}">✋ 手动 Block</button></div>`
+          : "");
+    return `<article class="task-card status-border-${cls}${held ? " task-card-held" : ""}" data-task-id="${escapeHtml(task.task_id)}" tabindex="0" role="button" aria-label="查看任务 ${escapeHtml(task.task_id)} 详情">
       <div class="task-head">
         <div><span class="task-id">${escapeHtml(task.task_id)}</span><span class="task-title">${escapeHtml(task.title || "")}</span></div>
-        <span class="status-badge status-${cls}" title="${escapeHtml(task.status || "")}">${escapeHtml(statusLabel(task.status))}</span>
+        <div class="group-task-right">
+          ${held ? '<span class="manual-hold-badge">✋ 待人工放行</span>' : ""}
+          <span class="status-badge status-${cls}" title="${escapeHtml(task.status || "")}">${escapeHtml(statusLabel(task.status))}</span>
+        </div>
       </div>
+      ${holdNoteHtml}
       ${runtimeHtml}
       <div class="task-meta-grid">
         ${renderMeta("Effective Base", `<code>${baseCommit}</code>`)}
@@ -626,6 +695,7 @@
       <div class="dep-row"><span class="label">depends_on</span>${depHtml}</div>
       ${issueHtml}
       ${task.escalation_reason ? `<div class="escalation-reason">⚠ ${escapeHtml(task.escalation_reason)}</div>` : ""}
+      ${quickActionHtml}
     </article>`;
   }
 
@@ -1112,9 +1182,9 @@
       <div class="kpi-strip">
         <div class="kpi-item kpi-ok"><span>已完成 / 总数</span><strong>${done}/${total}</strong></div>
         <div class="kpi-item"><span>执行中 / 待审验</span><strong>${Number(stats.running_tasks) || 0} / ${Number(stats.pending_tasks) || 0}</strong></div>
+        <div class="kpi-item ${(Number(stats.manual_held_tasks) || 0) > 0 ? "kpi-warn" : ""}"><span>✋ 待人工放行</span><strong>${Number(stats.manual_held_tasks) || 0}</strong></div>
         <div class="kpi-item ${(Number(stats.escalated_tasks) || 0) > 0 ? "kpi-alert" : ""}"><span>需人工处理</span><strong>${Number(stats.escalated_tasks) || 0}</strong></div>
         <div class="kpi-item ${(Number(stats.open_issues) || 0) + (Number(stats.open_questions) || 0) > 0 ? "kpi-warn" : ""}"><span>未处理问题 / 待答提问</span><strong>${Number(stats.open_issues) || 0} / ${Number(stats.open_questions) || 0}</strong></div>
-        <div class="kpi-item"><span>累计打回 / 返工 / 抽动</span><strong>${Number(stats.total_rejects) || 0} / ${Number(stats.total_reworks) || 0} / ${Number(stats.total_nudges) || 0}</strong></div>
         <div class="kpi-item"><span>集成枝提交 / 改动文件</span><strong>${gitSummary && gitSummary.available ? (gitSummary.commit_count + " / " + gitSummary.files_changed) : "—"}</strong></div>
       </div>
     `;
@@ -1166,25 +1236,37 @@
       var tNotes = String(t.notes || "").trim();
       var deps = Array.isArray(t.depends_on) && t.depends_on.length ? t.depends_on.join(", ") : "无前置（波次起点）";
       var b = badges[t.task_id] || {};
+      var held = !!t.manual_hold;
+      var holdReason = String(t.manual_hold_reason || "").trim();
       var alerts = [];
+      if (held) { alerts.push('<span class="manual-hold-badge">✋ 待人工放行</span>'); }
       if (b.open_issues > 0) { alerts.push(`<span class="issue-alert">⚠ ${b.open_issues} 问题</span>`); }
       if (b.open_questions > 0) { alerts.push(`<span class="issue-alert">❓ ${b.open_questions} 提问</span>`); }
       if (t.reject_count > 0 || t.rework_count > 0) { alerts.push(`<span class="counters">打回 ${t.reject_count} · 返工 ${t.rework_count}</span>`); }
-      return `<button type="button" class="group-task-link" data-jump-task="${escapeHtml(t.task_id)}">
-        <span class="task-id">${escapeHtml(t.task_id)}</span>
-        <span class="group-task-link-body">
-          <strong>${escapeHtml(t.title || t.task_id)}</strong>
-          <span class="group-task-meta">
-            <span>前置：${escapeHtml(deps)}</span>
-            ${t.merge_commit ? `<span>合入：<code>${escapeHtml(t.merge_commit)}</code></span>` : ""}
-            ${tNotes ? `<span>📝 ${escapeHtml(tNotes)}</span>` : ""}
+      var gateBtn = held
+        ? `<button class="btn btn-ok btn-sm" type="button" data-quick-release="${escapeHtml(t.task_id)}">✅ 放行</button>`
+        : (canManualHold(t)
+            ? `<button class="btn btn-ghost btn-sm" type="button" data-quick-hold="${escapeHtml(t.task_id)}">✋ Block</button>`
+            : "");
+      return `<div class="group-task-row${held ? " row-held" : ""}">
+        <button type="button" class="group-task-main" data-jump-task="${escapeHtml(t.task_id)}">
+          <span class="task-id">${escapeHtml(t.task_id)}</span>
+          <span class="group-task-link-body">
+            <strong>${escapeHtml(t.title || t.task_id)}</strong>
+            <span class="group-task-meta">
+              <span>前置：${escapeHtml(deps)}</span>
+              ${held && holdReason ? `<span>✋ ${escapeHtml(holdReason)}</span>` : ""}
+              ${t.merge_commit ? `<span>合入：<code>${escapeHtml(t.merge_commit)}</code></span>` : ""}
+              ${tNotes ? `<span>📝 ${escapeHtml(tNotes)}</span>` : ""}
+            </span>
           </span>
-        </span>
-        <span class="group-task-right">
+        </button>
+        <div class="group-task-right">
           ${alerts.join("")}
           <span class="status-badge status-${cls}">${escapeHtml(statusLabel(t.status))}</span>
-        </span>
-      </button>`;
+          ${gateBtn}
+        </div>
+      </div>`;
     }).join("") : `<p class="muted">该任务组暂无子任务。</p>`;
     byId("group-page-tasks").innerHTML = `
       <div class="card-head">
@@ -1354,12 +1436,41 @@
       ? `<button class="btn btn-sm" type="button" data-open-group-from-task="${escapeHtml(task.group_id)}">查看所属任务组详情</button>`
       : "";
 
+    var held = !!task.manual_hold;
+    var holdReason = String(task.manual_hold_reason || "").trim();
+    var allUpstreamDone = upstream.every(function (u) { return u.status === "done"; });
+    var manualGateHtml = "";
+    if (held) {
+      var readyHint = task.status === "staged"
+        ? "当前任务组处于暂存态；您现在可以提前放行，也可以等启动组并核查完毕后再放行。"
+        : (allUpstreamDone
+            ? "所有前置依赖已全部满足，目前仅等待您点击「手动放行」，放行后立即解锁进入就绪队列！"
+            : "仍有上游前置依赖未完成；您可提前解除人工闸门，解除后将在上游完成时自动解锁。");
+      manualGateHtml = `<div class="manual-gate-banner">
+        <strong>✋ 人工前置闸门已锁定 — 等待您的手动放行</strong>
+        <p>卡住原因：${escapeHtml(holdReason || "需人工确认后放行")} · ${escapeHtml(readyHint)}</p>
+        <div class="manual-gate-bar">
+          <input id="task-release-reason-input" type="text" placeholder="可选：填写放行确认说明（记录进审计时间线）">
+          <button class="btn btn-ok" type="button" data-task-release-btn="${escapeHtml(task.task_id)}">✅ 确认并手动放行</button>
+        </div>
+      </div>`;
+    } else if (canManualHold(task)) {
+      manualGateHtml = `<div class="manual-gate-bar">
+        <span class="muted">${task.manual_released_at ? "✅ 已于 " + escapeHtml(formatTime(task.manual_released_at)) + " 人工放行 · " : ""}✋ 如需人工确认后再放行本任务：</span>
+        <input id="task-hold-reason-input" type="text" placeholder="输入手动 Block 原因（例如：等模型下载完再跑）">
+        <button class="btn btn-warning btn-sm" type="button" data-task-hold-btn="${escapeHtml(task.task_id)}">✋ 手动 Block（暂停放行）</button>
+      </div>`;
+    } else if (task.manual_released_at) {
+      manualGateHtml = `<p class="hint">✅ 本任务曾设人工前置闸门，已于 ${escapeHtml(formatTime(task.manual_released_at))} 手动放行。</p>`;
+    }
+
     byId("task-page-hero").innerHTML = `
       <div class="hero-top">
         <div>
           <div class="hero-title-row">
             <span class="task-id">${escapeHtml(task.task_id)}</span>
             <h2 class="hero-title">${escapeHtml(task.title || task.task_id)}</h2>
+            ${held ? '<span class="manual-hold-badge">✋ 待人工放行</span>' : ""}
             <span class="status-badge status-${statusClass(task.status)}">${escapeHtml(statusLabel(task.status))}</span>
             ${runtimeBadgeHtml(runtime, task.status)}
           </div>
@@ -1372,6 +1483,7 @@
           </div>
         </div>
       </div>
+      ${manualGateHtml}
       ${task.escalation_reason ? `<div class="escalation-reason">⚠ 升级原因：${escapeHtml(task.escalation_reason)}</div>` : ""}
     `;
 
@@ -2496,6 +2608,25 @@
         renderBoard();
         return;
       }
+      var quickReleaseBtn = event.target.closest("button[data-quick-release]");
+      if (quickReleaseBtn) {
+        event.stopPropagation();
+        var rtid = quickReleaseBtn.getAttribute("data-quick-release");
+        if (window.confirm("确认手动放行任务 " + rtid + "？（解除人工前置闸门；若组已运行且上游已就绪将立即进入就绪队列）")) {
+          void releaseTask(rtid, "看板一键放行", quickReleaseBtn);
+        }
+        return;
+      }
+      var quickHoldBtn = event.target.closest("button[data-quick-hold]");
+      if (quickHoldBtn) {
+        event.stopPropagation();
+        var htid = quickHoldBtn.getAttribute("data-quick-hold");
+        var reason = window.prompt("请输入手动 Block 任务 " + htid + " 的原因（可选，留空也可）：", "");
+        if (reason !== null) {
+          void holdTask(htid, reason, quickHoldBtn);
+        }
+        return;
+      }
       var openGroupBtn = event.target.closest("[data-open-group]");
       if (openGroupBtn) {
         openGroupPage(openGroupBtn.getAttribute("data-open-group"), true);
@@ -2536,6 +2667,23 @@
         });
         return;
       }
+      var quickReleaseBtn = event.target.closest("button[data-quick-release]");
+      if (quickReleaseBtn) {
+        var rtid = quickReleaseBtn.getAttribute("data-quick-release");
+        if (window.confirm("确认手动放行任务 " + rtid + "？")) {
+          void releaseTask(rtid, "任务组详情页放行", quickReleaseBtn);
+        }
+        return;
+      }
+      var quickHoldBtn = event.target.closest("button[data-quick-hold]");
+      if (quickHoldBtn) {
+        var htid = quickHoldBtn.getAttribute("data-quick-hold");
+        var reason = window.prompt("请输入手动 Block 任务 " + htid + " 的原因（可选）：", "");
+        if (reason !== null) {
+          void holdTask(htid, reason, quickHoldBtn);
+        }
+        return;
+      }
       var jumpTaskBtn = event.target.closest("button[data-jump-task]");
       if (jumpTaskBtn) {
         openTaskPage(jumpTaskBtn.getAttribute("data-jump-task"), true);
@@ -2561,9 +2709,38 @@
         if (targetGid) { openGroupPage(targetGid, true); }
         return;
       }
+      var quickReleaseBtn = event.target.closest("button[data-quick-release]");
+      if (quickReleaseBtn) {
+        var rtid = quickReleaseBtn.getAttribute("data-quick-release");
+        if (window.confirm("确认手动放行任务 " + rtid + "？")) {
+          void releaseTask(rtid, "任务组详情页放行", quickReleaseBtn);
+        }
+        return;
+      }
+      var quickHoldBtn = event.target.closest("button[data-quick-hold]");
+      if (quickHoldBtn) {
+        var htid = quickHoldBtn.getAttribute("data-quick-hold");
+        var reason = window.prompt("请输入手动 Block 任务 " + htid + " 的原因（可选）：", "");
+        if (reason !== null) {
+          void holdTask(htid, reason, quickHoldBtn);
+        }
+        return;
+      }
       var jumpTaskBtn = event.target.closest("button[data-jump-task]");
       if (jumpTaskBtn) {
         openTaskPage(jumpTaskBtn.getAttribute("data-jump-task"), true);
+        return;
+      }
+      var releaseBtn = event.target.closest("button[data-task-release-btn]");
+      if (releaseBtn) {
+        var relInput = byId("task-release-reason-input");
+        void releaseTask(releaseBtn.getAttribute("data-task-release-btn"), relInput ? relInput.value : "", releaseBtn);
+        return;
+      }
+      var holdBtn = event.target.closest("button[data-task-hold-btn]");
+      if (holdBtn) {
+        var holdInput = byId("task-hold-reason-input");
+        void holdTask(holdBtn.getAttribute("data-task-hold-btn"), holdInput ? holdInput.value : "", holdBtn);
         return;
       }
       var saveBtn = event.target.closest("button[data-task-notes-save]");

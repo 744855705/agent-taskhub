@@ -41,6 +41,7 @@ const (
 	EventTaskDone      = "task_done"
 	EventPendingVerify = "pending_verify"
 	EventRework        = "rework"
+	EventManualGate    = "manual_gate"
 )
 
 // 默认值与上限。
@@ -107,6 +108,7 @@ func DefaultConfig() Config {
 			EventEscalated:     true,
 			EventMergeConflict: true,
 			EventGroupDone:     true,
+			EventManualGate:    true,
 			EventTaskDone:      false,
 			EventPendingVerify: false,
 			EventRework:        false,
@@ -139,6 +141,8 @@ func (c Config) clone() Config {
 func (c *Config) normalize() {
 	if c.Events == nil {
 		c.Events = DefaultConfig().Events
+	} else if _, exists := c.Events[EventManualGate]; !exists {
+		c.Events[EventManualGate] = true
 	}
 	msgType := strings.ToLower(strings.TrimSpace(c.WecomWebhook.MsgType))
 	if msgType != msgTypeText {

@@ -9,7 +9,8 @@ import (
 	"github.com/744855705/agent-taskhub/core/internal/model"
 )
 
-const taskColumns = `task_id, group_id, title, notes, purpose, goal, impact_scope, task_dir, status, worktree_path, branch_name,
+const taskColumns = `task_id, group_id, title, notes, purpose, goal, impact_scope, task_dir, status,
+	manual_hold, manual_hold_reason, manual_released_at, worktree_path, branch_name,
 	executor, session_id, plan_rev, approval_id, approved_scope_json, patch_path,
 	delivery_report_path, reject_count, rework_count, max_rejects, max_reworks,
 	last_seq, escalation_reason, effective_base_commit, merge_commit, report_rev,
@@ -23,7 +24,9 @@ type rowScanner interface {
 // scanTask 按 taskColumns 的顺序解出一行任务；DependsOn 由调用方补全。
 func scanTask(sc rowScanner) (*model.Task, error) {
 	var t model.Task
+	var holdInt int
 	err := sc.Scan(&t.TaskID, &t.GroupID, &t.Title, &t.Notes, &t.Purpose, &t.Goal, &t.ImpactScope, &t.TaskDir, &t.Status,
+		&holdInt, &t.ManualHoldReason, &t.ManualReleasedAt,
 		&t.WorktreePath, &t.BranchName, &t.Executor, &t.SessionID, &t.PlanRev,
 		&t.ApprovalID, &t.ApprovedScopeJSON, &t.PatchPath, &t.DeliveryReportPath,
 		&t.RejectCount, &t.ReworkCount, &t.MaxRejects, &t.MaxReworks,
@@ -32,6 +35,7 @@ func scanTask(sc rowScanner) (*model.Task, error) {
 	if err != nil {
 		return nil, fmt.Errorf("dag: scan task: %w", err)
 	}
+	t.ManualHold = holdInt != 0
 	t.DependsOn = []string{}
 	return &t, nil
 }
@@ -79,14 +83,16 @@ func getTaskTx(ctx context.Context, tx *sql.Tx, taskID string) (*model.Task, err
 // updateTaskTx 把任务快照整体写回（严禁改 title，保留主键与创建时间不动）。
 func updateTaskTx(ctx context.Context, tx *sql.Tx, t *model.Task) error {
 	_, err := tx.ExecContext(ctx, `UPDATE tasks SET
-		  group_id = ?, notes = ?, purpose = ?, goal = ?, impact_scope = ?, task_dir = ?, status = ?, worktree_path = ?,
+		  group_id = ?, notes = ?, purpose = ?, goal = ?, impact_scope = ?, task_dir = ?, status = ?,
+		  manual_hold = ?, manual_hold_reason = ?, manual_released_at = ?, worktree_path = ?,
 		  branch_name = ?, executor = ?, session_id = ?, plan_rev = ?, approval_id = ?,
 		  approved_scope_json = ?, patch_path = ?, delivery_report_path = ?,
 		  reject_count = ?, rework_count = ?, max_rejects = ?, max_reworks = ?,
 		  last_seq = ?, escalation_reason = ?, effective_base_commit = ?,
 		  merge_commit = ?, report_rev = ?, updated_at = ?
 		WHERE task_id = ?`,
-		t.GroupID, t.Notes, t.Purpose, t.Goal, t.ImpactScope, t.TaskDir, string(t.Status), t.WorktreePath,
+		t.GroupID, t.Notes, t.Purpose, t.Goal, t.ImpactScope, t.TaskDir, string(t.Status),
+		boolToInt(t.ManualHold), t.ManualHoldReason, t.ManualReleasedAt, t.WorktreePath,
 		t.BranchName, t.Executor, t.SessionID, t.PlanRev, t.ApprovalID,
 		t.ApprovedScopeJSON, t.PatchPath, t.DeliveryReportPath,
 		t.RejectCount, t.ReworkCount, t.MaxRejects, t.MaxReworks,

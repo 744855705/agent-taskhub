@@ -49,6 +49,8 @@ const usage = `taskhub — 本地多智能体任务分发控制面
   request-rework <task_id> --patch <path> --reason <text>
   approve-delivery <task_id> --summary <text>
   resolve-escalation <task_id> --action retry|cancel --reason <text>
+  hold <task_id> [--reason <text>]      手动 Block（加人工前置闸门，未放行前不会进入执行）
+  release <task_id> [--reason <text>]   手动放行人工前置闸门（上游就绪时自动转 ready）
   cancel <task_id> --reason <text>
   send <task_id> (--message <text> | --file <md>) [--mode auto|session|watch] [--issues <csv>]
                                         架构师自由发消息（消息不改任务状态）
@@ -132,6 +134,10 @@ func run(args []string) int {
 		return cmdApproveDelivery(rest)
 	case "resolve-escalation":
 		return cmdResolveEscalation(rest)
+	case "hold":
+		return cmdHoldTask(rest)
+	case "release":
+		return cmdReleaseTask(rest)
 	case "cancel":
 		return cmdCancelTask(rest)
 	case "send":

@@ -57,22 +57,24 @@ func (e *Engine) AddTask(ctx context.Context, groupID string, in CreateTaskInput
 			return err
 		}
 
-		status, err := initialTaskStatus(ctx, tx, groupID, g.Status, deps)
+		status, err := initialTaskStatus(ctx, tx, groupID, g.Status, deps, in.ManualHold)
 		if err != nil {
 			return err
 		}
 
 		now := model.Now()
 		task = &model.Task{
-			TaskID:      taskID,
-			GroupID:     groupID,
-			Title:       in.Title,
-			Notes:       in.Notes,
-			Purpose:     in.Purpose,
-			Goal:        in.Goal,
-			ImpactScope: in.ImpactScope,
-			TaskDir:     in.TaskDir,
-			Status:      status,
+			TaskID:           taskID,
+			GroupID:          groupID,
+			Title:            in.Title,
+			Notes:            in.Notes,
+			Purpose:          in.Purpose,
+			Goal:             in.Goal,
+			ImpactScope:      in.ImpactScope,
+			ManualHold:       in.ManualHold,
+			ManualHoldReason: strings.TrimSpace(in.ManualHoldReason),
+			TaskDir:          in.TaskDir,
+			Status:           status,
 			DependsOn:  deps,
 			MaxRejects: defaultIfNotPositive(in.MaxRejects, defaultMaxRejects),
 			MaxReworks: defaultIfNotPositive(in.MaxReworks, defaultMaxReworks),
@@ -174,10 +176,13 @@ func dependsTransitivelyOn(ctx context.Context, tx *sql.Tx, current, target stri
 	return false, nil
 }
 
-// initialTaskStatus 判定追加任务的初始状态：staged 组保持 staged，否则按前置完成度决定。
-func initialTaskStatus(ctx context.Context, tx *sql.Tx, groupID string, groupStatus model.GroupStatus, deps []string) (model.TaskStatus, error) {
+// initialTaskStatus 判定追加任务的初始状态：staged 组保持 staged；设了人工闸门保持 blocked；否则按前置完成度决定。
+func initialTaskStatus(ctx context.Context, tx *sql.Tx, groupID string, groupStatus model.GroupStatus, deps []string, manualHold bool) (model.TaskStatus, error) {
 	if groupStatus == model.GroupStaged {
 		return model.StatusStaged, nil
+	}
+	if manualHold {
+		return model.StatusBlocked, nil
 	}
 	for _, dep := range deps {
 		var depStatus model.TaskStatus

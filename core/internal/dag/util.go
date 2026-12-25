@@ -118,12 +118,21 @@ func nonNilStrings(in []string) []string {
 	return in
 }
 
+// boolToInt 把 bool 编码为 SQLite 的 0/1 整型列。
+func boolToInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
 // insertTaskTx 写入任务行。
 func insertTaskTx(ctx context.Context, tx *sql.Tx, t model.Task) error {
 	_, err := tx.ExecContext(ctx,
 		`INSERT INTO tasks (`+taskColumns+`)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.TaskID, t.GroupID, t.Title, t.Notes, t.Purpose, t.Goal, t.ImpactScope, t.TaskDir, string(t.Status), t.WorktreePath,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.TaskID, t.GroupID, t.Title, t.Notes, t.Purpose, t.Goal, t.ImpactScope, t.TaskDir, string(t.Status),
+		boolToInt(t.ManualHold), t.ManualHoldReason, t.ManualReleasedAt, t.WorktreePath,
 		t.BranchName, t.Executor, t.SessionID, t.PlanRev, t.ApprovalID,
 		t.ApprovedScopeJSON, t.PatchPath, t.DeliveryReportPath,
 		t.RejectCount, t.ReworkCount, t.MaxRejects, t.MaxReworks,
