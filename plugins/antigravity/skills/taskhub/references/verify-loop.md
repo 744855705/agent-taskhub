@@ -22,6 +22,7 @@ description: >-
 当任务组通过 `taskhub` 注册并启动后，架构师侧在后台运行：
 
 ```bash
+export TASKHUB_ARCHITECT_ID=antigravity   # 或每条命令追加 --architect antigravity
 taskhub watch-group <GroupID> --role architect
 ```
 
@@ -55,6 +56,14 @@ taskhub watch-group <GroupID> --role architect
      - **终止任务**（`taskhub cancel <TaskID> --reason "<原因>"`）：彻底放弃该任务时使用，服务端会同步强停已绑定的执行端会话，防止后台残余死循环拖垮宿主机。
    - 会话正常输出新回复或执行端定期上报 `taskhub progress` 时，看门狗不会误报死锁。
 7. **`task_manual_gate_waiting` / `task_manual_released`（人工前置闸门）**：当任务设有 `manual_hold: true` 时，严禁架构师绕过或自动放行——保持等待人类在 Web 控制台或 `taskhub release <TaskID>` 点击放行；一旦收到 `task_manual_released`（及随之触发的 `task_unlocked`），立即按正常波次纪律调用 `taskhub dispatch <GroupID> --task <TaskID>` 派发执行。
+
+### 多架构师严格隔离与多执行器（v2.0 增补）
+
+- **归属锁定，严禁接盘**：任务组 `owner_architect` 建组后永久锁定为发布架构师（本客户端固定 `antigravity`），不提供跨架构师接盘/归属转移接口。`watch-group` / `task-info` / `delivery_report.md` 审读时核对 `owner_architect`；收到 `403 architect_mismatch` 立即停止并向用户如实说明，绝不伪造身份或尝试转交归属。
+- **发布前在线选型**：用户未指定执行器时，必须调 `taskhub list-executors --online` 读取在线执行器（`executor_id`、`display_name`、`capabilities` 能力标签、`active_tasks`）并询问用户选择；组级默认写入 `default_executor`，任务级定向写入 `target_executor`（留空继承组级）。列表为空时如实告知并让用户选择「暂存等待」或「稍后重试」，不得猜名字填充。
+- **审批计划时校验执行器**：`pending_approval` 读取 `task-info` 时，核对 `latest_plan` 的改动范围/护栏，同时核对任务的 `target_executor`（或所属任务组 `default_executor`）与用户选定一致且该执行器当前在线；若目标执行器离线或未注册，先向用户确认「等待上线」或「改派其它在线执行器」，不得静默改派或留空。
+- **派发前确认在线**：`gated` 模式 `taskhub dispatch <GroupID>` 前先 `taskhub list-executors --online` 确认目标执行器在线，避免任务无人接单空转。
+- **同步兜底**：后台 `watch-group` 不可用时，可临时用 `taskhub pending-actions --architect antigravity` 列出本架构师未闭环待办（计划审批 / 终验 / 问答 / 停摆 / 升级 / 人工闸门），逐条处理后重新 `watch-group`。
 
 ### 最终工作流规则（v1.2）
 

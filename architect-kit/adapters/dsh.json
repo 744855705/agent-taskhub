@@ -1,0 +1,21 @@
+{
+  "$schema": "../interface.schema.json",
+  "id": "dsh",
+  "display_name": "DeepSeek Harness",
+  "architect_id": "dsh",
+  "event_loop_mode": "async_background_watch",
+  "skill_target": {
+    "path": "~/.dsh/skills/taskhub",
+    "source": "architect-kit/core",
+    "kind": "skill_symlink",
+    "format": "skill"
+  },
+  "mcp_config": {
+    "config_path": "~/.dsh/profiles/<profile>/cordis.yml",
+    "strategy": "manual_merge",
+    "server_name": "taskhub",
+    "format": "cordis.yml",
+    "snippet": "- id: mcp-taskhub\n  name: '@deepseek-ai/dsh-mcp-client'\n  config:\n    serverName: taskhub\n    transport: stdio\n    command: taskhub\n    args: ['mcp', '--role', 'architect', '--architect', 'dsh']\n"
+  },
+  "notes": "也可在 Web 控制台 Settings → MCP 添加同样的 stdio server（command=taskhub，args=mcp --role architect --architect dsh）。默认执行端安装会把 ~/.dsh/skills/taskhub 指向 dsh-kit；显式使用 --architects dsh 时改为挂载架构师核心协议。"
+}

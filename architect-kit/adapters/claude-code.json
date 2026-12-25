@@ -1,0 +1,21 @@
+{
+  "$schema": "../interface.schema.json",
+  "id": "claude-code",
+  "display_name": "Claude Code",
+  "architect_id": "claude-code",
+  "event_loop_mode": "async_background_watch",
+  "skill_target": {
+    "path": "~/.claude/skills/taskhub",
+    "source": "architect-kit/core",
+    "kind": "skill_symlink",
+    "format": "skill"
+  },
+  "mcp_config": {
+    "config_path": "~/.claude.json",
+    "strategy": "manual_cli",
+    "server_name": "taskhub",
+    "format": "json",
+    "snippet": "claude mcp add taskhub --env TASKHUB_ARCHITECT_ID=claude-code -- taskhub mcp --role architect --architect claude-code"
+  },
+  "notes": "技能目录挂载唯一核心协议；MCP 可用 claude mcp add 注册（等价于在 ~/.claude.json 的 mcpServers 中写入相同条目）。"
+}

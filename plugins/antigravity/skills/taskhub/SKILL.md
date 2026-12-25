@@ -6,6 +6,9 @@ description: >-
   (G<YYMMDD>-<NNN>) persisted in TaskHub as staged or started immediately,
   and lets any brand-new zero-context conversation list, inspect, start, or
   fully supervise staged groups end-to-end without manual executor touch.
+  v2.0 adds locked owner_architect ownership (no cross-architect takeover),
+  online executor selection via `list-executors --online`, and group default /
+  task target executor routing.
 ---
 
 # TaskHub 架构师托管入口（唯一原生 `/taskhub` Skill）
@@ -39,6 +42,13 @@ description: >-
 - 检查用户是否已明确提供目标项目的**主工作区绝对路径（`repo_path`）**；
 - 如果当前对话未指定主工作区，或当前打开的目录与讨论的目标项目不一致，**必须先向用户确认目标主工作区绝对路径**，严禁猜测。
 
+### A1.5 执行器选型与归属锁定（发布前必做）
+- **身份**：本对话的发布架构师身份固定为 `antigravity`（可在会话开头 `export TASKHUB_ARCHITECT_ID=antigravity`，或每条命令追加 `--architect antigravity`）。`create-group` 会把归属写入 `owner_architect`，**建组后永久锁定不可修改**；本协议**不提供、不调用任何跨架构师接盘/归属转移接口**，遇到 `403 architect_mismatch` 立即停止并如实告知用户。
+- **用户未指定执行器时禁止自行默认**：先运行 `taskhub list-executors --online`，读取在线执行器列表（`executor_id`、`display_name`、`capabilities` 能力标签 `auto_session`/`steer`/`interrupt`/`question_modal`、`active_tasks`、`last_seen_at`），把清单与能力标签展示给用户，用 `ask_question` 让用户选择执行器；
+- 若 `--online` 列表为空：如实告知当前没有在线执行器，给出「暂存为 `staged` 等执行器上线后再启动」或「稍后重试」选项，**绝不猜一个执行器名填上**；
+- 用户选定后：组级默认写入 `group.json` 的 `default_executor`（或 `taskhub create-group --file <group.json> --executor <executor_id>` 覆盖）；任务级定向写入该任务 JSON 的 `target_executor`（留空则继承组级默认）；
+- 用户已指定执行器 ID 时仍建议查询确认其在线；离线时提醒用户并请其选择等待或改用其它在线执行器。
+
 ### A2. 实查基线并生成零上下文自包含任务包
 进入目标主工作区只读实查（`git rev-parse --short HEAD`、`git status --porcelain`、已有 `.tasks/INDEX.md` 与源码/测试结构），按以下规范落盘（模板见 [references/design-template.md](./references/design-template.md)、[references/manifest-template.md](./references/manifest-template.md)、[references/task-template.md](./references/task-template.md)、[references/index-template.md](./references/index-template.md)）：
 
@@ -58,11 +68,12 @@ description: >-
    - 对所有新写裁判脚本做语法检查与基线试跑（确认当前 `Base Commit` 下按预期失败，且既有兼容测试通过）；
    - 更新主仓 `.tasks/INDEX.md`（只追加/原地更新状态，严禁删历史行）。
 5. **生成 `group.json` 并注册为 `staged`（持久化到 TaskHub）**：
-   - `group.json` 必须填写 `group_id`、`repo_path`、`base_commit`、`dispatch_mode`（默认 `"gated"`）、`integration_branch`（默认 `"taskhub/<GroupID>"`）、`title`（**建组后锁定不可修改**）、`notes`（面向人类阅读的可选备注，后续可随时在详情页/CLI 改）、`purpose`（**具体目的**）、`goal`（**要达成的目标**）、`impact_scope`（**影响面有多大**）、`design_doc_path`（**原始总需求设计文档相对路径**，如 `.tasks/<GroupID>-<slug>/DESIGN.md`）、`manifest_path`（相对主仓路径如 `.tasks/<GroupID>-<slug>/MANIFEST.md`）与 `tasks` 列表；
+   - `group.json` 必须填写 `group_id`、`repo_path`、`base_commit`、`dispatch_mode`（默认 `"gated"`）、`integration_branch`（默认 `"taskhub/<GroupID>"`）、`title`（**建组后锁定不可修改**）、`notes`（面向人类阅读的可选备注，后续可随时在详情页/CLI 改）、`purpose`（**具体目的**）、`goal`（**要达成的目标**）、`impact_scope`（**影响面有多大**）、`design_doc_path`（**原始总需求设计文档相对路径**，如 `.tasks/<GroupID>-<slug>/DESIGN.md`）、`manifest_path`（相对主仓路径如 `.tasks/<GroupID>-<slug>/MANIFEST.md`）、`owner_architect`（固定 `"antigravity"`，建组后锁定不可转移）、`default_executor`（= 用户选定的执行器 `executor_id`，**不得留空**）与 `tasks` 列表；每个任务可另填 `target_executor` 做任务级定向（留空继承组级 `default_executor`）；
    - `tasks` 中的每个子任务同样必须填写 `task_id`、`title`（锁定不可改）、`purpose`（具体目的）、`goal`（要达成的目标）、`impact_scope`（影响面有多大）、可选 `notes`（人类备注）、`task_dir`、`depends_on`，确保 Web 控制台任务组详情页与子任务详情页开箱即用；
    - **人工前置闸门（可选）**：若某个子任务需要**人类手动确认/准备外部条件（如下载模型、人工核检）后才能放行**（即使没有任何代码前置 `depends_on`），直接在该任务里声明 `"manual_hold": true` 与 `"manual_hold_reason": "<明确写清需人类做什么>"`。建组时 TaskHub 会自动发单向提醒推送，且未放行前绝不自动开工。
-   - 执行：
+   - 执行（未 `export TASKHUB_ARCHITECT_ID=antigravity` 时，所有架构师命令追加 `--architect antigravity`）：
      ```bash
+     export TASKHUB_ARCHITECT_ID=antigravity
      taskhub up
      taskhub create-group --file .tasks/<GroupID>-<group-slug>/group.json
      ```
@@ -77,8 +88,9 @@ description: >-
 
 ## 路径 B：无参数调用 `/taskhub`（零上下文读取暂存组并拉起执行）
 
-1. 确保服务运行并拉取全部任务组：
+1. 确保服务运行并拉取全部任务组（先 `export TASKHUB_ARCHITECT_ID=antigravity`，或每条命令追加 `--architect antigravity`；列表仅返回 `antigravity` 名下及历史无主任务组）：
    ```bash
+   export TASKHUB_ARCHITECT_ID=antigravity
    taskhub up
    taskhub list-groups --status staged
    taskhub list-groups --status running
@@ -104,14 +116,16 @@ description: >-
    - 运行 `git -C "<repo_path>" rev-parse --short HEAD` 对照暂存组的 `base_commit`；
    - 若主分支 `HEAD` 已前进，简明告知差异并确认是否传入 `--base-commit <最新HEAD>` 刷新基线后再启动（默认推荐刷新到最新 `HEAD`）。
 3. **Architect 主动发车 + 后台全自动托管**：
-   - 执行：
+   - 执行（身份沿用 `TASKHUB_ARCHITECT_ID=antigravity`，或追加 `--architect antigravity`）：
      ```bash
+     export TASKHUB_ARCHITECT_ID=antigravity
      taskhub start-group <GroupID> [--base-commit <sha>]
      ```
    - 立即后台挂起架构师监听循环（不要前台阻塞）：
      ```bash
      taskhub watch-group <GroupID> --role architect --since-seq 0 --timeout 3600
      ```
+   - 派发/审批前核对目标执行器：`pending_approval` 时核对 `task-info` 的 `target_executor`（或任务组 `default_executor`）与用户选定一致且执行器当前在线；若离线，先向用户确认等待或改派，不静默改派。`gated` 模式 `taskhub dispatch <GroupID>` 前先 `taskhub list-executors --online` 确认目标执行器在线。
    - 此后**严格读取并遵循** [references/verify-loop.md](./references/verify-loop.md) 与 [references/rescue-patch.md](./references/rescue-patch.md)，全自动处置：
      - `pending_approval` → 审计划范围与命令，`approve-plan` 或 `reject-plan`；
      - `executor_question` → 对照 `MANIFEST.md` 与 `TASK.md` 直接 `taskhub answer`（仅真正业务未决/规格冲突才升级人工）；
@@ -125,3 +139,4 @@ description: >-
 ## 备注与暂存管理纪律
 - **标题不可改，备注可改**：任何时候严禁修改任务组或子任务的 `title`；人类备注可通过 `taskhub group-notes <GroupID> --notes "..."` 或 Web 控制台的任务组/子任务详情页随时更新。
 - **暂存清理**：仅允许通过 `taskhub delete-group <GroupID>` 删除尚未启动的 `staged` 组，绝不删除运行中或已完成的历史组。
+- **归属不可转移**：`owner_architect` 建组后锁定，不提供接盘/转移入口；不得伪造身份头或代其它架构师管理任务组；`default_executor` / `target_executor` 的修改仅限尚未派发执行的任务且须继续过双闸门审批。

@@ -176,6 +176,99 @@ class InstallScriptTests(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertEqual(list(fake_home.iterdir()), [])
 
+    def test_install_dry_run_architects_lists_all_targets_without_touching_home(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="taskhub-install-architects-") as tmp:
+            fake_home = pathlib.Path(tmp) / "home"
+            fake_home.mkdir()
+            env = os.environ.copy()
+            env["HOME"] = str(fake_home)
+            proc = run_script(
+                INSTALL_SCRIPT,
+                "--dry-run",
+                "--architects",
+                "antigravity,claude-code,dsh,codex",
+                env=env,
+                timeout=60,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                msg=(
+                    "install.sh --dry-run --architects failed\n"
+                    f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+                ),
+            )
+            for expected in (
+                ".gemini/config/plugins/plan-and-verify",
+                "plugins/antigravity",
+                ".claude/skills/taskhub",
+                ".codex/skills/taskhub",
+                ".dsh/skills/taskhub",
+                "architect-kit/core",
+                "event_loop_mode=async_background_watch",
+                "event_loop_mode=sync_watch_or_pending_actions",
+                "~/.codex/config.toml",
+            ):
+                self.assertIn(expected, proc.stdout)
+            self.assertEqual(list(fake_home.iterdir()), [])
+
+    def test_install_dry_run_architects_all_with_codex_bridge(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="taskhub-install-architects-all-") as tmp:
+            fake_home = pathlib.Path(tmp) / "home"
+            fake_home.mkdir()
+            env = os.environ.copy()
+            env["HOME"] = str(fake_home)
+            proc = run_script(
+                INSTALL_SCRIPT,
+                "--dry-run",
+                "--architects",
+                "all",
+                "--with-codex-bridge",
+                env=env,
+                timeout=60,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                msg=(
+                    "install.sh --dry-run --architects all --with-codex-bridge failed\n"
+                    f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+                ),
+            )
+            self.assertIn("codex-taskhub-bridge", proc.stdout)
+            self.assertIn(".gemini/config/plugins/plan-and-verify", proc.stdout)
+            self.assertIn(".codex/skills/taskhub", proc.stdout)
+            self.assertEqual(list(fake_home.iterdir()), [])
+
+    def test_install_rejects_unsupported_architect_without_touching_home(self) -> None:
+        for bad_list in ("opencode", "antigravity,opencode"):
+            with self.subTest(architects=bad_list):
+                with tempfile.TemporaryDirectory(prefix="taskhub-install-architects-bad-") as tmp:
+                    fake_home = pathlib.Path(tmp) / "home"
+                    fake_home.mkdir()
+                    env = os.environ.copy()
+                    env["HOME"] = str(fake_home)
+                    proc = run_script(
+                        INSTALL_SCRIPT,
+                        "--architects",
+                        bad_list,
+                        env=env,
+                        timeout=60,
+                    )
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertIn("不支持", proc.stderr)
+                    self.assertEqual(list(fake_home.iterdir()), [])
+
+    def test_install_rejects_empty_architects_list_without_touching_home(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="taskhub-install-architects-empty-") as tmp:
+            fake_home = pathlib.Path(tmp) / "home"
+            fake_home.mkdir()
+            env = os.environ.copy()
+            env["HOME"] = str(fake_home)
+            proc = run_script(INSTALL_SCRIPT, "--architects", "", env=env, timeout=60)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(list(fake_home.iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

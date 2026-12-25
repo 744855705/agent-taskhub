@@ -1,0 +1,21 @@
+{
+  "$schema": "../interface.schema.json",
+  "id": "codex",
+  "display_name": "Codex",
+  "architect_id": "codex",
+  "event_loop_mode": "sync_watch_or_pending_actions",
+  "skill_target": {
+    "path": "~/.codex/skills/taskhub",
+    "source": "architect-kit/core",
+    "kind": "skill_symlink",
+    "format": "skill"
+  },
+  "mcp_config": {
+    "config_path": "~/.codex/config.toml",
+    "strategy": "manual_merge",
+    "server_name": "taskhub",
+    "format": "toml",
+    "snippet": "[mcp_servers.taskhub]\ncommand = \"taskhub\"\nargs = [\"mcp\", \"--role\", \"architect\", \"--architect\", \"codex\"]\n"
+  },
+  "notes": "Codex 无后台 watch 唤醒能力，采用同步监听：分段前台 taskhub watch-group 后执行 taskhub pending-actions --architect codex 一键续办；技能挂载到 ~/.codex/skills/taskhub，MCP 片段追加到 ~/.codex/config.toml。"
+}

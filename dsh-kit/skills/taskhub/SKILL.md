@@ -7,6 +7,8 @@ description: TaskHub 托管任务执行 skill。当对话由 TaskHub 桥接插�
 
 > 本 skill 只描述 **TaskHub 托管通道** 的流程与降级规则，不授予任何写权限。
 > 判断自己是否在托管通道：标题带 `[<TaskID>]` 前缀，且 `taskhub` CLI 能实时返回该任务状态。
+> **同步说明**：本文件与通用执行器 Skill `executor-kit/skills/taskhub/SKILL.md` 保持同步（流程零回退）；DSH 侧同时遵循 `~/.dsh/AGENTS.md` 等宿主守则，冲突时取更严格者。
+> **兜底原则**：本 skill **不禁止查阅 TaskHub 源码兜底**——遇到协议语义、CLI 行为或实现细节疑问时，可直接阅读 `core/`、`plugins/`、`packages/` 源码与 `docs/` 定位根因，再按本流程推进。
 
 ## 0. 前置红线（最先读，违反即停）
 
