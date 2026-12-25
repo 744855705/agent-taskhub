@@ -8,8 +8,6 @@
  *
  * Runtime dependencies: Node >= 20 built-ins only.
  */
-import { spawn } from 'node:child_process';
-
 import { createBridgeRuntime, resolveTokenPath, validateAdapter } from '../../../packages/taskhub-executor-sdk/src/index.js';
 import { createCodexRpcClient } from './rpc-client.js';
 
@@ -18,10 +16,10 @@ export { resolveTokenPath };
 const DEFAULT_EXECUTOR_ID = 'codex';
 const DEFAULT_DISPLAY_NAME = 'Codex Client';
 const DEFAULT_APPROVAL_POLICY = 'never';
+const DEFAULT_SANDBOX = 'danger-full-access';
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_INTERRUPT_SETTLE_MS = 500;
 const DEFAULT_QUEUE_WAIT_TIMEOUT_MS = 120_000;
-const DAEMON_START_TIMEOUT_MS = 10_000;
 const MAX_EXCERPT_CHARS = 10_000;
 
 const DEFAULT_CLIENT_INFO = {
@@ -37,8 +35,9 @@ const DEFAULT_CLIENT_INFO = {
  * @param {string} [options.executorId] registered executor id, default codex
  * @param {string} [options.displayName] display name, default Codex Client
  * @param {string} [options.approvalPolicy] thread/start approvalPolicy, default never
- * @param {string} [options.codexBin] codex executable, default codex (app-server proxy)
- * @param {string} [options.command] explicit command; disables default proxy/daemon bootstrap
+ * @param {string|null} [options.sandbox] thread/start sandbox mode, default danger-full-access
+ * @param {string} [options.codexBin] codex executable, default codex (app-server over stdio)
+ * @param {string} [options.command] explicit command; disables default app-server args
  * @param {string[]} [options.args] explicit arguments for command
  * @param {{stdin:any, stdout:any, kill?:()=>void}} [options.transport] injected mock transport
  * @param {object} [options.rpcClient] injected RPC client
@@ -46,7 +45,6 @@ const DEFAULT_CLIENT_INFO = {
  * @param {number} [options.requestTimeoutMs] per-request JSON-RPC timeout
  * @param {number} [options.interruptSettleMs] max wait for turn/completed after interrupt
  * @param {number} [options.queueWaitTimeoutMs] max wait for an active turn in queue mode
- * @param {boolean} [options.autoStartDaemon] auto-run daemon start before default proxy
  * @param {object} [options.logger] logger
  */
 export function createCodexAdapter(options = {}) {
@@ -143,10 +141,12 @@ class CodexExecutorAdapter {
     if (!cwd) throw new Error('codex-taskhub-bridge: worktreePath or repoPath is required');
     const prompt = typeof req?.prompt === 'string' ? req.prompt : '';
     const client = await this._ensureClient();
-    const result = await client.request('thread/start', {
+    const threadStartParams = {
       cwd,
       approvalPolicy: this._config.approvalPolicy,
-    });
+    };
+    if (this._config.sandbox) threadStartParams.sandbox = this._config.sandbox;
+    const result = await client.request('thread/start', threadStartParams);
     const threadId = extractThreadIdFromResult(result);
     if (!threadId) throw new Error('codex-taskhub-bridge: thread/start returned no thread id');
     const state = createSessionState(threadId);
@@ -318,10 +318,6 @@ class CodexExecutorAdapter {
       const ownsClient = !client;
       try {
         if (!client) {
-          if (this._config.defaultProxy && this._config.autoStartDaemon) {
-            const started = await ensureDaemonStarted(this._config.command, this._config.env, this._log);
-            if (!started) this._log.debug('[codex-taskhub-bridge] codex daemon start did not report success; continuing with proxy');
-          }
           client = createCodexRpcClient({
             transport: this._config.transport ?? undefined,
             command: this._config.command,
@@ -379,7 +375,17 @@ class CodexExecutorAdapter {
 
   _handleClientClose(err) {
     if (this._disposed) return;
-    this._log.debug(`[codex-taskhub-bridge] Codex RPC client closed (${describeError(err)})`);
+    this._log.warn(`[codex-taskhub-bridge] Codex RPC client closed (${describeError(err)}); will respawn on next session`);
+    if (this._unsubscribeNotifications) {
+      try { this._unsubscribeNotifications(); } catch (unsubErr) { /* ignore */ }
+      this._unsubscribeNotifications = null;
+    }
+    if (this._unsubscribeClose) {
+      try { this._unsubscribeClose(); } catch (unsubErr) { /* ignore */ }
+      this._unsubscribeClose = null;
+    }
+    this._client = null;
+    this._clientPromise = null;
     for (const state of this._sessions.values()) this._resolveWaiters(state, null);
   }
 
@@ -552,8 +558,10 @@ function normalizeAdapterOptions(options) {
   const hasRpcClient = Boolean(raw.rpcClient && typeof raw.rpcClient.request === 'function');
   const args = hasExplicitArgs
     ? raw.args.map((item) => String(item))
-    : (explicitCommand ? [] : ['app-server', 'proxy']);
-  const defaultProxy = !hasTransport && !hasRpcClient && !explicitCommand && !hasExplicitArgs;
+    : (explicitCommand ? [] : ['app-server']);
+  const sandbox = raw.sandbox === null || raw.sandbox === ''
+    ? null
+    : (readString(raw.sandbox) ?? DEFAULT_SANDBOX);
   const clientInfo = { ...DEFAULT_CLIENT_INFO };
   if (raw.clientInfo && typeof raw.clientInfo === 'object') {
     for (const key of ['name', 'title', 'version']) {
@@ -565,9 +573,9 @@ function normalizeAdapterOptions(options) {
     executorId: readString(raw.executorId) ?? DEFAULT_EXECUTOR_ID,
     displayName: readString(raw.displayName) ?? DEFAULT_DISPLAY_NAME,
     approvalPolicy: readString(raw.approvalPolicy) ?? DEFAULT_APPROVAL_POLICY,
+    sandbox,
     command: codexBin,
     args,
-    defaultProxy,
     transport: hasTransport ? raw.transport : null,
     rpcClient: hasRpcClient ? raw.rpcClient : null,
     env: raw.env && typeof raw.env === 'object' ? raw.env : process.env,
@@ -575,55 +583,10 @@ function normalizeAdapterOptions(options) {
     requestTimeoutMs: positiveInteger(raw.requestTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS),
     interruptSettleMs: positiveInteger(raw.interruptSettleMs, DEFAULT_INTERRUPT_SETTLE_MS),
     queueWaitTimeoutMs: positiveInteger(raw.queueWaitTimeoutMs, DEFAULT_QUEUE_WAIT_TIMEOUT_MS),
-    autoStartDaemon: raw.autoStartDaemon !== false,
     clientInfo,
     logger: createLogger(raw.logger),
     onServerRequest: typeof raw.onServerRequest === 'function' ? raw.onServerRequest : null,
   };
-}
-
-function ensureDaemonStarted(codexBin, env, log) {
-  return new Promise((resolve) => {
-    let proc;
-    try {
-      proc = spawn(codexBin, ['app-server', 'daemon', 'start'], {
-        stdio: ['ignore', 'ignore', 'pipe'],
-        env,
-      });
-    } catch (err) {
-      log.debug(`[codex-taskhub-bridge] cannot spawn daemon start (${describeError(err)})`);
-      resolve(false);
-      return;
-    }
-    let settled = false;
-    let stderr = '';
-    const finish = (ok) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      proc.removeListener?.('error', onError);
-      proc.removeListener?.('exit', onExit);
-      if (!ok && stderr.trim()) log.debug(`[codex-taskhub-bridge] daemon start failed: ${truncateText(stderr.trim(), 500)}`);
-      resolve(ok);
-    };
-    const onError = (err) => {
-      log.debug(`[codex-taskhub-bridge] daemon start error (${describeError(err)})`);
-      finish(false);
-    };
-    const onExit = (code) => finish(code === 0);
-    const timer = setTimeout(() => {
-      log.debug(`[codex-taskhub-bridge] daemon start timed out after ${DAEMON_START_TIMEOUT_MS}ms`);
-      try { proc.kill('SIGTERM'); } catch (err) { /* best-effort cleanup */ }
-      proc.stderr?.destroy?.();
-      proc.unref?.();
-      finish(false);
-    }, DAEMON_START_TIMEOUT_MS);
-    proc.once('error', onError);
-    proc.once('exit', onExit);
-    proc.stderr?.on('data', (chunk) => {
-      stderr = (stderr + chunk.toString('utf8')).slice(-2000);
-    });
-  });
 }
 
 async function waitWithTimeout(promise, timeoutMs) {

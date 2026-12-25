@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * CLI & background daemon entrypoint for codex-taskhub-bridge
- * (TaskHub ExecutorAdapter over codex app-server proxy/daemon).
+ * (TaskHub ExecutorAdapter over codex app-server stdio JSON-RPC).
  *
  * Subcommands:
  *   up [options]       Start detached background daemon (idempotent)
@@ -41,6 +41,7 @@ Options:
   --token-path <path>        Executor token path (default: ~/.taskhub/executor.token)
   --codex-bin <path>         Codex CLI binary (default: "codex")
   --approval-policy <policy> Codex approvalPolicy for thread/start (default: "never")
+  --sandbox <mode>           Codex sandbox mode for thread/start (default: "danger-full-access")
   --dry-run                  Print resolved JSON options and exit without connecting
   -h, --help                 Show this help message
 `;
@@ -171,6 +172,7 @@ function parseArgs(argv) {
     tokenPath: undefined,
     codexBin: 'codex',
     approvalPolicy: 'never',
+    sandbox: 'danger-full-access',
     dryRun: false,
     help: false,
     internalDaemon: false,
@@ -223,6 +225,9 @@ function parseArgs(argv) {
       case '--approval-policy':
         opts.approvalPolicy = nextValue();
         break;
+      case '--sandbox':
+        opts.sandbox = nextValue();
+        break;
       default:
         throw new Error(`unknown option: ${arg}`);
     }
@@ -234,6 +239,10 @@ function parseArgs(argv) {
       throw new Error(`--server-url must be an http(s) URL, got: ${url}`);
     }
     opts.serverUrl = url.replace(/\/+$/, '');
+    const validSandboxes = new Set(['read-only', 'workspace-write', 'danger-full-access']);
+    if (!validSandboxes.has(opts.sandbox)) {
+      throw new Error(`--sandbox must be one of read-only, workspace-write, danger-full-access, got: ${opts.sandbox}`);
+    }
   }
   return opts;
 }
@@ -270,6 +279,7 @@ async function handleUp(opts, resolvedTokenPath) {
     '--token-path', resolvedTokenPath,
     '--codex-bin', opts.codexBin,
     '--approval-policy', opts.approvalPolicy,
+    '--sandbox', opts.sandbox,
   ];
   const child = spawn(process.execPath, childArgs, {
     detached: true,
@@ -287,6 +297,7 @@ async function handleUp(opts, resolvedTokenPath) {
     token_path: resolvedTokenPath,
     codex_bin: opts.codexBin,
     approval_policy: opts.approvalPolicy,
+    sandbox: opts.sandbox,
     log_file: logFile,
     started_at: new Date().toISOString(),
   };
@@ -403,6 +414,7 @@ async function main() {
       token_path: resolvedTokenPath,
       codex_bin: opts.codexBin,
       approval_policy: opts.approvalPolicy,
+      sandbox: opts.sandbox,
       state_file: stateFile,
       log_file: logFile,
     }, null, 2)}\n`);
@@ -432,6 +444,7 @@ async function main() {
       token_path: resolvedTokenPath,
       codex_bin: opts.codexBin,
       approval_policy: opts.approvalPolicy,
+      sandbox: opts.sandbox,
       log_file: logFile,
       started_at: new Date().toISOString(),
     });
@@ -451,6 +464,7 @@ async function main() {
     tokenPath: resolvedTokenPath,
     codexBin: opts.codexBin,
     approvalPolicy: opts.approvalPolicy,
+    sandbox: opts.sandbox,
     logger,
   });
 

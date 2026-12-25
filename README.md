@@ -26,7 +26,7 @@ flowchart LR
 - **`architect-kit/`**：v2.0 架构师侧「单接口、多实现」套件——唯一客户端无关核心协议 `core/` + 统一 `ArchitectClientAdapter` 契约 `interface.schema.json` + Antigravity / Claude Code / DSH / Codex 4 个薄适配器。
 - **`executor-kit/`**：v2.0 客户端无关通用执行器 Skill（供 DSH、Codex 等执行端共用）。
 - **`packages/taskhub-executor-sdk/`**：零第三方依赖的 `ExecutorAdapter` 单接口 SDK 与共享桥接运行时。
-- **`plugins/codex-taskhub-bridge/`**：Codex 客户端执行器桥接（经 `codex app-server proxy/daemon` 接入共享线程）。
+- **`plugins/codex-taskhub-bridge/`**：Codex 客户端执行器桥接（经 `codex app-server` stdio JSON-RPC 接入共享线程）。
 - **`scripts/`**：Linux/macOS 与 Windows 的交叉编译、一键安装和脚本自测。
 
 ### 仓库结构
@@ -38,7 +38,7 @@ agent-taskhub/
 ├── plugins/
 │   ├── antigravity/                   # Architect 插件（软链至 ~/.gemini/config/plugins/plan-and-verify）
 │   ├── dsh-taskhub-bridge/            # DSH 执行器桥接插件（预构建 lib/ 随仓，安装免构建）
-│   └── codex-taskhub-bridge/          # Codex 执行器桥接插件（codex app-server proxy/daemon）
+│   └── codex-taskhub-bridge/          # Codex 执行器桥接插件（codex app-server stdio JSON-RPC）
 ├── packages/taskhub-executor-sdk/     # 零依赖 ExecutorAdapter 接口与共享桥接运行时
 ├── architect-kit/                     # v2.0 架构师单接口多实现（core + interface.schema.json + 4 适配器）
 ├── executor-kit/                      # v2.0 通用执行器 Skill

@@ -408,7 +408,7 @@ test('adapter: createSession maps initialize/thread/start/turn/start and steer/i
   assert.equal(init.params.clientInfo.title, 'Codex TaskHub Bridge');
   assert.equal(typeof init.params.clientInfo.version, 'string');
   const threadStart = mock.received.find((message) => message.method === 'thread/start');
-  assert.deepEqual(threadStart.params, { cwd: '/tmp/repo/.worktrees/T04', approvalPolicy: 'on-request' });
+  assert.deepEqual(threadStart.params, { cwd: '/tmp/repo/.worktrees/T04', approvalPolicy: 'on-request', sandbox: 'danger-full-access' });
   const turnStart = mock.received.find((message) => message.method === 'turn/start');
   assert.deepEqual(turnStart.params, { threadId: 'thr_test_1', input: [{ type: 'text', text: 'implement feature' }] });
   assert.ok(events.some((event) => event.type === 'status' && event.status === 'running'));
@@ -558,10 +558,10 @@ test('startCodexBridge: launch, steer, interrupt wake, cancel, telemetry and dis
 test('CLI: --help exits 0, --dry-run prints resolved options, and invalid flags fail', () => {
   const help = spawnSync(process.execPath, [BIN, '--help'], { encoding: 'utf8' });
   assert.equal(help.status, 0, help.stderr);
-  for (const flag of ['--executor-id', '--display-name', '--server-url', '--token-path', '--codex-bin', '--approval-policy', '--dry-run', '--help']) {
+  for (const flag of ['--executor-id', '--display-name', '--server-url', '--token-path', '--codex-bin', '--approval-policy', '--sandbox', '--dry-run', '--help']) {
     assert.ok(help.stdout.includes(flag), 'help should document ' + flag);
   }
-  const dry = spawnSync(process.execPath, [BIN, '--dry-run', '--executor-id', 'codex-test', '--display-name', 'Test Codex', '--server-url', 'http://127.0.0.1:9999', '--token-path', '/tmp/codex-token', '--codex-bin', '/tmp/fake-codex', '--approval-policy', 'on-request'], { encoding: 'utf8' });
+  const dry = spawnSync(process.execPath, [BIN, '--dry-run', '--executor-id', 'codex-test', '--display-name', 'Test Codex', '--server-url', 'http://127.0.0.1:9999', '--token-path', '/tmp/codex-token', '--codex-bin', '/tmp/fake-codex', '--approval-policy', 'on-request', '--sandbox', 'workspace-write'], { encoding: 'utf8' });
   assert.equal(dry.status, 0, dry.stderr);
   const parsed = JSON.parse(dry.stdout);
   assert.equal(parsed.ok, true);
@@ -572,15 +572,19 @@ test('CLI: --help exits 0, --dry-run prints resolved options, and invalid flags 
   assert.equal(parsed.token_path, '/tmp/codex-token');
   assert.equal(parsed.codex_bin, '/tmp/fake-codex');
   assert.equal(parsed.approval_policy, 'on-request');
+  assert.equal(parsed.sandbox, 'workspace-write');
   const unknown = spawnSync(process.execPath, [BIN, '--unknown'], { encoding: 'utf8' });
   assert.equal(unknown.status, 2);
   assert.match(unknown.stderr, /unknown option/);
   const badUrl = spawnSync(process.execPath, [BIN, '--dry-run', '--server-url', 'ftp://x'], { encoding: 'utf8' });
   assert.equal(badUrl.status, 2);
   assert.match(badUrl.stderr, /http\(s\) URL/);
+  const badSandbox = spawnSync(process.execPath, [BIN, '--dry-run', '--sandbox', 'invalid'], { encoding: 'utf8' });
+  assert.equal(badSandbox.status, 2);
+  assert.match(badSandbox.stderr, /--sandbox/);
 });
 
-test('adapter: default proxy boots daemon start before spawning proxy', { skip: process.platform === 'win32' }, async (t) => {
+test('adapter: default codexBin spawns app-server stdio and respawns cleanly after unexpected exit', { skip: process.platform === 'win32' }, async (t) => {
   const dir = createTempDir(t);
   const marker = path.join(dir, 'marker.txt');
   const fakeBin = path.join(dir, 'fake-codex');
@@ -590,18 +594,21 @@ test('adapter: default proxy boots daemon start before spawning proxy', { skip: 
     "const args = process.argv.slice(2);",
     "const marker = process.env.CODEX_T04_MARKER;",
     "const writeMarker = (kind) => { if (marker) fs.appendFileSync(marker, kind + '\\n'); };",
-    "if (args[0] === 'app-server' && args[1] === 'daemon' && args[2] === 'start') { writeMarker('daemon'); process.exit(0); }",
-    "if (args[0] === 'app-server' && args[1] === 'proxy') {",
-    "  writeMarker('proxy');",
+    "if (args.length === 1 && args[0] === 'app-server') {",
+    "  writeMarker('app-server');",
     "  const readline = require('node:readline');",
     "  const rl = readline.createInterface({ input: process.stdin });",
     "  const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');",
+    "  let count = 0;",
     "  rl.on('line', (line) => {",
     "    if (!line.trim()) return;",
     "    const msg = JSON.parse(line);",
     "    if (msg.method === 'initialize') send({ id: msg.id, result: { userAgent: 'fake-codex/0.1' } });",
-    "    else if (msg.method === 'thread/start') send({ id: msg.id, result: { thread: { id: 'thr_daemon' } } });",
-    "    else if (msg.method === 'turn/start') send({ id: msg.id, result: { turn: { id: 'turn_daemon_1', status: 'inProgress' } } });",
+    "    else if (msg.method === 'thread/start') { count += 1; send({ id: msg.id, result: { thread: { id: 'thr_stdio_' + process.pid + '_' + count } } }); }",
+    "    else if (msg.method === 'turn/start') {",
+    "      send({ id: msg.id, result: { turn: { id: 'turn_stdio_1', status: 'inProgress' } } });",
+    "      if (msg.params?.input?.[0]?.text === 'crash-after-start') setTimeout(() => process.exit(1), 20);",
+    "    }",
     "  });",
     "  rl.on('close', () => process.exit(0));",
     "  return;",
@@ -616,10 +623,14 @@ test('adapter: default proxy boots daemon start before spawning proxy', { skip: 
     interruptSettleMs: 200,
   });
   t.after(() => adapter.dispose());
-  const created = await adapter.createSession({ worktreePath: '/tmp/codex-daemon-test', prompt: 'go' });
-  assert.equal(created.sessionId, 'thr_daemon');
+  const first = await adapter.createSession({ worktreePath: '/tmp/codex-stdio-test', prompt: 'crash-after-start' });
+  assert.match(first.sessionId, /^thr_stdio_/);
+  await delay(80);
+  const second = await adapter.createSession({ worktreePath: '/tmp/codex-stdio-test', prompt: 'recovered' });
+  assert.match(second.sessionId, /^thr_stdio_/);
+  assert.notEqual(second.sessionId, first.sessionId);
   const markerLines = fs.readFileSync(marker, 'utf8').trim().split('\n');
-  assert.deepEqual(markerLines, ['daemon', 'proxy']);
+  assert.deepEqual(markerLines, ['app-server', 'app-server']);
   await adapter.dispose();
 });
 

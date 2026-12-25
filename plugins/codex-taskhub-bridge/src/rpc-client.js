@@ -8,7 +8,7 @@
 import { spawn as spawnChildProcess } from 'node:child_process';
 
 const DEFAULT_COMMAND = 'codex';
-const DEFAULT_PROXY_ARGS = ['app-server', 'proxy'];
+const DEFAULT_APP_SERVER_ARGS = ['app-server'];
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_CLOSE_TIMEOUT_MS = 2_000;
 const MAX_STDERR_CHARS = 8_192;
@@ -78,7 +78,10 @@ export function createCodexRpcClient(options = {}) {
       });
       if (child.stderr && typeof child.stderr.on === 'function') {
         child.stderr.on('data', (chunk) => {
-          stderrTail = (stderrTail + chunk.toString('utf8')).slice(-MAX_STDERR_CHARS);
+          const text = chunk.toString('utf8');
+          stderrTail = (stderrTail + text).slice(-MAX_STDERR_CHARS);
+          const line = lastLine(text);
+          if (line) log.debug(`[codex-rpc] stderr: ${line}`);
         });
       }
       if (child.stdout && typeof child.stdout.setEncoding === 'function') child.stdout.setEncoding('utf8');
@@ -241,7 +244,8 @@ export function createCodexRpcClient(options = {}) {
       const timer = setTimeout(() => {
         if (!pending.has(key)) return;
         pending.delete(key);
-        const err = new Error(`codex rpc request timed out after ${config.requestTimeoutMs}ms: ${method}`);
+        const detail = stderrTail ? ` (stderr: ${lastLine(stderrTail)})` : '';
+        const err = new Error(`codex rpc request timed out after ${config.requestTimeoutMs}ms: ${method}${detail}`);
         err.name = 'CodexRpcTimeoutError';
         err.code = 'ETIMEDOUT';
         err.method = method;
@@ -394,7 +398,7 @@ function normalizeOptions(options) {
   const command = typeof raw.command === 'string' && raw.command.trim() ? raw.command.trim() : DEFAULT_COMMAND;
   const args = Array.isArray(raw.args)
     ? raw.args.map((item) => String(item))
-    : (raw.command ? [] : DEFAULT_PROXY_ARGS.slice());
+    : (raw.command ? [] : DEFAULT_APP_SERVER_ARGS.slice());
   return {
     transport: hasTransport ? raw.transport : null,
     command,
