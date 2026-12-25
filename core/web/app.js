@@ -152,7 +152,18 @@
     return RUNTIME_LABELS[status] ? status : "unknown";
   }
 
-  function runtimeBadgeHtml(runtime) {
+  function isTerminalTask(taskStatus) {
+    return taskStatus === "done" || taskStatus === "cancelled";
+  }
+
+  function runtimeBadgeHtml(runtime, taskStatus) {
+    if (isTerminalTask(taskStatus)) {
+      var raw = runtime ? String(runtime.runtime_status || "") : "";
+      if (raw === "running") {
+        return '<span class="runtime-badge runtime-running">🟢 收尾归档中</span>';
+      }
+      return '<span class="runtime-badge runtime-unknown">✅ 会话已收尾</span>';
+    }
     var key = runtimeKey(runtime);
     return '<span class="runtime-badge runtime-' + escapeHtml(key) + '">' + escapeHtml(RUNTIME_LABELS[key]) + '</span>';
   }
@@ -459,7 +470,7 @@
     var sessionId = escapeHtml(task.session_id || "未绑定");
     var runtime = runtimeForTask(task.task_id);
     var runtimeHtml = runtime
-      ? '<div class="runtime-strip">' + runtimeBadgeHtml(runtime) + runtimeNudgeHtml(runtime) + '</div>'
+      ? '<div class="runtime-strip">' + runtimeBadgeHtml(runtime, task.status) + (isTerminalTask(task.status) ? "" : runtimeNudgeHtml(runtime)) + '</div>'
       : "";
     return `<article class="task-card status-border-${cls}" data-task-id="${escapeHtml(task.task_id)}" tabindex="0" role="button" aria-label="查看任务 ${escapeHtml(task.task_id)} 详情">
       <div class="task-head">
@@ -629,7 +640,7 @@
         ${renderDetailItem("worktree 路径", `<code>${escapeHtml(task.worktree_path || "—")}</code>`)}
         ${renderDetailItem("绑定的会话 ID", `<code>${escapeHtml(task.session_id || "未绑定")}</code>`)}
         ${renderDetailItem("观察者状态", `<span class="${online ? "observer-online" : "observer-offline"}">${online ? "🟢监听中" : "⚪已休眠"}</span>`)}
-        ${renderDetailItem("实时运行态", runtime ? runtimeBadgeHtml(runtime) + " " + runtimeNudgeHtml(runtime) : runtimeBadgeHtml(null))}
+        ${renderDetailItem("实时运行态", runtime ? runtimeBadgeHtml(runtime, task.status) + (isTerminalTask(task.status) ? "" : " " + runtimeNudgeHtml(runtime)) : runtimeBadgeHtml(null, task.status))}
         ${renderDetailItem("打回 / 返工", `<span class="counters">打回 ${Number(task.reject_count) || 0}/${maxReject} · 返工 ${Number(task.rework_count) || 0}/${maxRework}</span>`)}
         ${renderDetailItem("depends_on 前置", depList)}
       </div>
@@ -738,6 +749,8 @@
     if (!box) { return; }
     var state = runtime || null;
     var bound = !!String(task.session_id || "").trim();
+    var terminal = isTerminalTask(task.status);
+    var canNudge = bound && !terminal;
     var excerpt = state && state.last_assistant_excerpt ? String(state.last_assistant_excerpt) : "";
     var lastError = state && state.last_error ? String(state.last_error) : "";
     var idleSince = state && state.idle_since ? formatTime(state.idle_since) : "";
@@ -745,8 +758,8 @@
     var lastNudged = state && state.last_nudged_at ? formatTime(state.last_nudged_at) : "";
     box.innerHTML = `
       <div class="runtime-head">
-        ${runtimeBadgeHtml(state)}
-        ${state ? runtimeNudgeHtml(state) : ""}
+        ${runtimeBadgeHtml(state, task.status)}
+        ${state && !terminal ? runtimeNudgeHtml(state) : ""}
         ${state && state.stalled_emitted ? '<span class="runtime-note">已触发停摆升级</span>' : ""}
       </div>
       <p class="hint">最近心跳：${escapeHtml(lastHeartbeat)} ${idleSince ? "· 进入空闲：" + escapeHtml(idleSince) : ""} ${lastNudged ? "· 上次抽动：" + escapeHtml(lastNudged) : ""}</p>
@@ -759,9 +772,9 @@
         <pre class="preview small">${escapeHtml(lastError || "（无）")}</pre>
       </div>
       <div class="form-actions">
-        <button class="btn btn-warning" type="button" data-runtime-action="nudge"${bound ? "" : " disabled"}>手动抽一下（Nudge）</button>
+        <button class="btn btn-warning" type="button" data-runtime-action="nudge"${canNudge ? "" : " disabled"}>手动抽一下（Nudge）</button>
       </div>
-      ${bound ? "" : '<p class="hint">当前任务尚未绑定会话，无法执行 Nudge。</p>'}
+      ${terminal ? '<p class="hint">任务已进入终态，无需再抽动；若上方显示「收尾归档中」，说明执行端正在回填收尾日志，片刻后自动结束。</p>' : (bound ? "" : '<p class="hint">当前任务尚未绑定会话，无法执行 Nudge。</p>')}
     `;
   }
 

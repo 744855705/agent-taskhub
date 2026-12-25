@@ -144,11 +144,27 @@ mkdir -p "$HOME/.gemini/config/plugins"
 ln -s "<仓库>/plugins/antigravity" "$HOME/.gemini/config/plugins/plan-and-verify"
 ```
 
-完成后重启或刷新 Antigravity，即可看到 `plan-and-verify`（v0.5.0）的三个技能：
+完成后重启或刷新 Antigravity，即可看到 `plan-and-verify`（v0.5.0）的三个技能与固定启动路由规则（`rules/AGENTS.md`）：
 
 - **`plan-split`**：实查基线后拆分组与任务，产出 `TASK.md`、不可改验收脚本与 `.tasks/INDEX.md`；生成 `group.json` 并调用 `taskhub create-group --file ...` 注册为 `staged`。
 - **`rescue-patch`**：按 `Task ID` 定位熔断任务，写入 `PATCH.md` 并更新 `.tasks/INDEX.md`，随后调用 `taskhub request-rework <TaskID> --patch ... --reason ...` 唤醒对应执行会话。
-- **`verify-audit`**：独立终验与倒查；新增「架构师双闸门托管闭环」，处理 `pending_approval`、`pending_verify` 与 `escalated`。
+- **`verify-audit`**：独立终验与倒查；负责「架构师双闸门托管闭环」，自动处置 `pending_approval`、`executor_question`、`session_stalled`、`pending_verify`、`dispatch` 与 `escalated`。
+
+### 在 Antigravity 中固定主动启用（零模糊触发）
+
+本插件自带 `plugins/antigravity/rules/AGENTS.md` 路由规则：只要插件处于启用状态（在 Antigravity 设置 → Plugins/Customizations 确认 `plan-and-verify` 已开启），**不需要靠自然语言碰运气让模型猜**，直接在目标项目对话开头输入以下任意固定口令即可 100% 确定性触发：
+
+| 固定口令（中 / 英任选） | 触发阶段与行为 |
+|---|---|
+| `#拆包 <需求说明>` / `#taskhub plan <需求>` | 强制加载 `plan-split`：查基线 → 拆 DAG 与不可改裁判 → `taskhub create-group` 登记 `staged` → 后台挂起 `watch-group` → 输出唯一启动命令 `taskhub start-group <GroupID>`。 |
+| `#托管 <GroupID>` / `#taskhub watch <GroupID>` | 强制加载 `verify-audit` 并立刻拉起/续接后台 `taskhub watch-group <GroupID> --role architect`（例如对话重开后无缝续管）。 |
+| `#验收 <TaskID 或 GroupID>` / `#taskhub verify <ID>` | 强制加载 `verify-audit` 对指定任务或整组执行独立终验与倒查。 |
+| `#救场 <TaskID>` / `#taskhub rescue <TaskID>` | 强制加载 `rescue-patch` 最小上下文诊断阻塞、写 `PATCH.md` 并唤醒返工。 |
+| `#合主干 <GroupID>` / `#taskhub merge <GroupID>` | 你在开发集成枝 `taskhub/<GroupID>` 实测确认无误后，下令将开发分支 `--no-ff` 合入主分支并关组。 |
+
+**推荐标准启动姿势（两步走，最稳）**：
+1. 先和 Antigravity 正常讨论需求方案，直到定稿（不带 `#拆包` 前缀，绝不会误拆包或误动代码）；
+2. 方案定稿后，发一句：`#拆包 按刚定稿的方案拆分并登记任务组` → Antigravity 拆完并挂好后台监听后，你在目标项目工作区运行一次 `taskhub start-group <GroupID>`，之后全程零介入看 http://127.0.0.1:7420 看板即可。
 
 ### 典型托管流程
 

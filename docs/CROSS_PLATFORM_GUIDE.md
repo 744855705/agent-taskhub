@@ -207,9 +207,10 @@ taskhub ui --open
 
 日常开发你只需要和 **Antigravity（架构师）** 对话，偶尔看一眼 `http://127.0.0.1:7420` 看板即可，无需手工和各个执行器窗口来回粘贴：
 
-1. **讨论需求并拆包（Antigravity 侧）**：
-   - 在目标项目工作区与 Antigravity 讨论定稿，要求用 `plan-split` 拆成任务组（生成 `.tasks/G00x-.../TASK.md`、不可改验收脚本与 `group.json`，并自动 `taskhub create-group` 登记为 `staged`，默认 `gated` 渐进门控模式）；
-   - Antigravity 在后台启动 `taskhub watch-group G00x --role architect` 进入托管监听。
+1. **讨论需求并用固定口令拆包（Antigravity 侧，零模糊触发）**：
+   - 先在目标项目工作区与 Antigravity 正常讨论需求直到定稿（不会误启动拆包）；
+   - 定稿后，直接输入固定口令 **`#拆包 按刚定稿的方案拆分任务`**（或 `#taskhub plan ...`，由内置 `plugins/antigravity/rules/AGENTS.md` 确定性路由到 `plan-split`），自动生成 `.tasks/G00x-.../`、不可改裁判脚本与 `group.json`，调用 `taskhub create-group` 登记为 `staged` 并在后台挂起 `taskhub watch-group G00x --role architect`；
+   - 其他固定口令：`#托管 <GroupID>`（续接后台监听）、`#验收 <ID>`（独立终验/倒查）、`#救场 <TaskID>`（写 `PATCH.md` 返工）、`#合主干 <GroupID>`（人工实测完开发集成枝后放行合入 `main`）。
 2. **你发起唯一一次主工作区锚定触发**：
    - 在目标项目工作区执行 `taskhub start-group G00x`（或在主对话触发）；
    - `taskhub` 基于 `main` 建开发集成枝 `taskhub/G00x`（或你指定的 `dev/...`），仅为波次 1 无前置依赖的任务建隔离 `.worktrees/<TaskID>`；
