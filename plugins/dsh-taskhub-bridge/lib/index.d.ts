@@ -11,6 +11,8 @@ export interface TaskHubBridgeConfig {
   serverUrl?: string;
   /** Executor token file; supports `~` and TASKHUB_HOME. Default: ~/.taskhub/executor.token. */
   tokenPath?: string;
+  /** Executor id registered to TaskHub; overridden by TASKHUB_EXECUTOR_ID. Default: dsh. */
+  executorId?: string;
   /** Permission preset applied to managed conversations. Default: 'danger-full-access'. */
   permissionPreset?: string;
   /** First reconnect delay in milliseconds. Default: 1000. */

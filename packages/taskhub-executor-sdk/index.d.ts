@@ -1,0 +1,140 @@
+export interface ExecutorCapabilities {
+  autoSession: boolean;
+  steer: boolean;
+  interrupt: boolean;
+  questionModal: boolean;
+}
+
+export interface CreateSessionRequest {
+  taskId: string;
+  groupId: string;
+  title: string;
+  repoPath: string;
+  worktreePath: string;
+  prompt: string;
+}
+
+export interface SendMessageRequest {
+  sessionId: string;
+  message: string;
+  mode: 'steer' | 'queue';
+}
+
+export interface CancelTurnRequest {
+  sessionId: string;
+}
+
+export interface ExecutorAdapter {
+  id: string;
+  displayName: string;
+  kind: string;
+  capabilities: ExecutorCapabilities;
+  createSession(req: CreateSessionRequest): Promise<{ sessionId: string }>;
+  sendMessage(req: SendMessageRequest): Promise<boolean | void>;
+  cancelTurn(req: CancelTurnRequest): Promise<boolean | void>;
+  disposeSession?(req: CancelTurnRequest): Promise<void>;
+  subscribeEvents(emit: (event: AdapterEvent) => void): () => void;
+  handleQuestion?(request: unknown, next?: () => unknown): Promise<unknown>;
+  onManagedSessionChange?(sessionId: string, taskId: string | null): void | Promise<void>;
+}
+
+export interface AdapterStatusEvent {
+  type: 'status';
+  sessionId: string;
+  status: 'running' | 'idle';
+}
+
+export interface AdapterExcerptEvent {
+  type: 'excerpt';
+  sessionId: string;
+  text: string;
+}
+
+export interface AdapterErrorEvent {
+  type: 'error';
+  sessionId: string;
+  message?: string;
+  error?: unknown;
+}
+
+export interface AdapterTurnErrorEvent {
+  type: 'turn_error';
+  sessionId: string;
+  message?: string;
+  error?: unknown;
+}
+
+export interface AdapterQuestionEvent {
+  type: 'question';
+  sessionId: string;
+}
+
+export type AdapterEvent =
+  | AdapterStatusEvent
+  | AdapterExcerptEvent
+  | AdapterErrorEvent
+  | AdapterTurnErrorEvent
+  | AdapterQuestionEvent;
+
+export interface RuntimeLogger {
+  info?(message: string): void;
+  warn?(message: string): void;
+  debug?(message: string): void;
+  error?(message: string): void;
+}
+
+export interface BridgeRuntimeConfig {
+  /** TaskHub daemon origin, no trailing slash. Default: http://127.0.0.1:7420. */
+  serverUrl?: string;
+  /** Executor token file; supports ~ and TASKHUB_HOME. Default: ~/.taskhub/executor.token. */
+  tokenPath?: string;
+  /** First reconnect delay in milliseconds. Default: 1000. */
+  reconnectBaseMs?: number;
+  /** Reconnect delay ceiling in milliseconds. Default: 30000. */
+  reconnectMaxMs?: number;
+  /** Running-state heartbeat interval in milliseconds. Default: 30000. */
+  heartbeatMs?: number;
+  /** Managed question poll interval in milliseconds. Default: 1000. */
+  questionPollMs?: number;
+  /** Managed question wait timeout in milliseconds. Default: 300000. */
+  questionTimeoutMs?: number;
+  /** Optional logger used for diagnostics; tokens are never logged. */
+  logger?: RuntimeLogger;
+  /** Optional stable instance id; random UUID when omitted. */
+  instanceId?: string;
+  /** Environment map used by resolveTokenPath; process.env when omitted. */
+  env?: Record<string, string | undefined>;
+}
+
+export interface BridgeHttpResult {
+  ok: boolean;
+  status: number;
+  body: unknown;
+  aborted?: boolean;
+}
+
+export interface BridgeRuntime {
+  start(): () => void;
+  dispose(): Promise<void>;
+  handleQuestion(request: unknown, next?: () => unknown): Promise<unknown>;
+  request(
+    method: string,
+    path: string,
+    payload?: unknown,
+    options?: { timeoutMs?: number; signal?: AbortSignal },
+  ): Promise<BridgeHttpResult>;
+  isManagedSession(sessionId: string): boolean;
+  getManagedTaskId(sessionId: string): string | undefined;
+}
+
+export const DEFAULT_SERVER_URL: string;
+export const DEFAULT_HEARTBEAT_MS: number;
+
+/** Validate the single ExecutorAdapter contract; throws TypeError on malformed adapters. */
+export function validateAdapter(adapter: unknown): ExecutorAdapter;
+
+/** Create the generic TaskHub bridge runtime backed by one ExecutorAdapter. */
+export function createBridgeRuntime(adapter: ExecutorAdapter, config?: BridgeRuntimeConfig): BridgeRuntime;
+
+/** Expand ~ and rebase the default ~/.taskhub root onto TASKHUB_HOME. */
+export function resolveTokenPath(rawPath?: string, env?: Record<string, string | undefined>): string;

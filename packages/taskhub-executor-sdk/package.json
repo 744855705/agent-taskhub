@@ -1,0 +1,23 @@
+{
+  "name": "taskhub-executor-sdk",
+  "version": "0.1.0",
+  "description": "Zero-dependency shared runtime and ExecutorAdapter contract for TaskHub executors (DSH, Codex, future clients).",
+  "type": "module",
+  "main": "./src/index.js",
+  "types": "./index.d.ts",
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./src/index.js"
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {}
+}
