@@ -878,12 +878,16 @@ function canonicalWorkspacePath(raw) {
   }
 }
 
-function workspacePathMatches(left, right) {
+function workspacePathMatches(left, right, platform = process.platform) {
   if (!left || !right) return false;
+  const fold = (value) => {
+    const trimmed = value.replace(/[\\/]+$/, '') || value;
+    return platform === 'win32' ? trimmed.toLowerCase() : trimmed;
+  };
   const normalizedLeft = normalizeWorkspacePath(left);
   const normalizedRight = normalizeWorkspacePath(right);
-  if (normalizedLeft === normalizedRight) return true;
-  return canonicalWorkspacePath(normalizedLeft) === canonicalWorkspacePath(normalizedRight);
+  if (fold(normalizedLeft) === fold(normalizedRight)) return true;
+  return fold(canonicalWorkspacePath(normalizedLeft)) === fold(canonicalWorkspacePath(normalizedRight));
 }
 
 /**

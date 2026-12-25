@@ -2,7 +2,7 @@
 
 跨 **Windows / Linux / macOS** 的本地多智能体任务分发、DAG 真并行调度、双闸门审批、`git worktree` 隔离与独立单向告警系统。核心是单个零 CGO 的 Go 二进制 `taskhub`，不依赖外部数据库服务或额外运行时。
 
-完整架构与状态机设计见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+完整架构与状态机设计见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，Linux / macOS / Windows 三平台安装与使用操作手册见 [docs/CROSS_PLATFORM_GUIDE.md](docs/CROSS_PLATFORM_GUIDE.md)。
 
 ## 1. 架构总览
 
@@ -180,7 +180,7 @@ dsh plugin --profile desktop add "<仓库绝对路径>/plugins/dsh-taskhub-bridg
 - Web 与 Windows/Linux/macOS Desktop 共用同一插件包；按当前使用的 profile 选择安装，或两者都安装。
 - **启用 bundle（关键）**：`dsh plugin add` 仅写入 `dependencies`；还需在 `~/.dsh/profiles/<profile>/package.json` 的 `dsh.profile.bundles` 数组中加入 `"dsh-taskhub-bridge"`（或在 DSH 插件管理页启用），DSH 才会真正挂载 `cordis.patch.yml`。
 - 安装脚本会自动将 `dsh-kit/skills/taskhub` 链接到 `~/.dsh/skills/taskhub`，并打印上述命令的实际绝对路径，直接复制执行即可。
-- 若本机 `~/.dsh/AGENTS.md` 配置了手打「执行」全局门禁，需同步配置 TaskHub 托管双通道豁免条款与 `taskhub` Skill 路由（仅限标题含 `[<TaskID>]` 且通过本机 `taskhub` CLI 实时查验一次性 `approval_id` 的托管会话；普通手工会话零放宽）。
+- **Desktop profile 特别说明**（Windows / macOS / Linux 通用）：需先启动一次 DeepSeek Harness Desktop 初始化 profile、通过应用菜单「管理 dsh 命令…」安装 Desktop 内置 `dsh` 命令，并在**完全退出 Desktop** 后执行 `dsh plugin --profile desktop add ...`（npm 安装的普通 `dsh` CLI 不允许管理 `desktop` profile）。
 - 桥接插件默认连接 `http://127.0.0.1:7420`，从 `~/.taskhub/executor.token` 读取凭据，并以 `danger-full-access` 配置它自动创建的托管任务会话；普通手工会话不经过桥接审批接管。
 - 插件通过反向 SSE 订阅 `launch_session` / `wake_session`，使用原子 `launch-lease` 防止 Web 与 Desktop 同时重复开窗；创建顶层同级普通对话后投递任务指令。
 - 托管会话的运行态（`agent/status` / `agent/error` / `session/event`）仅按 `managedSessions` 上报，`running` 期间按 `heartbeatMs`（默认 30000）续报心跳；桥接重启或重连成功后调用 `GET /api/v1/tasks` 回填非终态托管会话。

@@ -50,15 +50,16 @@ print_next_steps() {
   echo
   echo "下一步："
   echo "  1) 安装并启用桥接插件（按当前宿主 profile 选择，可同时安装）："
+  echo "     # Web profile："
   echo "     dsh plugin --profile web add \"$REPO_ROOT/plugins/dsh-taskhub-bridge\""
+  echo "     # Desktop profile（须先启动 Desktop 一次初始化、用菜单安装内置 dsh 命令、并完全退出 Desktop 后再执行）："
   echo "     dsh plugin --profile desktop add \"$REPO_ROOT/plugins/dsh-taskhub-bridge\""
   echo "     注意：dsh plugin add 仅写入 dependencies；还需在对应 ~/.dsh/profiles/<profile>/package.json"
   echo "     的 dsh.profile.bundles 数组中加入 \"dsh-taskhub-bridge\"（或在 DSH 插件管理页启用）才会挂载生效。"
-  echo "  2) 确认 ~/.dsh/AGENTS.md 已包含 TaskHub 托管双通道豁免条款与 taskhub Skill 路由。"
-  echo "  3) 若 $BIN_DIR 尚未加入 PATH，请先加入；然后启动本地 Web 看板："
+  echo "  2) 若 $BIN_DIR 尚未加入 PATH，请先加入；然后启动本地 Web 看板："
   echo "     taskhub ui"
   echo "     # 或直接执行 \"$BIN_PATH\" ui"
-  echo "  4) 打开 http://127.0.0.1:7420 ，在推送/绑定页配置单向企业微信机器人并发送测试消息。"
+  echo "  3) 打开 http://127.0.0.1:7420 ，在推送/绑定页配置单向企业微信机器人并发送测试消息。"
 }
 
 if [ "$DRY_RUN" -eq 1 ]; then
