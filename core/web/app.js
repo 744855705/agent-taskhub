@@ -7,7 +7,7 @@
     "task_updated", "task_manual_held", "task_manual_released", "task_manual_gate_waiting", "task_progress",
     "plan_submitted", "plan_approved", "plan_rejected", "execution_started",
     "verify_submitted", "rework_requested", "merge_started", "merge_reverted", "task_done",
-    "task_escalated", "task_cancelled", "wake_session", "launch_session",
+    "task_escalated", "task_cancelled", "wake_session", "launch_session", "cancel_session",
     "task_added", "task_dispatched", "architect_message", "issue_recorded", "issue_updated",
     "session_state_updated", "session_nudged", "session_stalled", "session_interrupted", "executor_question", "question_answered"
   ];
@@ -158,8 +158,9 @@
 
   function runtimeKey(runtime) {
     if (!runtime) { return "unknown"; }
-    if (runtime.stalled_emitted) { return "stalled"; }
     var status = String(runtime.runtime_status || "unknown");
+    if (status === "disconnected") { return "disconnected"; }
+    if (runtime.stalled_emitted && status !== "waiting_question") { return "stalled"; }
     return RUNTIME_LABELS[status] ? status : "unknown";
   }
 
@@ -181,7 +182,7 @@
 
   function runtimeNudgeHtml(runtime) {
     var count = Number(runtime && runtime.nudge_count) || 0;
-    return '<span class="runtime-nudge">已抽 ' + escapeHtml(count) + '/2</span>';
+    return '<span class="runtime-nudge">已轻推 ' + escapeHtml(count) + '/2</span>';
   }
 
   function parseJsonList(value) {
@@ -1785,7 +1786,7 @@
         ${state && !terminal ? runtimeNudgeHtml(state) : ""}
         ${state && state.stalled_emitted ? '<span class="runtime-note">已触发停摆升级</span>' : ""}
       </div>
-      <p class="hint">最近心跳：${escapeHtml(lastHeartbeat)} ${idleSince ? "· 进入空闲：" + escapeHtml(idleSince) : ""} ${lastNudged ? "· 上次抽动：" + escapeHtml(lastNudged) : ""}</p>
+      <p class="hint">最近心跳：${escapeHtml(lastHeartbeat)} ${idleSince ? "· 进入空闲：" + escapeHtml(idleSince) : ""} ${lastNudged ? "· 上次轻推：" + escapeHtml(lastNudged) : ""}</p>
       <div class="runtime-block">
         <span class="meta-label">末条回复摘要（last_assistant_excerpt）</span>
         <pre class="preview small">${escapeHtml(excerpt || "（暂无）")}</pre>
@@ -1795,11 +1796,11 @@
         <pre class="preview small">${escapeHtml(lastError || "（无）")}</pre>
       </div>
       <div class="form-actions">
-        <button class="btn btn-warning" type="button" data-runtime-action="nudge"${canNudge ? "" : " disabled"}>手动抽一下（Nudge）</button>
-        <button class="btn btn-danger" type="button" data-runtime-action="nudge-interrupt"${canNudge ? "" : " disabled"}>⚡ 强制打断并抽动</button>
+        <button class="btn btn-warning" type="button" data-runtime-action="nudge"${canNudge ? "" : " disabled"}>手动轻推（Nudge）</button>
+        <button class="btn btn-danger" type="button" data-runtime-action="nudge-interrupt"${canNudge ? "" : " disabled"}>⚡ 强制打断并轻推</button>
         <button class="btn btn-danger" type="button" data-runtime-action="interrupt"${canNudge ? "" : " disabled"}>⏹ 强制停止当前回合</button>
       </div>
-      ${terminal ? '<p class="hint">任务已进入终态，无需再抽动；若上方显示「收尾归档中」，说明执行端正在回填收尾日志，片刻后自动结束。</p>' : (bound ? "" : '<p class="hint">当前任务尚未绑定会话，无法执行 Nudge。</p>')}
+      ${terminal ? '<p class="hint">任务已进入终态，无需再轻推；若上方显示「收尾归档中」，说明执行端正在回填收尾日志，片刻后自动结束。</p>' : (bound ? "" : '<p class="hint">当前任务尚未绑定会话，无法执行轻推。</p>')}
     `;
   }
 
@@ -1994,10 +1995,10 @@
         body: interrupt ? { interrupt: true } : {}
       });
       var count = result && result.nudge_count != null ? result.nudge_count : "?";
-      showToast((interrupt ? "⚡ 已强制打断并抽动" : "已手动抽动") + "（已抽 " + count + "/2）", "ok");
+      showToast((interrupt ? "⚡ 已强制打断并轻推" : "已手动轻推") + "（已轻推 " + count + "/2）", "ok");
       await Promise.all([loadBoard(), refreshDrawer(taskId, true)]);
     } catch (err) {
-      showToast((interrupt ? "强制打断并抽动失败：" : "手动抽动失败：") + err.message, "error");
+      showToast((interrupt ? "强制打断并轻推失败：" : "手动轻推失败：") + err.message, "error");
     } finally {
       state.nudgeBusy = false;
       setBusy(button, false);
@@ -2107,7 +2108,7 @@
         var intReason = String(rawPayload.reason || "已强制停止当前回合");
         msgBody = `<div class="progress-message">⏹ 强制急停：${escapeHtml(intReason)}</div>`;
       } else if (eventType === "session_nudged" && isInterrupt) {
-        msgBody = `<div class="progress-message">⚡ 强制打断并抽动：${escapeHtml(String(rawPayload.message || ""))}</div>`;
+        msgBody = `<div class="progress-message">⚡ 强制打断并轻推：${escapeHtml(String(rawPayload.message || ""))}</div>`;
       }
       return `<li class="timeline-item">
         <span class="timeline-dot status-${cls}"></span>

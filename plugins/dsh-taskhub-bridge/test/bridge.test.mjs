@@ -1132,3 +1132,55 @@ test('cancel_session immediately aborts active turn without prompting and detach
   await delay(120);
   assert.equal(stateReports.length, countAfterCancel, 'remove_managed=true must stop heartbeats immediately');
 });
+
+test('reconnect & live session/event immediately push running and clear stale last_error', async (t) => {
+  const dir = tempTokenDir(t);
+  const tokenPath = writeToken(dir);
+  const live = new Set();
+  const stateReports = [];
+  const server = await createServer(async (req, res) => {
+    if (req.url.startsWith('/api/v1/events/launcher')) {
+      writeSseHead(res);
+      live.add(res);
+      req.on('close', () => live.delete(res));
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/api/v1/tasks') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, tasks: [{ task_id: 'G261226-004-T01', status: 'in_progress', session_id: 'sess-resumed' }] }));
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/api/v1/tasks/G261226-004-T01/session-state') {
+      stateReports.push(await readBody(req));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    res.writeHead(404);
+    res.end('{}');
+  });
+  t.after(() => server.close());
+
+  const host = createMockHost();
+  await mountBridge(t, host.ctx, { serverUrl: server.baseUrl, tokenPath, heartbeatMs: 60_000, reconnectBaseMs: 10, reconnectMaxMs: 20 });
+  assert.ok(await waitFor(() => live.size === 1, { timeout: 3000 }));
+  await delay(40);
+
+  // Even without a fresh agent/status event, a live tool/call or assistant/message immediately reports running.
+  host.ctx.emit('session/event', { id: 'sess-resumed' }, { type: 'tool/call', data: { name: 'run_command' } });
+  assert.ok(
+    await waitFor(() => stateReports.some((r) => r.runtime_status === 'running' && r.last_error === ''), { timeout: 2000 }),
+    'live session/event must immediately report running',
+  );
+
+  // Simulate an error followed by recovery to running: last_error must be cleared.
+  host.ctx.emit('agent/error', { agent: { id: 'sess-resumed' }, error: 'transient boom' });
+  assert.ok(await waitFor(() => stateReports.some((r) => r.runtime_status === 'error' && r.last_error.includes('transient boom')), { timeout: 2000 }));
+
+  const beforeRecover = stateReports.length;
+  host.ctx.emit('agent/status', { agent: { id: 'sess-resumed' }, status: 'running' });
+  assert.ok(
+    await waitFor(() => stateReports.slice(beforeRecover).some((r) => r.runtime_status === 'running' && r.last_error === ''), { timeout: 2000 }),
+    'returning to running must clear stale last_error',
+  );
+});

@@ -262,6 +262,12 @@ export async function apply(ctx, patch) {
       const status = readString(task?.status);
       if (status && TERMINAL_TASK_STATUSES.has(status)) continue;
       if (!managedSessions.has(sessionId)) managedSessions.set(sessionId, taskId);
+      // Reconnect sync: immediately re-report already-running sessions so stale
+      // disconnected/stalled flags clear right away instead of waiting for the next heartbeat.
+      const local = sessionStates.get(sessionId);
+      if (local && local.runtimeStatus === 'running') {
+        void reportState(sessionId, { runtimeStatus: 'running', pendingInput: '', lastError: '' });
+      }
     }
   }
 
@@ -275,7 +281,9 @@ export async function apply(ctx, patch) {
     const status = readString(payload?.status)
       ?? (typeof maybeStatus === 'string' ? readString(maybeStatus) : readString(maybeStatus?.status));
     if (status !== 'running' && status !== 'idle') return;
-    void reportState(sessionId, { runtimeStatus: status, pendingInput: '' });
+    const overrides = { runtimeStatus: status, pendingInput: '' };
+    if (status === 'running') overrides.lastError = '';
+    void reportState(sessionId, overrides);
   }
 
   function handleAgentError(payload, maybeError) {
@@ -310,7 +318,13 @@ export async function apply(ctx, patch) {
     const state = ensureSessionState(sessionId);
     if (type === 'assistant/message') {
       const excerpt = extractAssistantText(event?.data?.message?.content);
+      const excerptChanged = Boolean(excerpt && excerpt !== state.excerpt);
       if (excerpt) state.excerpt = excerpt;
+      // Active assistant output proves the session is live: push running immediately if not yet running
+      // or when the excerpt advanced (so any stale disconnected/stalled state clears right away).
+      if (state.runtimeStatus !== 'running' || excerptChanged) {
+        void reportState(sessionId, { runtimeStatus: 'running', pendingInput: '', lastError: '' });
+      }
       return;
     }
     if (type === 'turn/end') {
@@ -320,6 +334,12 @@ export async function apply(ctx, patch) {
           || 'turn ended with error';
         state.lastError = truncateText(summary, MAX_EXCERPT_CHARS);
       }
+      return;
+    }
+    // Any other live session activity (e.g. turn/start, tool/call, tool/result) after a bridge restart
+    // should immediately flip unknown/idle/disconnected sessions back to running.
+    if (type && state.runtimeStatus !== 'running' && state.runtimeStatus !== 'waiting_question') {
+      void reportState(sessionId, { runtimeStatus: 'running', pendingInput: '', lastError: '' });
     }
   }
 
@@ -527,7 +547,10 @@ export async function apply(ctx, patch) {
     // Wake/architect messages must steer into the running turn at the next step boundary
     // instead of queuing behind a long-running turn; when idle, DSH steer starts a turn directly.
     const promptMode = payload?.prompt_mode === 'queue' ? 'queue' : 'steer';
-    await promptSession(sessionId, message, promptMode);
+    const sent = await promptSession(sessionId, message, promptMode);
+    if (sent && managedSessions.has(sessionId)) {
+      void reportState(sessionId, { runtimeStatus: 'running', pendingInput: '', lastError: '' });
+    }
   }
 
   async function handleCancelSession(payload) {

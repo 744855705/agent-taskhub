@@ -81,13 +81,23 @@ func truncateUTF8Bytes(value string, max int) string {
 	return value[:cut]
 }
 
-// resetRuntimeProgressTx 在正向状态跃迁的同一事务内清零抽动计数与防抖现场。
+// resetRuntimeProgressTx 在正向状态跃迁或显式进度/消息推进的同一事务内清零抽动计数与停摆现场。
 //
-// 只对已存在运行态行的任务生效（UPDATE 0 行也是合法幂等语义）；不存在时不做任何写入。
+// 若此前因服务重启/桥接短断被标为 disconnected/error，正向推进说明任务已恢复活跃：
+// 必须同步把 runtime_status 恢复为 running 并刷新 last_heartbeat_at，避免看门狗 5 秒后
+// 拿着旧心跳时间戳再次把它打回「停摆需介入 / 桥接失联」。
 func resetRuntimeProgressTx(ctx context.Context, tx *sql.Tx, taskID string) error {
+	now := model.Now()
 	_, err := tx.ExecContext(ctx,
-		`UPDATE task_runtime_state SET nudge_count = 0, stalled_emitted = 0, idle_since = '', updated_at = ?
-		 WHERE task_id = ?`, model.Now(), taskID)
+		`UPDATE task_runtime_state
+		 SET nudge_count = 0,
+		     stalled_emitted = 0,
+		     idle_since = '',
+		     last_error = CASE WHEN runtime_status IN ('disconnected', 'error') THEN '' ELSE last_error END,
+		     runtime_status = CASE WHEN runtime_status IN ('disconnected', 'error') THEN 'running' ELSE runtime_status END,
+		     last_heartbeat_at = ?,
+		     updated_at = ?
+		 WHERE task_id = ?`, now, now, taskID)
 	if err != nil {
 		return fmt.Errorf("dag: reset runtime progress of %s: %w", taskID, err)
 	}

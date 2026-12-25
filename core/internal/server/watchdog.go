@@ -165,9 +165,12 @@ func (s *Server) checkWatchdogState(ctx context.Context, state *model.TaskRuntim
 	cfg := s.watchdogCfg
 
 	// 极端失联保底：已绑会话且心跳超时、尚未熔断 → 标 disconnected 并推一次 session_stalled。
+	// 若守护进程刚重启（last_heartbeat_at 早于 s.started），从 s.started 起算宽限期，
+	// 避免服务重上线 5 秒后就在桥接还没来得及重连时把所有旧任务误打成停摆/失联。
 	if strings.TrimSpace(task.SessionID) != "" && strings.TrimSpace(state.LastHeartbeatAt) != "" && !state.StalledEmitted {
 		if heartbeat, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(state.LastHeartbeatAt)); parseErr == nil {
-			if now.Sub(heartbeat) >= cfg.bridgeSilenceTimeout {
+			since := laterTime(heartbeat, s.started)
+			if now.Sub(since) >= cfg.bridgeSilenceTimeout {
 				reason := fmt.Sprintf("桥接心跳超过 %s 未更新（last_heartbeat_at=%s），标记会话失联", cfg.bridgeSilenceTimeout, state.LastHeartbeatAt)
 				s.stallSession(ctx, task, reason, true)
 				return
@@ -178,7 +181,7 @@ func (s *Server) checkWatchdogState(ctx context.Context, state *model.TaskRuntim
 	// 运行中死锁检测：心跳仍在但长时间无任何新回复或 task_progress 进展 → 触发一次 session_stalled 告警，
 	// 交由架构师核查并决定是否用 --interrupt 强制打断，不盲目自动杀正常长编译。
 	if state.RuntimeStatus == model.RuntimeRunning && !state.StalledEmitted &&
-		elapsedAtLeast(now, state.UpdatedAt, cfg.runningStallTimeout) {
+		elapsedAtLeastSince(now, state.UpdatedAt, s.started, cfg.runningStallTimeout) {
 		reason := fmt.Sprintf("会话持续 running 超过 %s 无任何新输出或进度汇报（updated_at=%s），疑似工具调用死锁/挂起；请架构师核查并酌情使用 --interrupt 强制打断",
 			cfg.runningStallTimeout, state.UpdatedAt)
 		s.stallSession(ctx, task, reason, false)
@@ -241,6 +244,24 @@ func elapsedAtLeast(now time.Time, stamp string, threshold time.Duration) bool {
 		return false
 	}
 	return now.Sub(parsed) >= threshold
+}
+
+// elapsedAtLeastSince 在 elapsedAtLeast 基础上以 floor（如守护进程启动时间）兜底，
+// 防止服务停机/重启期间的时间差被算进在线超时。
+func elapsedAtLeastSince(now time.Time, stamp string, floor time.Time, threshold time.Duration) bool {
+	parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(stamp))
+	if err != nil {
+		return false
+	}
+	return now.Sub(laterTime(parsed, floor)) >= threshold
+}
+
+// laterTime 返回两个时间点中较晚的一个（零值不参与比较）。
+func laterTime(a, b time.Time) time.Time {
+	if !b.IsZero() && b.After(a) {
+		return b
+	}
+	return a
 }
 
 // autoNudgeMessage 按任务当前状态生成精准催动语（手动 nudge 留空时复用同一模板）。

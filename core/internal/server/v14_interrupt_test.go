@@ -226,3 +226,91 @@ func TestWatchdogDetectsRunningDeadlock(t *testing.T) {
 	}
 	t.Fatalf("expected watchdog to emit session_stalled for deadlocked running turn")
 }
+
+// TestDisconnectedStallRecoversOnProgressAndRestartGrace verifies two real-world recovery cases:
+// 1. After a task is marked disconnected + stalled_emitted, forward activity (progress/message)
+//    must restore runtime_status=running, clear stalled_emitted, AND refresh last_heartbeat_at so
+//    watchdog does not re-stamp disconnected on the very next sweep;
+// 2. A pre-boot last_heartbeat_at older than s.started must be measured from s.started (restart grace),
+//    not immediately flagged disconnected 5s after daemon boot.
+func TestDisconnectedStallRecoversOnProgressAndRestartGrace(t *testing.T) {
+	srv := newWatchdogTestServer(t, Options{
+		WatchdogTick:         20 * time.Millisecond,
+		IdleGrace:            5 * time.Second,
+		NudgeCooldown:        5 * time.Second,
+		BridgeSilenceTimeout: 120 * time.Millisecond,
+		RunningStallTimeout:  5 * time.Second,
+	})
+	taskID := seedWatchdogTask(t, srv, "G261226-003")
+	ctx := context.Background()
+
+	// Seed an old pre-downtime heartbeat and force disconnected + stalled_emitted.
+	if _, err := srv.engine.UpdateRuntimeState(ctx, taskID, "sess-wd", "running", "", "working", ""); err != nil {
+		t.Fatalf("UpdateRuntimeState: %v", err)
+	}
+	if _, _, err := srv.engine.RecordSessionStalled(ctx, taskID, "old downtime disconnect", true); err != nil {
+		t.Fatalf("RecordSessionStalled: %v", err)
+	}
+	// Backdate last_heartbeat_at to 1 hour ago (before daemon started).
+	oldStamp := time.Now().UTC().Add(-1 * time.Hour).Format(time.RFC3339)
+	st, err := srv.engine.GetRuntimeState(ctx, taskID)
+	if err != nil {
+		t.Fatalf("GetRuntimeState: %v", err)
+	}
+	st.LastHeartbeatAt = oldStamp
+	if err := srv.store.UpsertRuntimeState(ctx, *st); err != nil {
+		t.Fatalf("UpsertRuntimeState backdate: %v", err)
+	}
+
+	// Forward task progress must recover disconnected+stalled back to running and refresh heartbeat.
+	if _, err := srv.engine.RecordProgress(ctx, taskID, "executor", "恢复执行中"); err != nil {
+		t.Fatalf("RecordProgress: %v", err)
+	}
+	recovered, err := srv.engine.GetRuntimeState(ctx, taskID)
+	if err != nil {
+		t.Fatalf("GetRuntimeState recovered: %v", err)
+	}
+	if recovered.RuntimeStatus != "running" || recovered.StalledEmitted || recovered.LastHeartbeatAt == oldStamp {
+		t.Fatalf("forward progress must clear disconnected/stalled and refresh heartbeat: %+v", recovered)
+	}
+
+	// Verify watchdog does NOT immediately re-stamp disconnected on the next sweeps (< BridgeSilenceTimeout).
+	time.Sleep(60 * time.Millisecond)
+	stillHealthy, err := srv.engine.GetRuntimeState(ctx, taskID)
+	if err != nil {
+		t.Fatalf("GetRuntimeState stillHealthy: %v", err)
+	}
+	if stillHealthy.RuntimeStatus != "running" || stillHealthy.StalledEmitted {
+		t.Fatalf("watchdog falsely re-stalled recovered task: %+v", stillHealthy)
+	}
+
+	// Restart grace: start a fresh server with a pre-boot (1h old) last_heartbeat_at;
+	// watchdog must measure silence from s.started, NOT immediately stall on the first sweep.
+	srv2 := newWatchdogTestServer(t, Options{
+		WatchdogTick:         20 * time.Millisecond,
+		IdleGrace:            5 * time.Second,
+		NudgeCooldown:        5 * time.Second,
+		BridgeSilenceTimeout: 180 * time.Millisecond,
+		RunningStallTimeout:  5 * time.Second,
+	})
+	taskID2 := seedWatchdogTask(t, srv2, "G261226-004")
+	if _, err := srv2.engine.UpdateRuntimeState(ctx, taskID2, "sess-wd", "running", "", "pre-boot", ""); err != nil {
+		t.Fatalf("srv2 UpdateRuntimeState: %v", err)
+	}
+	st2, err := srv2.engine.GetRuntimeState(ctx, taskID2)
+	if err != nil {
+		t.Fatalf("srv2 GetRuntimeState: %v", err)
+	}
+	st2.LastHeartbeatAt = oldStamp
+	if err := srv2.store.UpsertRuntimeState(ctx, *st2); err != nil {
+		t.Fatalf("srv2 UpsertRuntimeState old heartbeat: %v", err)
+	}
+	time.Sleep(60 * time.Millisecond)
+	afterRestartCheck, err := srv2.engine.GetRuntimeState(ctx, taskID2)
+	if err != nil {
+		t.Fatalf("srv2 GetRuntimeState afterRestartCheck: %v", err)
+	}
+	if afterRestartCheck.StalledEmitted || afterRestartCheck.RuntimeStatus == "disconnected" {
+		t.Fatalf("restart grace violated: pre-boot heartbeat falsely stalled immediately: %+v", afterRestartCheck)
+	}
+}
