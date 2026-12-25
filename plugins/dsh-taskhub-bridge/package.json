@@ -34,8 +34,5 @@
     "check": "node ./scripts/build.mjs --check",
     "test": "node --test test/"
   },
-  "dependencies": {},
-  "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.2.2-alpha.3"
-  }
+  "dependencies": {}
 }

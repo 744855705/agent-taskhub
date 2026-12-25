@@ -173,12 +173,14 @@ taskhub start-group G001
 `plugins/dsh-taskhub-bridge` 是已预构建的 DSH 插件包（`lib/` 随仓提交，含 `cordis.patch.yml` 与 `dsh.manifestVersion: 1`），不需要额外安装 npm 依赖。在能执行 `dsh` 的终端中运行：
 
 ```bash
-dsh plugin --profile web add "<仓库绝对路径>/plugins/dsh-taskhub-bridge"
-dsh plugin --profile desktop add "<仓库绝对路径>/plugins/dsh-taskhub-bridge"
+# pnpm v12+ 推荐（本地零依赖，跳过历史 lockfile 联网供应链重验，秒级完成）：
+dsh plugin --profile web add --trust-lockfile --offline "<仓库绝对路径>/plugins/dsh-taskhub-bridge"
+# pnpm v10/v11（或 Desktop 内置 pnpm）可使用 --offline：
+dsh plugin --profile desktop add --offline "<仓库绝对路径>/plugins/dsh-taskhub-bridge"
 ```
 
 - Web 与 Windows/Linux/macOS Desktop 共用同一插件包；按当前使用的 profile 选择安装，或两者都安装。
-- **启用 bundle（关键）**：`dsh plugin add` 仅写入 `dependencies`；还需在 `~/.dsh/profiles/<profile>/package.json` 的 `dsh.profile.bundles` 数组中加入 `"dsh-taskhub-bridge"`（或在 DSH 插件管理页启用），DSH 才会真正挂载 `cordis.patch.yml`。
+- `dsh plugin add` 正常完成后会自动把 `"dsh-taskhub-bridge"` 写入对应 profile 的 `dsh.profile.bundles`；若中途异常中断或曾手动禁用过，检查 `package.json` 的 `dsh.profile.bundles` 或在 DSH 插件管理页重新启用即可。
 - 安装脚本会自动将 `dsh-kit/skills/taskhub` 链接到 `~/.dsh/skills/taskhub`，并打印上述命令的实际绝对路径，直接复制执行即可。
 - **Desktop profile 特别说明**（Windows / macOS / Linux 通用）：需先启动一次 DeepSeek Harness Desktop 初始化 profile、通过应用菜单「管理 dsh 命令…」安装 Desktop 内置 `dsh` 命令，并在**完全退出 Desktop** 后执行 `dsh plugin --profile desktop add ...`（npm 安装的普通 `dsh` CLI 不允许管理 `desktop` profile）。
 - 桥接插件默认连接 `http://127.0.0.1:7420`，从 `~/.taskhub/executor.token` 读取凭据，并以 `danger-full-access` 配置它自动创建的托管任务会话；普通手工会话不经过桥接审批接管。

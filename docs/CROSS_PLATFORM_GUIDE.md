@@ -142,20 +142,22 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-all.ps1
 
 `plugins/dsh-taskhub-bridge` 已随仓携带预构建 `lib/index.js` 与 `cordis.patch.yml`，安装无需额外依赖。
 
-> **最关键的两条规则**（三平台通用）：
-> 1. `dsh plugin add` **只写入 `dependencies`，不会自动启用 bundle**；安装后必须在对应 profile 的 `package.json` 的 `dsh.profile.bundles` 数组中加入 `"dsh-taskhub-bridge"`（或在 DSH 插件管理页启用），插件才会真正挂载运行。
-> 2. **Web profile 与 Desktop profile 互相独立**，按你实际使用的端分别安装即可（也可以两端都装，桥接内置原子 `launch-lease`，双开不会重复建对话）。
+> **两条关键说明**（三平台通用）：
+> 1. `dsh plugin add` 正常退出后，DSH 会**自动**将带 `dsh.bundle` 的 `dsh-taskhub-bridge` 写入对应 profile 的 `dsh.profile.bundles`（无需手工改 `package.json`）；仅在异常中断或曾手动禁用过时才需要检查 `dsh.profile.bundles`。
+> 2. **pnpm v12 秒装参数**：若本机 `pnpm` ≥ 12（如 `pnpm 12.21.0`），普通 `add` 会联网把现有 `pnpm-lock.yaml` 里所有历史包重新做一遍供应链策略核验（`Verifying lockfile against supply-chain policies`），在镜像源下可能卡很久。因为 `dsh-taskhub-bridge` 是**本地零依赖包**，加上 `--trust-lockfile --offline` 即可跳过联网重验、秒级完成。
+> 3. **Web profile 与 Desktop profile 互相独立**，按你实际使用的端分别安装即可（也可以两端都装，桥接内置原子 `launch-lease`，双开不会重复建对话）。
 
 ### 4.1 DSH Web 端（Linux / macOS / Windows）
 
 ```bash
-# 1) 安装依赖到 web profile
-dsh plugin --profile web add "<REPO 绝对路径>/plugins/dsh-taskhub-bridge"
+# pnpm v12+ 推荐（本地零依赖，跳过历史 lockfile 联网供应链重验，秒级完成）：
+dsh plugin --profile web add --trust-lockfile --offline "<REPO 绝对路径>/plugins/dsh-taskhub-bridge"
 
-# 2) 编辑 ~/.dsh/profiles/web/package.json（Windows 为 %USERPROFILE%\.dsh\profiles\web\package.json）
-#    在 dsh.profile.bundles 数组中追加一行："dsh-taskhub-bridge"
-#    （或者直接在 DSH Web 界面的「插件管理」中开启 dsh-taskhub-bridge）
+# 若使用的是 pnpm v10/v11（无 --trust-lockfile 参数）：
+dsh plugin --profile web add --offline "<REPO 绝对路径>/plugins/dsh-taskhub-bridge"
 ```
+
+安装完成后重启 DSH Web 即可生效（可在 `~/.dsh/profiles/web/package.json` 的 `dsh.profile.bundles` 确认已自动出现 `"dsh-taskhub-bridge"`）。
 
 ### 4.2 DSH Desktop 桌面端（Windows 重点 / macOS / Linux）
 
@@ -245,6 +247,7 @@ taskhub answer <TaskID> <Q-xx> --answer "..."    # 答复执行端托管提问
 
 | 现象 | 原因与处理 |
 |---|---|
+| 安装桥接时卡在 `Verifying lockfile against supply-chain policies (N entries)...` | 本机 `pnpm` 为 v12+，正在逐条联网重验 `pnpm-lock.yaml` 里的全部历史包（与零依赖本地插件无关）。直接中止后改跑 `dsh plugin --profile web add --trust-lockfile --offline "<路径>"` 即可秒级完成（若之前中断残留 `.plugin-manager/run.json`，PID 已退出时 DSH 会自动清理）。 |
 | `dsh plugin --profile desktop add` 报错提示未初始化或不能用 npm CLI | 必须先启动 Desktop 一次、通过 **应用菜单 → 管理 dsh 命令…** 安装 Desktop 内置 `dsh`、并**完全退出 Desktop（含 Windows 托盘退出）** 后再执行。 |
 | 桥接插件已 `add`，但 `start-group` 后 DSH 没自动开新对话 | 检查 `~/.dsh/profiles/<profile>/package.json`（Windows 为 `%USERPROFILE%\.dsh\profiles\<profile>\package.json`）的 `dsh.profile.bundles` 是否已加入 `"dsh-taskhub-bridge"`，改完重启 DSH；同时执行 `taskhub status` 确认守护进程在跑且 `~/.taskhub/executor.token` 存在。 |
 | Windows PowerShell 报错“无法加载文件，因为在此系统上禁止运行脚本” | 使用命令 `powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1` 运行即可，无需放宽全局执行策略。 |
