@@ -21,6 +21,8 @@ type createGroupRequest struct {
 	BaseCommit        string `json:"base_commit"`
 	IntegrationBranch string `json:"integration_branch"`
 	Title             string `json:"title"`
+	Notes             string `json:"notes"`
+	ManifestPath      string `json:"manifest_path"`
 	// DispatchMode 为空时由引擎按 model.DispatchGated 建组。
 	DispatchMode string              `json:"dispatch_mode"`
 	Tasks        []createTaskRequest `json:"tasks"`
@@ -93,6 +95,8 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		BaseCommit:        req.BaseCommit,
 		IntegrationBranch: branch,
 		Title:             req.Title,
+		Notes:             req.Notes,
+		ManifestPath:      strings.TrimSpace(req.ManifestPath),
 		DispatchMode:      strings.TrimSpace(req.DispatchMode),
 		Tasks:             make([]dag.CreateTaskInput, 0, len(req.Tasks)),
 	}
@@ -121,21 +125,141 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleListGroups 列出任务组；可用 repo 查询参数按仓库过滤。
+// handleListGroups 列出任务组；支持 ?repo= / ?repo_path= 与 ?status= 过滤。
 func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request) {
-	groups, err := s.engine.ListGroups(r.Context(), strings.TrimSpace(r.URL.Query().Get("repo")))
+	q := r.URL.Query()
+	repo := strings.TrimSpace(q.Get("repo"))
+	if repo == "" {
+		repo = strings.TrimSpace(q.Get("repo_path"))
+	}
+	statusFilter := strings.TrimSpace(q.Get("status"))
+	groups, err := s.engine.ListGroups(r.Context(), repo)
 	if err != nil {
 		s.writeErr(w, err)
 		return
 	}
+	if statusFilter != "" {
+		filtered := make([]model.Group, 0, len(groups))
+		for _, g := range groups {
+			if string(g.Status) == statusFilter {
+				filtered = append(filtered, g)
+			}
+		}
+		groups = filtered
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "groups": groups})
 }
 
-// handleStartGroup 启动任务组：ready 任务立即开 worktree 并广播 launch_session。
-func (s *Server) handleStartGroup(w http.ResponseWriter, r *http.Request) {
+// handleGetGroup 返回单个任务组的完整自包含详情（含 notes、manifest_path 与全量任务列表）。
+func (s *Server) handleGetGroup(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	groupID := strings.TrimSpace(r.PathValue("id"))
-	ready, err := s.engine.StartGroup(ctx, groupID)
+	group, err := s.engine.GetGroup(ctx, groupID)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	tasks, err := s.engine.ListTasks(ctx, groupID, "")
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"group": group,
+		"tasks": tasks,
+	})
+}
+
+// handleUpdateGroupNotes 仅允许修改任务组的人类备注（notes）；严禁修改标题（title）。
+func (s *Server) handleUpdateGroupNotes(w http.ResponseWriter, r *http.Request) {
+	var raw map[string]json.RawMessage
+	if !s.readBody(w, r, &raw) {
+		return
+	}
+	if _, hasTitle := raw["title"]; hasTitle {
+		writeError(w, http.StatusBadRequest, "bad_request", "group title is immutable; only notes can be updated")
+		return
+	}
+	notes := ""
+	if rawNotes, ok := raw["notes"]; ok {
+		if err := json.Unmarshal(rawNotes, &notes); err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", "notes must be a string")
+			return
+		}
+	}
+	ctx := r.Context()
+	groupID := strings.TrimSpace(r.PathValue("id"))
+	updated, err := s.engine.UpdateGroupNotes(ctx, groupID, notes)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	s.publishNewEvents(ctx)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"group": updated,
+	})
+}
+
+// handleDeleteGroup 删除尚未启动的 staged 暂存组（running/done 一律 409 拒绝）。
+func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	groupID := strings.TrimSpace(r.PathValue("id"))
+	group, err := s.engine.GetGroup(ctx, groupID)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	if err := s.engine.DeleteStagedGroup(ctx, groupID); err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	// 顺手清理未曾使用过的暂存集成枝（失败只记日志，不阻塞删组）。
+	if group.RepoPath != "" && group.IntegrationBranch != "" {
+		if delErr := s.git.DeleteUnusedBranch(ctx, group.RepoPath, group.IntegrationBranch, group.BaseCommit); delErr != nil {
+			s.logger.Printf("delete unused staged branch %s: %v", group.IntegrationBranch, delErr)
+		}
+	}
+	s.publishNewEvents(ctx)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"group_id": groupID,
+		"deleted":  true,
+	})
+}
+
+// handleStartGroup 启动任务组：支持可选 base_commit 刷新暂存组基线，ready 任务开 worktree 并广播 launch_session。
+func (s *Server) handleStartGroup(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		BaseCommit string `json:"base_commit"`
+	}
+	if !s.readBody(w, r, &req) {
+		return
+	}
+	ctx := r.Context()
+	groupID := strings.TrimSpace(r.PathValue("id"))
+	baseOverride := strings.TrimSpace(req.BaseCommit)
+	if baseOverride != "" {
+		pre, err := s.engine.GetGroup(ctx, groupID)
+		if err != nil {
+			s.writeErr(w, err)
+			return
+		}
+		if pre.Status != model.GroupStaged {
+			s.writeErr(w, model.ErrInvalidTransition)
+			return
+		}
+		if pre.RepoPath != "" && pre.IntegrationBranch != "" {
+			resolved, resetErr := s.git.ResetIntegrationBranch(ctx, pre.RepoPath, pre.IntegrationBranch, baseOverride)
+			if resetErr != nil {
+				s.writeErr(w, resetErr)
+				return
+			}
+			baseOverride = resolved
+		}
+	}
+	ready, err := s.engine.StartGroupWithBase(ctx, groupID, baseOverride)
 	if err != nil {
 		s.writeErr(w, err)
 		return
@@ -160,11 +284,12 @@ func (s *Server) handleStartGroup(w http.ResponseWriter, r *http.Request) {
 		launched = append(launched, task.TaskID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"group_id": groupID,
-		"ready":    ready,
-		"launched": launched,
-		"warnings": warnings,
+		"ok":          true,
+		"group_id":    groupID,
+		"base_commit": group.BaseCommit,
+		"ready":       ready,
+		"launched":    launched,
+		"warnings":    warnings,
 	})
 }
 

@@ -3,7 +3,7 @@
 
   var EVENT_KEYS = ["escalated", "merge_conflict", "group_done", "task_done", "pending_verify", "rework"];
   var SSE_EVENTS = [
-    "group_created", "group_started", "group_done", "task_claimed", "task_unlocked",
+    "group_created", "group_started", "group_done", "group_updated", "group_deleted", "task_claimed", "task_unlocked",
     "task_updated", "plan_submitted", "plan_approved", "plan_rejected", "execution_started",
     "verify_submitted", "rework_requested", "merge_started", "merge_reverted", "task_done",
     "task_escalated", "task_cancelled", "wake_session", "launch_session",
@@ -32,13 +32,18 @@
   // 但仓库很多时仍要防止一次刷新打爆 SQLite 读连接。
   var boardIssueLimit = 60;
   var boardRuntimeLimit = 60;
+  var GROUP_STATUS_LABELS = {
+    staged: "📦 已暂存·待启动", running: "🟢 进行中", done: "✅ 已完成"
+  };
   var state = {
     groups: [], tasks: [], observers: [], notifierConfig: null,
     selectedTaskId: null, drawerTask: null, drawerGroup: null,
     qrScode: "", qrPollTimer: null, qrPolling: false,
     refreshTimer: null, toastTimer: null, eventSource: null,
     activeTab: "board", issues: [], runtimeByTask: {},
-    issueBusy: false, messageBusy: false, nudgeBusy: false, questionBusy: false
+    issueBusy: false, messageBusy: false, nudgeBusy: false, questionBusy: false,
+    groupStatusFilter: "active", repoFilter: "", datePreset: "all", dateFrom: "", dateTo: "", groupSearch: "",
+    editingNotesGroupId: "", notesBusy: false, expandedDoneGroups: {}
   };
 
   function byId(id) {
@@ -387,34 +392,162 @@
     renderBoard();
   }
 
-  function repoLabel(repo) {
+  function repoBaseName(repo) {
     var clean = String(repo || "").replace(/[\\/]+$/, "");
     var parts = clean.split(/[\\/]/);
-    var base = parts[parts.length - 1] || clean;
-    return base + " · " + clean;
+    return parts[parts.length - 1] || clean || "未命名工作区";
+  }
+
+  function repoLabel(repo) {
+    var clean = String(repo || "").replace(/[\\/]+$/, "");
+    return repoBaseName(clean) + " · " + clean;
+  }
+
+  function pad2(n) {
+    return n < 10 ? "0" + n : String(n);
+  }
+
+  function formatLocalYMD(dateObj) {
+    return dateObj.getFullYear() + "-" + pad2(dateObj.getMonth() + 1) + "-" + pad2(dateObj.getDate());
+  }
+
+  function groupDateYMD(group) {
+    var gid = String(group && group.group_id || "").trim();
+    var m = /^G(\d{2})(\d{2})(\d{2})-/.exec(gid);
+    if (m) {
+      return "20" + m[1] + "-" + m[2] + "-" + m[3];
+    }
+    var raw = String(group && group.created_at || "").trim();
+    if (!raw) { return ""; }
+    var parsed = new Date(raw);
+    if (!Number.isNaN(parsed.getTime())) {
+      return formatLocalYMD(parsed);
+    }
+    var iso = /^(\d{4}-\d{2}-\d{2})/.exec(raw);
+    return iso ? iso[1] : "";
+  }
+
+  function dateMatchesFilter(ymd) {
+    if (state.dateFrom || state.dateTo) {
+      if (!ymd) { return false; }
+      if (state.dateFrom && ymd < state.dateFrom) { return false; }
+      if (state.dateTo && ymd > state.dateTo) { return false; }
+      return true;
+    }
+    if (!state.datePreset || state.datePreset === "all") { return true; }
+    if (!ymd) { return false; }
+    var now = new Date();
+    var endYmd = formatLocalYMD(now);
+    var days = state.datePreset === "today" ? 0
+      : state.datePreset === "3d" ? 2
+      : state.datePreset === "7d" ? 6
+      : state.datePreset === "30d" ? 29 : -1;
+    if (days < 0) { return true; }
+    var start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - days);
+    return ymd >= formatLocalYMD(start) && ymd <= endYmd;
+  }
+
+  function matchesGroupBaseFilters(group, includeStatus) {
+    if (state.repoFilter && group.repo_path !== state.repoFilter) { return false; }
+    if (!dateMatchesFilter(groupDateYMD(group))) { return false; }
+    if (state.groupSearch) {
+      var needle = state.groupSearch.toLowerCase();
+      var hay = [group.group_id, group.title, group.notes, group.repo_path, groupDateYMD(group)].join(" ").toLowerCase();
+      if (hay.indexOf(needle) === -1) { return false; }
+    }
+    if (!includeStatus) { return true; }
+    var st = String(group.status || "staged");
+    if (state.groupStatusFilter === "all") { return true; }
+    if (state.groupStatusFilter === "active") { return st !== "done"; }
+    return st === state.groupStatusFilter;
   }
 
   function renderRepoFilter() {
     var select = byId("repo-filter");
-    if (!select) { return; }
-    var current = select.value;
+    var pillBox = byId("repo-pills");
+    var repoCounts = {};
     var repos = [];
     state.groups.forEach(function (group) {
-      if (group.repo_path && repos.indexOf(group.repo_path) === -1) {
-        repos.push(group.repo_path);
+      if (group.repo_path) {
+        if (!Object.prototype.hasOwnProperty.call(repoCounts, group.repo_path)) {
+          repos.push(group.repo_path);
+          repoCounts[group.repo_path] = 0;
+        }
+        if (state.groupStatusFilter === "all" || (state.groupStatusFilter === "active" ? group.status !== "done" : group.status === state.groupStatusFilter)) {
+          repoCounts[group.repo_path] += 1;
+        }
       }
     });
     repos.sort();
-    select.innerHTML = `<option value="">全部仓库</option>` + repos.map(function (repo) {
-      return `<option value="${escapeHtml(repo)}">${escapeHtml(repoLabel(repo))}</option>`;
-    }).join("");
-    select.value = repos.indexOf(current) !== -1 ? current : "";
+    if (state.repoFilter && repos.indexOf(state.repoFilter) === -1) {
+      state.repoFilter = "";
+    }
+    if (select) {
+      select.innerHTML = `<option value="">全部工作区</option>` + repos.map(function (repo) {
+        return `<option value="${escapeHtml(repo)}">${escapeHtml(repoLabel(repo))}</option>`;
+      }).join("");
+      select.value = state.repoFilter;
+    }
+    if (pillBox) {
+      var pills = [`<button type="button" class="pill-btn${state.repoFilter === "" ? " active" : ""}" data-repo-pill="">全部工作区</button>`];
+      repos.forEach(function (repo) {
+        var active = state.repoFilter === repo ? " active" : "";
+        pills.push(`<button type="button" class="pill-btn${active}" data-repo-pill="${escapeHtml(repo)}" title="${escapeHtml(repo)}">${escapeHtml(repoBaseName(repo))} <span class="pill-count">${escapeHtml(repoCounts[repo] || 0)}</span></button>`);
+      });
+      pillBox.innerHTML = pills.join("");
+    }
+  }
+
+  function updateGroupStatusCounts() {
+    var counts = { active: 0, running: 0, staged: 0, done: 0, all: 0 };
+    state.groups.forEach(function (group) {
+      if (!matchesGroupBaseFilters(group, false)) { return; }
+      var st = String(group.status || "staged");
+      counts.all += 1;
+      if (st === "done") {
+        counts.done += 1;
+      } else {
+        counts.active += 1;
+        if (st === "running") { counts.running += 1; }
+        else { counts.staged += 1; }
+      }
+    });
+    ["active", "running", "staged", "done", "all"].forEach(function (key) {
+      var el = byId("gcount-" + key);
+      if (el) { el.textContent = String(counts[key]); }
+    });
+    document.querySelectorAll("#group-status-filter .pill-btn").forEach(function (btn) {
+      btn.classList.toggle("active", btn.getAttribute("data-group-status") === state.groupStatusFilter);
+    });
+    document.querySelectorAll("#date-preset-filter .pill-btn").forEach(function (btn) {
+      var isCustom = !!(state.dateFrom || state.dateTo);
+      btn.classList.toggle("active", !isCustom && btn.getAttribute("data-date-preset") === state.datePreset);
+    });
+  }
+
+  function groupSortPriority(group) {
+    var st = String(group.status || "staged");
+    if (st === "running") {
+      var hasUrgent = state.tasks.some(function (t) {
+        return t.group_id === group.group_id && (t.status === "escalated" || t.status === "pending_approval" || t.status === "pending_verify");
+      });
+      return hasUrgent ? 0 : 1;
+    }
+    if (st === "staged") { return 2; }
+    return 3;
   }
 
   function visibleGroups() {
-    var filter = byId("repo-filter").value;
     return state.groups.filter(function (group) {
-      return !filter || group.repo_path === filter;
+      return matchesGroupBaseFilters(group, true);
+    }).sort(function (a, b) {
+      var pa = groupSortPriority(a);
+      var pb = groupSortPriority(b);
+      if (pa !== pb) { return pa - pb; }
+      var ta = String(a.created_at || "");
+      var tb = String(b.created_at || "");
+      if (ta !== tb) { return tb.localeCompare(ta); }
+      return String(b.group_id || "").localeCompare(String(a.group_id || ""));
     });
   }
 
@@ -504,42 +637,121 @@
       return renderTaskCard(task, group, taskMap, onlineTasks);
     }).join("");
     var mode = String(group.dispatch_mode || "gated");
+    var status = String(group.status || "staged");
     var readyCount = dispatchableTasks(group.group_id).length;
     var dispatchButton = readyCount > 0
       ? `<button class="btn btn-primary" type="button" data-dispatch-group="${escapeHtml(group.group_id)}">推送就绪任务（${readyCount}）</button>`
       : "";
-    return `<section class="group-card" data-group-id="${escapeHtml(group.group_id)}">
+    var deleteButton = status === "staged"
+      ? `<button class="btn btn-danger btn-sm" type="button" data-delete-group="${escapeHtml(group.group_id)}">删除暂存</button>`
+      : "";
+    var isDone = status === "done";
+    var collapsed = isDone && !state.expandedDoneGroups[group.group_id];
+    var collapseButton = isDone
+      ? `<button class="btn btn-ghost btn-sm" type="button" data-toggle-group="${escapeHtml(group.group_id)}">${collapsed ? "展开任务" : "收起任务"}</button>`
+      : "";
+    var ymd = groupDateYMD(group);
+    var notes = String(group.notes || "").trim();
+    var editingNotes = state.editingNotesGroupId === group.group_id;
+    var notesHtml = editingNotes
+      ? `<div class="group-notes-editor" data-notes-editor="${escapeHtml(group.group_id)}">
+          <textarea class="notes-textarea" rows="2" data-notes-input="${escapeHtml(group.group_id)}" placeholder="输入给人类查看的备注（留空可清空；标题不可改）">${escapeHtml(group.notes || "")}</textarea>
+          <div class="notes-editor-actions">
+            <button class="btn btn-primary btn-sm" type="button" data-save-notes="${escapeHtml(group.group_id)}">保存备注</button>
+            <button class="btn btn-ghost btn-sm" type="button" data-cancel-notes="${escapeHtml(group.group_id)}">取消</button>
+          </div>
+        </div>`
+      : `<div class="group-notes-row">
+          <span class="notes-text">${notes ? "📝 " + escapeHtml(notes) : '<span class="muted">📝 暂无备注</span>'}</span>
+          <button class="btn btn-ghost btn-sm" type="button" data-edit-notes="${escapeHtml(group.group_id)}">${notes ? "编辑备注" : "添加备注"}</button>
+        </div>`;
+    return `<section class="group-card group-status-${escapeHtml(status)}" data-group-id="${escapeHtml(group.group_id)}">
       <header class="group-head">
         <div>
-          <div class="group-title"><span class="group-id">${escapeHtml(group.group_id)}</span><h2>${escapeHtml(group.title || group.group_id)}</h2><span class="status-badge">${escapeHtml(group.status || "")}</span><span class="dispatch-badge dispatch-${escapeHtml(mode)}">${escapeHtml(dispatchModeLabel(mode))}</span></div>
+          <div class="group-title">
+            <span class="group-id">${escapeHtml(group.group_id)}</span>
+            <h2>${escapeHtml(group.title || group.group_id)}</h2>
+            <span class="status-badge status-${escapeHtml(status === "done" ? "done" : status === "running" ? "in-progress" : "staged")}">${escapeHtml(GROUP_STATUS_LABELS[status] || status)}</span>
+            <span class="dispatch-badge dispatch-${escapeHtml(mode)}">${escapeHtml(dispatchModeLabel(mode))}</span>
+          </div>
           <p class="group-meta">
-            <span>仓库 <code>${escapeHtml(group.repo_path || "—")}</code></span>
-            <span>Base Commit <code>${escapeHtml(group.base_commit || "—")}</code></span>
+            ${ymd ? `<span>日期 <code>${escapeHtml(ymd)}</code></span>` : ""}
+            <span>工作区 <code>${escapeHtml(group.repo_path || "—")}</code></span>
+            <span>Base <code>${escapeHtml(group.base_commit || "—")}</code></span>
             <span>集成枝 <code>${escapeHtml(group.integration_branch || "—")}</code></span>
+            ${group.manifest_path ? `<span>交接单 <code>${escapeHtml(group.manifest_path)}</code></span>` : ""}
           </p>
+          ${notesHtml}
         </div>
         <div class="group-actions">
           <span class="group-count">${tasks.length} 个任务</span>
           ${dispatchButton}
+          ${deleteButton}
+          ${collapseButton}
         </div>
       </header>
-      ${edges.length ? `<div class="dag-strip"><span class="dag-label">DAG 依赖</span>${edges.join("")}</div>` : ""}
-      <div class="task-grid">${cards || `<div class="empty">该组暂无任务</div>`}</div>
+      ${collapsed ? "" : (edges.length ? `<div class="dag-strip"><span class="dag-label">DAG 依赖</span>${edges.join("")}</div>` : "")}
+      ${collapsed ? "" : `<div class="task-grid">${cards || `<div class="empty">该组暂无任务</div>`}</div>`}
     </section>`;
   }
 
+  async function saveGroupNotes(groupId, button) {
+    if (!groupId || state.notesBusy) { return; }
+    var textarea = document.querySelector('textarea[data-notes-input="' + CSS.escape(groupId) + '"]');
+    var notes = textarea ? textarea.value : "";
+    state.notesBusy = true;
+    setBusy(button, true);
+    try {
+      await api("/api/v1/groups/" + encodeURIComponent(groupId) + "/notes", {
+        method: "PATCH",
+        body: { notes: notes }
+      });
+      state.editingNotesGroupId = "";
+      showToast("已保存任务组 " + groupId + " 备注", "ok");
+      await loadBoard();
+    } catch (err) {
+      showToast("保存备注失败：" + err.message, "error");
+    } finally {
+      state.notesBusy = false;
+      setBusy(button, false);
+    }
+  }
+
+  async function deleteStagedGroup(groupId, button) {
+    if (!groupId) { return; }
+    if (!window.confirm("确认删除暂存任务组 " + groupId + "？（仅删除未启动的数据库记录与未用分支，本地 .tasks 文件不会丢失）")) {
+      return;
+    }
+    setBusy(button, true);
+    try {
+      await api("/api/v1/groups/" + encodeURIComponent(groupId), { method: "DELETE" });
+      showToast("已删除暂存组 " + groupId, "ok");
+      await loadBoard();
+    } catch (err) {
+      showToast("删除暂存失败：" + err.message, "error");
+    } finally {
+      setBusy(button, false);
+    }
+  }
+
   function renderBoard() {
+    renderRepoFilter();
+    updateGroupStatusCounts();
     var groups = visibleGroups();
     var groupIds = new Set(groups.map(function (group) { return group.group_id; }));
     var tasks = state.tasks.filter(function (task) { return groupIds.has(task.group_id); });
     renderStats(tasks);
     var container = byId("groups");
+    var emptyEl = byId("board-empty");
     if (!groups.length) {
       container.innerHTML = "";
-      byId("board-empty").classList.remove("hidden");
+      emptyEl.textContent = state.groups.length
+        ? "当前筛选条件下没有匹配的任务组（已完成组默认隐藏，可点击上方「已完成」或「全部」查看）。"
+        : "暂无任务组。创建任务组后会自动显示在这里。";
+      emptyEl.classList.remove("hidden");
       return;
     }
-    byId("board-empty").classList.add("hidden");
+    emptyEl.classList.add("hidden");
     var taskMap = new Map();
     state.tasks.forEach(function (task) { taskMap.set(task.task_id, task); });
     var onlineTasks = new Set();
@@ -1482,11 +1694,87 @@
       void loadBoard();
     });
     byId("board-refresh").addEventListener("click", function () { void loadBoard(); });
-    byId("repo-filter").addEventListener("change", function () { renderBoard(); });
+    byId("repo-filter").addEventListener("change", function () {
+      state.repoFilter = byId("repo-filter").value;
+      renderBoard();
+    });
+    byId("repo-pills").addEventListener("click", function (event) {
+      var btn = event.target.closest("button[data-repo-pill]");
+      if (!btn) { return; }
+      state.repoFilter = btn.getAttribute("data-repo-pill") || "";
+      renderBoard();
+    });
+    byId("group-status-filter").addEventListener("click", function (event) {
+      var btn = event.target.closest("button[data-group-status]");
+      if (!btn) { return; }
+      state.groupStatusFilter = btn.getAttribute("data-group-status") || "active";
+      renderBoard();
+    });
+    byId("date-preset-filter").addEventListener("click", function (event) {
+      var btn = event.target.closest("button[data-date-preset]");
+      if (!btn) { return; }
+      state.datePreset = btn.getAttribute("data-date-preset") || "all";
+      state.dateFrom = "";
+      state.dateTo = "";
+      byId("date-from").value = "";
+      byId("date-to").value = "";
+      renderBoard();
+    });
+    byId("date-from").addEventListener("change", function () {
+      state.dateFrom = byId("date-from").value || "";
+      state.datePreset = "all";
+      renderBoard();
+    });
+    byId("date-to").addEventListener("change", function () {
+      state.dateTo = byId("date-to").value || "";
+      state.datePreset = "all";
+      renderBoard();
+    });
+    byId("date-clear").addEventListener("click", function () {
+      state.datePreset = "all";
+      state.dateFrom = "";
+      state.dateTo = "";
+      byId("date-from").value = "";
+      byId("date-to").value = "";
+      renderBoard();
+    });
+    byId("group-search").addEventListener("input", function () {
+      state.groupSearch = byId("group-search").value.trim();
+      renderBoard();
+    });
     byId("groups").addEventListener("click", function (event) {
       var dispatchBtn = event.target.closest("button[data-dispatch-group]");
       if (dispatchBtn) {
         void dispatchGroup(dispatchBtn.getAttribute("data-dispatch-group"), dispatchBtn);
+        return;
+      }
+      var editNotesBtn = event.target.closest("button[data-edit-notes]");
+      if (editNotesBtn) {
+        state.editingNotesGroupId = editNotesBtn.getAttribute("data-edit-notes") || "";
+        renderBoard();
+        return;
+      }
+      var cancelNotesBtn = event.target.closest("button[data-cancel-notes]");
+      if (cancelNotesBtn) {
+        state.editingNotesGroupId = "";
+        renderBoard();
+        return;
+      }
+      var saveNotesBtn = event.target.closest("button[data-save-notes]");
+      if (saveNotesBtn) {
+        void saveGroupNotes(saveNotesBtn.getAttribute("data-save-notes"), saveNotesBtn);
+        return;
+      }
+      var deleteBtn = event.target.closest("button[data-delete-group]");
+      if (deleteBtn) {
+        void deleteStagedGroup(deleteBtn.getAttribute("data-delete-group"), deleteBtn);
+        return;
+      }
+      var toggleBtn = event.target.closest("button[data-toggle-group]");
+      if (toggleBtn) {
+        var gid = toggleBtn.getAttribute("data-toggle-group");
+        state.expandedDoneGroups[gid] = !state.expandedDoneGroups[gid];
+        renderBoard();
         return;
       }
       var card = event.target.closest(".task-card");

@@ -4,18 +4,25 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/744855705/agent-taskhub/core/internal/model"
 )
 
-// nextGroupID 按现有最大 G<NNN> 推算下一个组号；仓库内尚无任务组时返回 G001。
+// nextGroupID 按当天本地日期推算下一个 G<YYMMDD>-<NNN> 组号（例如 G261225-001）。
 //
-// 编号只认严格三位以上的 G 前缀：G001 → 1；解析失败的历史脏值直接跳过，
-// 避免一条异常记录把整个编号序列带偏。
+// 兼容已有 G001 等历史老组号：仅扫描同日 G<YYMMDD>-<digits> 组号并递增，
+// 历史老组不受影响、无需迁移。
 func nextGroupID(existing []string) string {
+	return nextGroupIDForDate(existing, time.Now())
+}
+
+// nextGroupIDForDate 是 nextGroupID 的可测试内核，按给定日期生成 G<YYMMDD>-<NNN>。
+func nextGroupIDForDate(existing []string, now time.Time) string {
+	prefix := "G" + now.Format("060102") + "-"
 	max := 0
 	for _, id := range existing {
-		n, ok := parseGroupSeq(id)
+		n, ok := parseDateGroupSeq(id, prefix)
 		if !ok {
 			continue
 		}
@@ -23,16 +30,19 @@ func nextGroupID(existing []string) string {
 			max = n
 		}
 	}
-	return formatGroupID(max + 1)
+	return formatDateGroupID(prefix, max+1)
 }
 
-// parseGroupSeq 解析 G<NNN> 形式的组号，返回其整数部分。
-func parseGroupSeq(id string) (int, bool) {
+// parseDateGroupSeq 解析 G<YYMMDD>-<NNN> 形式的组号，返回当日序号整数部分。
+func parseDateGroupSeq(id, prefix string) (int, bool) {
 	trimmed := strings.TrimSpace(id)
-	if len(trimmed) < 2 || trimmed[0] != 'G' {
+	if !strings.HasPrefix(trimmed, prefix) {
 		return 0, false
 	}
-	digits := trimmed[1:]
+	digits := trimmed[len(prefix):]
+	if len(digits) == 0 {
+		return 0, false
+	}
 	for _, r := range digits {
 		if r < '0' || r > '9' {
 			return 0, false
@@ -45,13 +55,13 @@ func parseGroupSeq(id string) (int, bool) {
 	return n, true
 }
 
-// formatGroupID 把组序号左补零成三位：1 → G001，1000 → G1000。
-func formatGroupID(n int) string {
+// formatDateGroupID 把当日序号左补零成三位：1 → G261225-001，1000 → G261225-1000。
+func formatDateGroupID(prefix string, n int) string {
 	digits := strconv.Itoa(n)
 	for len(digits) < 3 {
 		digits = "0" + digits
 	}
-	return "G" + digits
+	return prefix + digits
 }
 
 // validateDAG 校验依赖引用合法性并用 Kahn 算法检测任意长度的环。

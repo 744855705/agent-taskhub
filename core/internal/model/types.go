@@ -9,7 +9,12 @@ type Group struct {
 	BaseCommit        string      `json:"base_commit"`
 	IntegrationBranch string      `json:"integration_branch"`
 	Title             string      `json:"title"`
-	Status            GroupStatus `json:"status"`
+	// Notes 是面向人类阅读的备注（可随时修改；Title 建组后严格只读不可改）。
+	Notes string `json:"notes"`
+	// ManifestPath 指向主仓内自包含交接文档（如 .tasks/G261225-001-<slug>/MANIFEST.md），
+	// 保证任意空白新对话无需历史上下文即可完整启动与托管该任务组。
+	ManifestPath string      `json:"manifest_path"`
+	Status       GroupStatus `json:"status"`
 	// DispatchMode 取值见 DispatchGated/DispatchAuto；旧库迁移后为 "gated"。
 	DispatchMode string `json:"dispatch_mode"`
 	CreatedAt    string `json:"created_at"`

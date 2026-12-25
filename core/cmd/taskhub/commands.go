@@ -34,17 +34,86 @@ func cmdCreateGroup(args []string) int {
 	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/groups", payload)
 }
 
-// cmdStartGroup 启动任务组：为初始 ready 任务开 worktree 并广播 launch_session。
+// cmdStartGroup 启动任务组：支持 --base-commit 刷新暂存基线，为初始 ready 任务开 worktree 并广播 launch_session。
 func cmdStartGroup(args []string) int {
 	fs := newCommand("start-group")
+	baseCommit := fs.String("base-commit", "", "可选：刷新 staged 任务组的基线提交 SHA（如当前主干最新 HEAD）")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return fail(err)
 	}
-	if err := requirePositional(pos, 1, "taskhub start-group <group_id>"); err != nil {
+	if err := requirePositional(pos, 1, "taskhub start-group <group_id> [--base-commit <sha>]"); err != nil {
 		return fail(err)
 	}
-	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/groups/"+escapePath(pos[0])+"/start", nil)
+	var payload any
+	if trimmed := strings.TrimSpace(*baseCommit); trimmed != "" {
+		payload = map[string]any{"base_commit": trimmed}
+	}
+	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/groups/"+escapePath(pos[0])+"/start", payload)
+}
+
+// cmdListGroups 列出任务组（支持按 --status 与 --repo 过滤，供空白新对话一键发现暂存组）。
+func cmdListGroups(args []string) int {
+	fs := newCommand("list-groups")
+	status := fs.String("status", "", "可选：staged|running|done")
+	repo := fs.String("repo", "", "可选：工作区绝对路径")
+	if _, err := parseArgs(fs, args); err != nil {
+		return fail(err)
+	}
+	query := []string{}
+	if s := strings.TrimSpace(*status); s != "" {
+		query = append(query, "status="+escapePath(s))
+	}
+	if r := strings.TrimSpace(*repo); r != "" {
+		query = append(query, "repo="+escapePath(r))
+	}
+	path := "/api/v1/groups"
+	if len(query) > 0 {
+		path += "?" + strings.Join(query, "&")
+	}
+	return callAndPrint(roleArchitect, http.MethodGet, path, nil)
+}
+
+// cmdGroupInfo 查看任务组完整自包含信息（含 notes、manifest_path 与全量任务列表）。
+func cmdGroupInfo(args []string) int {
+	fs := newCommand("group-info")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return fail(err)
+	}
+	if err := requirePositional(pos, 1, "taskhub group-info <group_id>"); err != nil {
+		return fail(err)
+	}
+	return callAndPrint(roleArchitect, http.MethodGet, "/api/v1/groups/"+escapePath(pos[0]), nil)
+}
+
+// cmdGroupNotes 修改任务组人类备注（title 锁定不可改）。
+func cmdGroupNotes(args []string) int {
+	fs := newCommand("group-notes")
+	notes := fs.String("notes", "", "人类备注正文（允许传空串清空备注）")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return fail(err)
+	}
+	if err := requirePositional(pos, 1, "taskhub group-notes <group_id> --notes <text>"); err != nil {
+		return fail(err)
+	}
+	return callAndPrint(roleArchitect, http.MethodPatch, "/api/v1/groups/"+escapePath(pos[0])+"/notes", map[string]any{
+		"notes": *notes,
+	})
+}
+
+// cmdDeleteGroup 删除尚未启动的 staged 暂存组（running/done 一律拒绝）。
+func cmdDeleteGroup(args []string) int {
+	fs := newCommand("delete-group")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return fail(err)
+	}
+	if err := requirePositional(pos, 1, "taskhub delete-group <group_id>"); err != nil {
+		return fail(err)
+	}
+	return callAndPrint(roleArchitect, http.MethodDelete, "/api/v1/groups/"+escapePath(pos[0]), nil)
 }
 
 // ---- 执行器侧 ----

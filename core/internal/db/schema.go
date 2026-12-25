@@ -16,6 +16,8 @@ var schema = []string{
 	base_commit        TEXT NOT NULL DEFAULT '',
 	integration_branch TEXT NOT NULL DEFAULT '',
 	title              TEXT NOT NULL DEFAULT '',
+	notes              TEXT NOT NULL DEFAULT '',
+	manifest_path      TEXT NOT NULL DEFAULT '',
 	status             TEXT NOT NULL DEFAULT '',
 	dispatch_mode      TEXT NOT NULL DEFAULT 'gated',
 	created_at         TEXT NOT NULL DEFAULT '',
@@ -163,6 +165,8 @@ type columnMigration struct {
 // PRAGMA table_info 把缺失的列 ALTER 进来，才能让 v1.0 建出的 taskhub.db 平滑升级。
 var columnMigrations = []columnMigration{
 	{table: "groups", column: "dispatch_mode", ddl: "TEXT NOT NULL DEFAULT 'gated'"},
+	{table: "groups", column: "notes", ddl: "TEXT NOT NULL DEFAULT ''"},
+	{table: "groups", column: "manifest_path", ddl: "TEXT NOT NULL DEFAULT ''"},
 	{table: "tasks", column: "effective_base_commit", ddl: "TEXT NOT NULL DEFAULT ''"},
 	{table: "tasks", column: "merge_commit", ddl: "TEXT NOT NULL DEFAULT ''"},
 	{table: "tasks", column: "report_rev", ddl: "INTEGER NOT NULL DEFAULT 0"},

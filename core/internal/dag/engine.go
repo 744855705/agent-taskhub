@@ -19,6 +19,8 @@ const (
 	eventGroupCreated    = "group_created"
 	eventGroupStarted    = "group_started"
 	eventGroupDone       = "group_done"
+	eventGroupUpdated    = "group_updated"
+	eventGroupDeleted    = "group_deleted"
 	eventTaskClaimed     = "task_claimed"
 	eventTaskUnlocked    = "task_unlocked"
 	eventPlanSubmitted   = "plan_submitted"
@@ -75,6 +77,8 @@ type CreateGroupInput struct {
 	BaseCommit        string
 	IntegrationBranch string
 	Title             string
+	Notes             string
+	ManifestPath      string
 	// DispatchMode 为空时按 model.DispatchGated 建组；非空且不是
 	// "gated"/"auto" 会被拒绝（见 CreateGroup）。
 	DispatchMode string

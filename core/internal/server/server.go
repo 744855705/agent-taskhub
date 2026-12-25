@@ -228,6 +228,9 @@ func (s *Server) routes() {
 	// 任务组。
 	mux.HandleFunc("POST /api/v1/groups", s.guard(roleArchitect, s.handleCreateGroup))
 	mux.HandleFunc("GET /api/v1/groups", s.guardWithUICookie(roleAny, s.handleListGroups))
+	mux.HandleFunc("GET /api/v1/groups/{id}", s.guardWithUICookie(roleAny, s.handleGetGroup))
+	mux.HandleFunc("PATCH /api/v1/groups/{id}/notes", s.guardWithUICookie(roleArchitect, s.handleUpdateGroupNotes))
+	mux.HandleFunc("DELETE /api/v1/groups/{id}", s.guardWithUICookie(roleArchitect, s.handleDeleteGroup))
 	mux.HandleFunc("POST /api/v1/groups/{id}/start", s.guard(roleAny, s.handleStartGroup))
 	// v1.1 渐进门控派发：追加任务与显式派发均为 Architect 特权（执行器一律 403）。
 	mux.HandleFunc("POST /api/v1/groups/{id}/tasks", s.guard(roleArchitect, s.handleAddTask))

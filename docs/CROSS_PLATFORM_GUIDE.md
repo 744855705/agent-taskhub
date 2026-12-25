@@ -207,14 +207,16 @@ taskhub ui --open
 
 日常开发你只需要和 **Antigravity（架构师）** 对话，偶尔看一眼 `http://127.0.0.1:7420` 看板即可，无需手工和各个执行器窗口来回粘贴：
 
-1. **讨论需求并用固定口令拆包（Antigravity 侧，零模糊触发）**：
-   - 先在目标项目工作区与 Antigravity 正常讨论需求直到定稿（不会误启动拆包）；
-   - 定稿后，直接输入固定口令 **`#拆包 按刚定稿的方案拆分任务`**（或 `#taskhub plan ...`，由内置 `plugins/antigravity/rules/AGENTS.md` 确定性路由到 `plan-split`），自动生成 `.tasks/G00x-.../`、不可改裁判脚本与 `group.json`，调用 `taskhub create-group` 登记为 `staged` 并在后台挂起 `taskhub watch-group G00x --role architect`；
-   - 其他固定口令：`#托管 <GroupID>`（续接后台监听）、`#验收 <ID>`（独立终验/倒查）、`#救场 <TaskID>`（写 `PATCH.md` 返工）、`#合主干 <GroupID>`（人工实测完开发集成枝后放行合入 `main`）。
-2. **你发起唯一一次主工作区锚定触发**：
-   - 在目标项目工作区执行 `taskhub start-group G00x`（或在主对话触发）；
-   - `taskhub` 基于 `main` 建开发集成枝 `taskhub/G00x`（或你指定的 `dev/...`），仅为波次 1 无前置依赖的任务建隔离 `.worktrees/<TaskID>`；
-   - `dsh-taskhub-bridge` 在 DSH 中复用你的**主仓工作区**（不把 `.worktrees/` 建成杂乱工作区）自动拉起同级普通对话 `[G00x-T01]` 并投递任务。
+1. **讨论需求并直接调用原生 `/taskhub` Skill（Antigravity 侧）**：
+   - 先在 Antigravity 正常讨论需求直到定稿；
+   - 定稿后在客户端直接点选/输入 **`/taskhub`**：先做拆包性价比评估、确认目标主工作区路径，按日期组号 **`G<YYMMDD>-<NNN>`**（如 `G261225-001`）生成零上下文自包含 `MANIFEST.md` 与任务包并持久化登记为 `staged` 暂存组，随后弹窗问你 **「立即开始执行」** 或 **「暂时存储（暂存）」**；
+   - **任意空白新对话拉起暂存组**：直接输入不带参数的 **`/taskhub`**，自动读取 TaskHub 中全部暂存组并弹窗让你选择启动哪一个（若同工作区已有运行中任务组，会弹窗三选一：立即并行 / 等待完成后启动 / 回到暂存）。
+2. **架构师主动发车 + 后台全自动托管**：
+   - 你在问答中确认开始后，Antigravity 主动执行 `taskhub start-group <GroupID> [--base-commit <HEAD>]` 并挂起后台 `taskhub watch-group <GroupID> --role architect`；
+   - `dsh-taskhub-bridge` 在 DSH 中复用目标**主仓工作区**自动拉起同级普通对话 `[<GroupID>-T01]`，代码改动严格隔离在 `.worktrees/<TaskID>` 内。
+3. **Web 看板三维点击筛选与备注管理（`http://127.0.0.1:7420`）**：
+   - 支持**工作区（点击药丸）× 状态（默认「未完成」，默认隐藏已完成组）× 日期（今天/近3天/近7天/近30天快捷点选 + 原生点选日历区间）**三维联动筛选；
+   - 任务组标题建组后锁定不可改，人类备注支持行内点击随时修改；未启动的 `staged` 暂存组支持一键删除；已完成组支持默认折叠、点击展开。
 3. **自动执行、看门狗防停摆与托管问答**：
    - 执行器提交计划 → 架构师审范围后 `approve-plan` → 执行器在隔离 worktree 内施工并 `submit-verify`；
    - 途中若执行器有疑问弹窗或调用 `taskhub ask`，桥接自动拦转架构师 `taskhub answer` 回填（不打扰你）；

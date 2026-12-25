@@ -20,7 +20,7 @@ flowchart LR
 ```
 
 - **`core/`**：单二进制 `taskhub`，包含 SQLite WAL 持久层、DAG 状态机、双闸门审批、`git worktree` 真并行与安全合并、HTTP/SSE 服务、内嵌 Web 控制台、单向推送引擎、CLI 与分角色 MCP。
-- **`plugins/antigravity/`**：Architect 侧插件 `plan-and-verify`（v0.5.0），提供 `plan-split`、`rescue-patch`、`verify-audit` 三个技能；v0.5.0 覆盖渐进门控推送（`taskhub dispatch` / `taskhub add-task`）、架构师自由发消息（`taskhub send`）、活文档问题账本（`taskhub issue add` / `taskhub issue resolve`）、运行态看门狗问答闭环（`taskhub ask` / `taskhub answer` / `taskhub nudge` / `taskhub session-state`）、主工作区锚定与开发集成枝人工实测规则。插件保持 100% 执行器无关，只通过中立的 `taskhub` 协议协作。
+- **`plugins/antigravity/`**：Architect 侧插件 `plan-and-verify`（v0.6.0），对外仅暴露**唯一原生 `/taskhub` Skill**（拆包性价比前置评估 + 日期组号 `G<YYMMDD>-<NNN>` + 零上下文持久化暂存 + 无参数弹窗选择启动暂存组 + 同工作区并发三选一保护 + 后台全自动双闸门托管、答问、抽动、终验与微调直修）；保持 100% 执行器无关。
 - **`plugins/dsh-taskhub-bridge/`**：DeepSeek Harness 桥接插件（Web + Windows/Linux/macOS Desktop 通用），接收 `launch_session` / `wake_session` 事件，在防重复开窗租约下创建顶层同级普通对话并投递任务指令。
 - **`dsh-kit/`**：配套同步到 DSH 的 `taskhub` Skill 与规则指引。
 - **`scripts/`**：Linux/macOS 与 Windows 的交叉编译、一键安装和脚本自测。
@@ -144,43 +144,33 @@ mkdir -p "$HOME/.gemini/config/plugins"
 ln -s "<仓库>/plugins/antigravity" "$HOME/.gemini/config/plugins/plan-and-verify"
 ```
 
-完成后重启或刷新 Antigravity，即可看到 `plan-and-verify`（v0.5.0）的三个技能与固定启动路由规则（`rules/AGENTS.md`）：
+完成后重启或刷新 Antigravity，即可在 `/` 技能列表中直接使用唯一原生入口 **`/taskhub`**（插件 `plan-and-verify` v0.6.0）：
 
-- **`plan-split`**：实查基线后拆分组与任务，产出 `TASK.md`、不可改验收脚本与 `.tasks/INDEX.md`；生成 `group.json` 并调用 `taskhub create-group --file ...` 注册为 `staged`。
-- **`rescue-patch`**：按 `Task ID` 定位熔断任务，写入 `PATCH.md` 并更新 `.tasks/INDEX.md`，随后调用 `taskhub request-rework <TaskID> --patch ... --reason ...` 唤醒对应执行会话。
-- **`verify-audit`**：独立终验与倒查；负责「架构师双闸门托管闭环」，自动处置 `pending_approval`、`executor_question`、`session_stalled`、`pending_verify`、`dispatch` 与 `escalated`。
+### 在 Antigravity 中直接使用原生 `/taskhub`（零模糊、零上下文可接管）
 
-### 在 Antigravity 中固定主动启用（零模糊触发）
+无需记忆任何 `#口令` 或多个分散技能——直接在 Antigravity 客户端输入 **`/taskhub`** 即可：
 
-本插件自带 `plugins/antigravity/rules/AGENTS.md` 路由规则：只要插件处于启用状态（在 Antigravity 设置 → Plugins/Customizations 确认 `plan-and-verify` 已开启），**不需要靠自然语言碰运气让模型猜**，直接在目标项目对话开头输入以下任意固定口令即可 100% 确定性触发：
+1. **带需求 / 讨论定稿后调用 `/taskhub`**：
+   - 先做**拆包性价比前置评估（ROI 红绿灯）**：若改动过小或以写文档为主、拆包反而更费额度，会主动提醒你改由架构师直接实现；
+   - 未提供目标主工作区路径时先向你确认；
+   - 按 **`G<YYMMDD>-<NNN>`**（如 `G261225-001`、`G261225-001-T01`）拆包，生成**零上下文自包含 `MANIFEST.md`**、各 `TASK.md`、不可改裁判与 `group.json`，并持久化登记为 `staged` 暂存组；
+   - 弹窗问你：**立即开始执行** 还是 **暂时存储（暂存）**。
+2. **不带任何参数直接调用 `/taskhub`（全新空白对话即可）**：
+   - 自动调 `taskhub list-groups` 列出 TaskHub 中持久化的全部 `staged` 暂存组（跨工作区显示组号、日期、工作区、锁定标题与可编辑人类备注）；
+   - 弹窗问你**要不要执行、执行哪一个**；
+   - 若同工作区已有正在执行的任务组，弹窗三选一：**立即并行执行 / 等待当前组完成后再启动 / 不执行（回到暂存状态）**；
+   - 一旦确认执行，由 Antigravity 主动调 `taskhub start-group <GroupID> [--base-commit <sha>]` 并挂起后台 `watch-group` 全程自动完成审批、问答、抽动、救场、终验与微调，最终成果合入开发集成枝 `taskhub/<GroupID>` 等待你实测后放行合主干。
 
-| 固定口令（中 / 英任选） | 触发阶段与行为 |
-|---|---|
-| `#拆包 <需求说明>` / `#taskhub plan <需求>` | 强制加载 `plan-split`：查基线 → 拆 DAG 与不可改裁判 → `taskhub create-group` 登记 `staged` → 后台挂起 `watch-group` → 输出唯一启动命令 `taskhub start-group <GroupID>`。 |
-| `#托管 <GroupID>` / `#taskhub watch <GroupID>` | 强制加载 `verify-audit` 并立刻拉起/续接后台 `taskhub watch-group <GroupID> --role architect`（例如对话重开后无缝续管）。 |
-| `#验收 <TaskID 或 GroupID>` / `#taskhub verify <ID>` | 强制加载 `verify-audit` 对指定任务或整组执行独立终验与倒查。 |
-| `#救场 <TaskID>` / `#taskhub rescue <TaskID>` | 强制加载 `rescue-patch` 最小上下文诊断阻塞、写 `PATCH.md` 并唤醒返工。 |
-| `#合主干 <GroupID>` / `#taskhub merge <GroupID>` | 你在开发集成枝 `taskhub/<GroupID>` 实测确认无误后，下令将开发分支 `--no-ff` 合入主分支并关组。 |
-
-**推荐标准启动姿势（两步走，最稳）**：
-1. 先和 Antigravity 正常讨论需求方案，直到定稿（不带 `#拆包` 前缀，绝不会误拆包或误动代码）；
-2. 方案定稿后，发一句：`#拆包 按刚定稿的方案拆分并登记任务组` → Antigravity 拆完并挂好后台监听后，你在目标项目工作区运行一次 `taskhub start-group <GroupID>`，之后全程零介入看 http://127.0.0.1:7420 看板即可。
-
-### 典型托管流程
+### 核心组级命令（v1.3）
 
 ```bash
-# 1) 计划拆包、生成 TASK.md 与 group.json 后，注册 staged 任务组
-taskhub create-group --file .tasks/G001-<group-slug>/group.json
-# 2) 架构师侧后台托管监听（不要前台阻塞对话）
-taskhub watch-group G001 --role architect
-# 3) 主对话 / 用户侧极简触发
-taskhub start-group G001
+taskhub create-group --file .tasks/G261225-001-<slug>/group.json   # 持久化登记为 staged 暂存组
+taskhub list-groups [--status staged|running|done] [--repo <path>] # 列出暂存/运行/已完成任务组
+taskhub group-info G261225-001                                     # 查看零上下文自包含详情（含 notes / manifest_path / tasks）
+taskhub group-notes G261225-001 --notes "晚间再跑，先测 A 分支"     # 修改人类备注（title 锁定不可改）
+taskhub start-group G261225-001 [--base-commit <HEAD>]             # 启动暂存组（可选刷新基线）
+taskhub delete-group G261225-001                                   # 删除尚未启动的 staged 暂存组
 ```
-
-- `watch-group` 收到 `pending_approval`：对照 `TASK.md` 审核执行器提交的文件清单与构建/测试命令（含合理的拆细补申），合规调 `taskhub approve-plan <TaskID> --reason ...`，偏题或超范围调 `taskhub reject-plan <TaskID> --reason ...`。
-- `watch-group` 收到 `pending_verify`：直接在任务隔离的 `worktree_path` 复跑裁判脚本与护栏 diff 审查，通过调 `taskhub approve-delivery <TaskID> --summary ...`，不通过写 `PATCH.md` 并调 `taskhub request-rework`。
-- 收到 `escalated`（计划打回或终验返工超过 3 次）或业务需求冲突时，停止自动处理并交由人工拍板。
-- 环境未安装 `taskhub` 或服务不可用时，`plan-split` 与 `rescue-patch` 会保留纯手动 `.tasks/` 粘贴模式与手动续跑话术，不会阻塞拆包。
 
 > 插件目录内不出现任何具体执行器名称，只通过中立的 `taskhub` 协议与外部执行器/宿主协作。
 

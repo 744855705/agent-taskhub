@@ -32,14 +32,55 @@
 
   <main class="shell">
     <section id="tab-board" class="tab-panel active" role="tabpanel" aria-label="任务全景与 DAG">
-      <div class="toolbar">
-        <label class="inline-field" for="repo-filter">
-          <span>多仓库筛选</span>
-          <select id="repo-filter">
-            <option value="">全部仓库</option>
-          </select>
-        </label>
-        <button id="board-refresh" class="btn" type="button">刷新任务</button>
+      <div class="filter-panel" aria-label="任务组多维筛选">
+        <div class="filter-row">
+          <span class="filter-label">任务组状态</span>
+          <div class="pill-group" id="group-status-filter" role="group" aria-label="按任务组状态筛选">
+            <button type="button" class="pill-btn active" data-group-status="active">未完成 <span class="pill-count" id="gcount-active">0</span></button>
+            <button type="button" class="pill-btn" data-group-status="running">进行中 <span class="pill-count" id="gcount-running">0</span></button>
+            <button type="button" class="pill-btn" data-group-status="staged">已暂存 <span class="pill-count" id="gcount-staged">0</span></button>
+            <button type="button" class="pill-btn" data-group-status="done">已完成 <span class="pill-count" id="gcount-done">0</span></button>
+            <button type="button" class="pill-btn" data-group-status="all">全部 <span class="pill-count" id="gcount-all">0</span></button>
+          </div>
+          <div class="filter-actions">
+            <input id="group-search" class="search-input" type="search" placeholder="筛选组号 / 标题 / 备注…" aria-label="按组号标题备注筛选">
+            <button id="board-refresh" class="btn" type="button">刷新任务</button>
+          </div>
+        </div>
+
+        <div class="filter-row">
+          <span class="filter-label">工作区</span>
+          <div class="pill-group" id="repo-pills" role="group" aria-label="按工作区点击筛选"></div>
+          <label class="inline-field compact-select" for="repo-filter">
+            <span class="sr-only">多仓库筛选</span>
+            <select id="repo-filter">
+              <option value="">全部工作区</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="filter-row">
+          <span class="filter-label">日期筛选</span>
+          <div class="pill-group" id="date-preset-filter" role="group" aria-label="按日期快捷筛选">
+            <button type="button" class="pill-btn active" data-date-preset="all">全部日期</button>
+            <button type="button" class="pill-btn" data-date-preset="today">今天</button>
+            <button type="button" class="pill-btn" data-date-preset="3d">近 3 天</button>
+            <button type="button" class="pill-btn" data-date-preset="7d">近 7 天</button>
+            <button type="button" class="pill-btn" data-date-preset="30d">近 30 天</button>
+          </div>
+          <div class="date-range-pickers">
+            <label class="date-field" for="date-from">
+              <span>起</span>
+              <input id="date-from" type="date" aria-label="开始日期">
+            </label>
+            <span class="muted">至</span>
+            <label class="date-field" for="date-to">
+              <span>止</span>
+              <input id="date-to" type="date" aria-label="结束日期">
+            </label>
+            <button id="date-clear" class="btn btn-ghost btn-sm" type="button">清空日期</button>
+          </div>
+        </div>
       </div>
 
       <div class="stats" id="stats">

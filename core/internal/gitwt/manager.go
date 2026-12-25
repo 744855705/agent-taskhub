@@ -343,6 +343,67 @@ func (m *Manager) reconcileRepo(ctx context.Context, repo string, expectedWorktr
 	return report, errors.Join(problems...)
 }
 
+// ResetIntegrationBranch 将尚未启用的 staged 集成枝移动到指定新基线提交，返回短哈希。
+func (m *Manager) ResetIntegrationBranch(ctx context.Context, repoPath, branchName, baseCommit string) (string, error) {
+	if err := checkContext(ctx); err != nil {
+		return "", err
+	}
+	repo, err := resolveRepoRoot(ctx, repoPath)
+	if err != nil {
+		return "", err
+	}
+	lock := m.lockFor(repo)
+	lock.Lock()
+	defer lock.Unlock()
+	if err := validateBranchName(ctx, repo, branchName, "integration branch name"); err != nil {
+		return "", err
+	}
+	base := strings.TrimSpace(baseCommit)
+	if base == "" {
+		base = "HEAD"
+	}
+	if res := execGit(ctx, repo, "rev-parse", "--verify", "--quiet", base+"^{commit}"); !res.ok() {
+		return "", fmt.Errorf("%w: base commit %q cannot be resolved in %q", ErrInvalidRepository, base, repo)
+	}
+	if res := execGit(ctx, repo, "branch", "-f", branchName, base); !res.ok() {
+		return "", res.failure("reset integration branch "+branchName, repo)
+	}
+	sha := execGit(ctx, repo, "rev-parse", "--short", branchName)
+	if !sha.ok() {
+		return "", sha.failure("rev-parse "+branchName, repo)
+	}
+	return sha.out(), nil
+}
+
+// DeleteUnusedBranch 仅在分支仍指向原 baseCommit（无任何开发提交且未被检出）时安全删除。
+func (m *Manager) DeleteUnusedBranch(ctx context.Context, repoPath, branchName, expectedBase string) error {
+	if err := checkContext(ctx); err != nil {
+		return err
+	}
+	repo, err := resolveRepoRoot(ctx, repoPath)
+	if err != nil {
+		return err
+	}
+	lock := m.lockFor(repo)
+	lock.Lock()
+	defer lock.Unlock()
+	exists, err := branchExists(ctx, repo, branchName)
+	if err != nil || !exists {
+		return err
+	}
+	if expected := strings.TrimSpace(expectedBase); expected != "" {
+		brFull := execGit(ctx, repo, "rev-parse", "--verify", "--quiet", "refs/heads/"+branchName)
+		baseFull := execGit(ctx, repo, "rev-parse", "--verify", "--quiet", expected+"^{commit}")
+		if brFull.ok() && baseFull.ok() && brFull.out() != baseFull.out() {
+			return nil
+		}
+	}
+	if res := execGit(ctx, repo, "branch", "-d", branchName); !res.ok() {
+		return res.failure("delete unused branch "+branchName, repo)
+	}
+	return nil
+}
+
 // dedupeSorted returns a sorted copy of paths without duplicates.
 func dedupeSorted(paths []string) []string {
 	if len(paths) == 0 {

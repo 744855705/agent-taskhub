@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/744855705/agent-taskhub/core/internal/dag"
 	"github.com/744855705/agent-taskhub/core/internal/db"
@@ -440,20 +441,21 @@ func TestAutoGroupIDAllocation(t *testing.T) {
 		}
 		return g
 	}
-	if g := makeGroup(1); g.GroupID != "G001" {
-		t.Fatalf("first auto group id = %s, want G001", g.GroupID)
+	prefix := "G" + time.Now().Format("060102") + "-"
+	if g := makeGroup(1); g.GroupID != prefix+"001" {
+		t.Fatalf("first auto group id = %s, want %s001", g.GroupID, prefix)
 	}
-	if g := makeGroup(2); g.GroupID != "G002" {
-		t.Fatalf("second auto group id = %s, want G002", g.GroupID)
+	if g := makeGroup(2); g.GroupID != prefix+"002" {
+		t.Fatalf("second auto group id = %s, want %s002", g.GroupID, prefix)
 	}
 	// 显式指定的组号必须保持原样，不受自动顺延影响。
 	if _, _, err := eng.CreateGroup(ctx, dag.CreateGroupInput{
-		GroupID: "G010", RepoPath: "/repo", BaseCommit: "abc1234", Title: "explicit",
+		GroupID: prefix + "010", RepoPath: "/repo", BaseCommit: "abc1234", Title: "explicit",
 		Tasks: []dag.CreateTaskInput{{TaskID: "AUTO-T3", Title: "B", TaskDir: ".tasks/AUTO-T3"}},
 	}); err != nil {
 		t.Fatalf("explicit group id: %v", err)
 	}
-	if g := makeGroup(4); g.GroupID != "G011" {
-		t.Fatalf("auto group id after G010 = %s, want G011", g.GroupID)
+	if g := makeGroup(4); g.GroupID != prefix+"011" {
+		t.Fatalf("auto group id after %s010 = %s, want %s011", prefix, g.GroupID, prefix)
 	}
 }

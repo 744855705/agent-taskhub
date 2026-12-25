@@ -13,6 +13,9 @@ func (s *Server) architectTools() []tool {
 		s.createGroupTool(),
 		s.startGroupTool(),
 		s.listGroupsTool(),
+		s.groupInfoTool(),
+		s.updateGroupNotesTool(),
+		s.deleteStagedGroupTool(),
 		s.listTasksTool(),
 		s.getTaskTool(),
 		s.approvePlanTool(),
@@ -62,9 +65,69 @@ func (s *Server) executorTools() []tool {
 func (s *Server) startGroupTool() tool {
 	return tool{
 		Name:        "start_group",
-		Description: "启动一个 staged 任务组：无前置依赖的任务转 ready 并自动开 worktree。",
+		Description: "启动一个 staged 任务组：支持可选 base_commit 刷新基线，无前置依赖的任务转 ready 并自动开 worktree。",
 		InputSchema: jsonObject(map[string]any{
-			"group_id": strProp("任务组 ID，例如 G001"),
+			"group_id":    strProp("任务组 ID，例如 G261225-001"),
+			"base_commit": strProp("可选：启动时刷新暂存组的基线提交 SHA"),
+		}, "group_id"),
+		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
+			var in struct {
+				GroupID    string `json:"group_id"`
+				BaseCommit string `json:"base_commit"`
+			}
+			if err := decodeArgs(args, &in); err != nil {
+				return nil, err
+			}
+			if err := s.requiredString("group_id", in.GroupID); err != nil {
+				return nil, err
+			}
+			var body any
+			if trimmed := strings.TrimSpace(in.BaseCommit); trimmed != "" {
+				body = map[string]any{"base_commit": trimmed}
+			}
+			return s.call(ctx, "POST", "/api/v1/groups/"+pathEscape(in.GroupID)+"/start", body)
+		},
+	}
+}
+
+func (s *Server) listGroupsTool() tool {
+	return tool{
+		Name:        "list_groups",
+		Description: "列出任务组，可按仓库路径与状态（staged/running/done）过滤。",
+		InputSchema: jsonObject(map[string]any{
+			"repo":   strProp("可选：仓库绝对路径"),
+			"status": strProp("可选：staged|running|done"),
+		}),
+		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
+			var in struct {
+				Repo   string `json:"repo"`
+				Status string `json:"status"`
+			}
+			if err := decodeArgs(args, &in); err != nil {
+				return nil, err
+			}
+			parts := []string{}
+			if strings.TrimSpace(in.Repo) != "" {
+				parts = append(parts, "repo="+pathEscape(strings.TrimSpace(in.Repo)))
+			}
+			if strings.TrimSpace(in.Status) != "" {
+				parts = append(parts, "status="+pathEscape(strings.TrimSpace(in.Status)))
+			}
+			path := "/api/v1/groups"
+			if len(parts) > 0 {
+				path += "?" + strings.Join(parts, "&")
+			}
+			return s.call(ctx, "GET", path, nil)
+		},
+	}
+}
+
+func (s *Server) groupInfoTool() tool {
+	return tool{
+		Name:        "group_info",
+		Description: "【Architect 特权】获取任务组完整自包含信息（含 notes、manifest_path 与全量任务列表）。",
+		InputSchema: jsonObject(map[string]any{
+			"group_id": strProp("任务组 ID"),
 		}, "group_id"),
 		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
 			var in struct {
@@ -76,30 +139,55 @@ func (s *Server) startGroupTool() tool {
 			if err := s.requiredString("group_id", in.GroupID); err != nil {
 				return nil, err
 			}
-			return s.call(ctx, "POST", "/api/v1/groups/"+pathEscape(in.GroupID)+"/start", nil)
+			return s.call(ctx, "GET", "/api/v1/groups/"+pathEscape(in.GroupID), nil)
 		},
 	}
 }
 
-func (s *Server) listGroupsTool() tool {
+func (s *Server) updateGroupNotesTool() tool {
 	return tool{
-		Name:        "list_groups",
-		Description: "列出全部任务组，可按仓库路径过滤。",
+		Name:        "update_group_notes",
+		Description: "【Architect 特权】修改任务组人类备注（title 锁定不可改）。",
 		InputSchema: jsonObject(map[string]any{
-			"repo": strProp("可选：仓库绝对路径"),
-		}),
+			"group_id": strProp("任务组 ID"),
+			"notes":    strProp("备注正文（留空可清空备注）"),
+		}, "group_id"),
 		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
 			var in struct {
-				Repo string `json:"repo"`
+				GroupID string `json:"group_id"`
+				Notes   string `json:"notes"`
 			}
 			if err := decodeArgs(args, &in); err != nil {
 				return nil, err
 			}
-			path := "/api/v1/groups"
-			if strings.TrimSpace(in.Repo) != "" {
-				path += "?repo=" + pathEscape(in.Repo)
+			if err := s.requiredString("group_id", in.GroupID); err != nil {
+				return nil, err
 			}
-			return s.call(ctx, "GET", path, nil)
+			return s.call(ctx, "PATCH", "/api/v1/groups/"+pathEscape(in.GroupID)+"/notes", map[string]any{
+				"notes": in.Notes,
+			})
+		},
+	}
+}
+
+func (s *Server) deleteStagedGroupTool() tool {
+	return tool{
+		Name:        "delete_staged_group",
+		Description: "【Architect 特权】删除尚未启动的 staged 暂存组（running/done 一律拒绝）。",
+		InputSchema: jsonObject(map[string]any{
+			"group_id": strProp("任务组 ID"),
+		}, "group_id"),
+		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
+			var in struct {
+				GroupID string `json:"group_id"`
+			}
+			if err := decodeArgs(args, &in); err != nil {
+				return nil, err
+			}
+			if err := s.requiredString("group_id", in.GroupID); err != nil {
+				return nil, err
+			}
+			return s.call(ctx, "DELETE", "/api/v1/groups/"+pathEscape(in.GroupID), nil)
 		},
 	}
 }

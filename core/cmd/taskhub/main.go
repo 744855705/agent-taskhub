@@ -29,7 +29,13 @@ const usage = `taskhub — 本地多智能体任务分发控制面
 
 任务组与双闸门:
   create-group --file <group.json>      注册 staged 任务组（architect.token）
-  start-group <group_id>                启动任务组并开窗
+  list-groups [--status <staged|running|done>] [--repo <path>]
+                                        列出任务组（支持按状态与工作区过滤）
+  group-info <group_id>                 查看任务组完整自包含详情（含 notes / manifest_path / tasks）
+  group-notes <group_id> --notes <text> 修改任务组人类备注（title 锁定不可改）
+  delete-group <group_id>               删除尚未启动的 staged 暂存组（architect.token）
+  start-group <group_id> [--base-commit <sha>]
+                                        启动任务组并开窗（可选刷新暂存组基线）
   add-task <group_id> (--file <task.json> | --task-id <id> --title <t> --task-dir <dir> [--depends-on <csv>])
                                         动态追加任务（architect.token，不自动开窗）
   dispatch <group_id> [--task <task_id>]
@@ -94,6 +100,14 @@ func run(args []string) int {
 		return cmdRecover(rest)
 	case "create-group":
 		return cmdCreateGroup(rest)
+	case "list-groups":
+		return cmdListGroups(rest)
+	case "group-info":
+		return cmdGroupInfo(rest)
+	case "group-notes":
+		return cmdGroupNotes(rest)
+	case "delete-group":
+		return cmdDeleteGroup(rest)
 	case "start-group":
 		return cmdStartGroup(rest)
 	case "add-task":
