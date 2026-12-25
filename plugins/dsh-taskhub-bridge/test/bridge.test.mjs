@@ -318,7 +318,9 @@ test('launch: ignores incomplete payloads, skips silently on a lost lease, and o
 
   for (const res of live) writeSseEvent(res, 'launch_session', { task_id: '', worktree_path: '', title: 'x', prompt: 'x' });
   await delay(150);
-  const launchRequests = requests.filter((entry) => !(entry.method === 'GET' && entry.url === '/api/v1/tasks'));
+  const launchRequests = requests.filter((entry) =>
+    !(entry.method === 'GET' && entry.url === '/api/v1/tasks')
+    && !(entry.method === 'POST' && entry.url === '/api/v1/executors/register'));
   assert.equal(launchRequests.length, 0, 'malformed payloads must not reach the daemon');
 
   for (const res of live) {
@@ -1183,4 +1185,130 @@ test('reconnect & live session/event immediately push running and clear stale la
     await waitFor(() => stateReports.slice(beforeRecover).some((r) => r.runtime_status === 'running' && r.last_error === ''), { timeout: 2000 }),
     'returning to running must clear stale last_error',
   );
+});
+
+test('v2.0 registration: registers metadata, subscribes with executor_id and sends executor_id on launch-lease', async (t) => {
+  const dir = tempTokenDir(t);
+  const tokenPath = writeToken(dir);
+  const live = new Set();
+  const registrations = [];
+  const launcherUrls = [];
+  const leaseBodies = [];
+  const boundBodies = [];
+  const server = await createServer(async (req, res) => {
+    if (req.url.startsWith('/api/v1/events/launcher')) {
+      launcherUrls.push(req.url);
+      writeSseHead(res);
+      live.add(res);
+      req.on('close', () => live.delete(res));
+      return;
+    }
+    const body = await readBody(req);
+    if (req.method === 'POST' && req.url === '/api/v1/executors/register') {
+      registrations.push(body);
+    }
+    if (req.method === 'GET' && req.url === '/api/v1/tasks') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, tasks: [] }));
+      return;
+    }
+    if (req.method === 'POST' && req.url.endsWith('/launch-lease')) {
+      leaseBodies.push({ url: req.url, body });
+    }
+    if (req.method === 'POST' && req.url.endsWith('/session-bound')) {
+      boundBodies.push(body);
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, acquired: true }));
+  });
+  t.after(() => server.close());
+
+  const host = createMockHost();
+  await mountBridge(t, host.ctx, {
+    serverUrl: server.baseUrl,
+    tokenPath,
+    executorId: 'dsh-web',
+    reconnectBaseMs: 10,
+    reconnectMaxMs: 20,
+  });
+  assert.ok(
+    await waitFor(() => live.size === 1 && registrations.length >= 1, { timeout: 3000 }),
+    'bridge should register and then subscribe to the launcher stream',
+  );
+  assert.deepEqual(registrations[0], {
+    executor_id: 'dsh-web',
+    display_name: 'DeepSeek Harness',
+    kind: 'dsh',
+    capabilities: { auto_session: true, steer: true, interrupt: true, question_modal: true },
+  });
+  assert.equal(launcherUrls[0], '/api/v1/events/launcher?executor_id=dsh-web');
+
+  for (const res of live) {
+    writeSseEvent(res, 'launch_session', {
+      task_id: 'G900-T11',
+      group_id: 'G900',
+      title: 'Registered',
+      repo_path: '/tmp/repo',
+      worktree_path: '/tmp/repo/.worktrees/G900-T11',
+      prompt: 'go',
+    });
+  }
+  assert.ok(await waitFor(() => host.state.prompts.length === 1 && boundBodies.length === 1, { timeout: 3000 }));
+  assert.equal(leaseBodies.length, 1);
+  assert.equal(leaseBodies[0].body.executor_id, 'dsh-web');
+  assert.ok(leaseBodies[0].body.instance_id, 'launch-lease must carry instance_id');
+  assert.equal(boundBodies[0].session_id, host.state.createdSessions[0].sessionId);
+  assert.equal(boundBodies[0].instance_id, leaseBodies[0].body.instance_id);
+});
+
+test('v2.0 executorId: defaults to dsh, honors config, and lets TASKHUB_EXECUTOR_ID override', async (t) => {
+  const dir = tempTokenDir(t);
+  const tokenPath = writeToken(dir);
+  const live = new Set();
+  const registrations = [];
+  const previousEnv = process.env.TASKHUB_EXECUTOR_ID;
+  t.after(() => {
+    if (previousEnv === undefined) delete process.env.TASKHUB_EXECUTOR_ID;
+    else process.env.TASKHUB_EXECUTOR_ID = previousEnv;
+  });
+  const server = await createServer(async (req, res) => {
+    if (req.url.startsWith('/api/v1/events/launcher')) {
+      writeSseHead(res);
+      live.add(res);
+      req.on('close', () => live.delete(res));
+      return;
+    }
+    const body = await readBody(req);
+    if (req.method === 'POST' && req.url === '/api/v1/executors/register') {
+      registrations.push(body);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/api/v1/tasks') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, tasks: [] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end('{}');
+  });
+  t.after(() => server.close());
+
+  const baseConfig = { serverUrl: server.baseUrl, tokenPath, reconnectBaseMs: 10, reconnectMaxMs: 20 };
+  const runCase = async (envValue, config, expectedId) => {
+    if (envValue === undefined) delete process.env.TASKHUB_EXECUTOR_ID;
+    else process.env.TASKHUB_EXECUTOR_ID = envValue;
+    const before = registrations.length;
+    const host = createMockHost();
+    await mountBridge(t, host.ctx, { ...baseConfig, ...config });
+    assert.ok(await waitFor(() => registrations.length > before, { timeout: 3000 }));
+    assert.equal(registrations[before].executor_id, expectedId);
+    await host.ctx.dispose();
+    assert.ok(await waitFor(() => live.size === 0, { timeout: 2000 }));
+  };
+
+  await runCase(undefined, {}, 'dsh');
+  await runCase(undefined, { executorId: 'dsh-desktop' }, 'dsh-desktop');
+  await runCase('dsh-env-override', { executorId: 'dsh-desktop' }, 'dsh-env-override');
 });
