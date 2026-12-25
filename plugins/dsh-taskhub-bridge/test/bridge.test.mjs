@@ -967,3 +967,41 @@ test('cordis strict proxy: apply() never reads undeclared properties like ctx.co
   });
   assert.ok(await waitFor(() => live.size === 1, { timeout: 3000 }), 'bridge must mount and subscribe under strict Cordis Proxy');
 });
+
+test('wake_session delivers architect adjustments via mode=steer so running turns interject immediately', async (t) => {
+  const dir = tempTokenDir(t);
+  const tokenPath = writeToken(dir);
+  const live = new Set();
+  const server = await createServer((req, res) => {
+    if (req.url.startsWith('/api/v1/events/launcher')) {
+      writeSseHead(res);
+      live.add(res);
+      req.on('close', () => live.delete(res));
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/api/v1/tasks') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, tasks: [] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end('{}');
+  });
+  t.after(() => server.close());
+
+  const host = createMockHost();
+  await mountBridge(t, host.ctx, { serverUrl: server.baseUrl, tokenPath, reconnectBaseMs: 10, reconnectMaxMs: 20 });
+  assert.ok(await waitFor(() => live.size === 1, { timeout: 3000 }));
+
+  for (const res of live) {
+    writeSseEvent(res, 'wake_session', {
+      task_id: 'G261225-001-T02',
+      session_id: 'sess-running-1',
+      event_type: 'architect_message',
+      message: '[Architect 指示] 调整下载源为本地缓存',
+    });
+  }
+  assert.ok(await waitFor(() => host.state.prompts.length === 1, { timeout: 3000 }));
+  assert.equal(host.state.prompts[0].sessionId, 'sess-running-1');
+  assert.equal(host.state.prompts[0].mode, 'steer', 'wake_session must use mode=steer for immediate interjection');
+});

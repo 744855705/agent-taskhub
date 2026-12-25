@@ -412,17 +412,18 @@ export async function apply(ctx, patch) {
     }
   }
 
-  async function promptSession(sessionId, text) {
+  async function promptSession(sessionId, text, mode = 'queue') {
     const sessionController = softService(ctx, 'sessionController', log);
     if (!sessionController || typeof sessionController.prompt !== 'function') {
       log.warn('[taskhub-bridge] sessionController.prompt unavailable, instruction not delivered');
       return false;
     }
+    const resolvedMode = mode === 'steer' ? 'steer' : 'queue';
     const result = sessionController.prompt(
       {
         requestId: randomUUID(),
         sessionId,
-        mode: 'queue',
+        mode: resolvedMode,
         content: [{ type: 'text', text }],
         clientTimeZone: CLIENT_TIME_ZONE,
       },
@@ -501,7 +502,10 @@ export async function apply(ctx, patch) {
     if (!managedSessions.has(sessionId)) {
       log.warn(`[taskhub-bridge] wake_session for ${sessionId} has no task_id; approval forwarding stays off`);
     }
-    await promptSession(sessionId, message);
+    // Wake/architect messages must steer into the running turn at the next step boundary
+    // instead of queuing behind a long-running turn; when idle, DSH steer starts a turn directly.
+    const promptMode = payload?.prompt_mode === 'queue' ? 'queue' : 'steer';
+    await promptSession(sessionId, message, promptMode);
   }
 
   async function handleApprovalRequest(approvalRequest, next) {
