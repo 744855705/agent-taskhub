@@ -233,3 +233,31 @@ func TestBinaryServesEmbeddedConsoleFromOutsideRepo(t *testing.T) {
 	}
 	stop()
 }
+
+// TestConsoleV20ExecutorPanelMarkers 验证 v2.0 执行器在线面板、归属筛选与归属展示入口已内嵌。
+func TestConsoleV20ExecutorPanelMarkers(t *testing.T) {
+	html, err := FS.ReadFile("index.html")
+	if err != nil {
+		t.Fatalf("read index.html: %v", err)
+	}
+	js, err := FS.ReadFile("app.js")
+	if err != nil {
+		t.Fatalf("read app.js: %v", err)
+	}
+	page := string(html)
+	for _, marker := range []string{`id="executor-strip"`, `id="filter-architect"`, `id="filter-executor"`, `id="filters-reset"`} {
+		if !strings.Contains(page, marker) {
+			t.Fatalf("index.html missing %s", marker)
+		}
+	}
+	script := string(js)
+	for _, marker := range []string{"/api/v1/executors", "owner_architect", "target_executor", "default_executor", "已轻推", "detail-message-interrupt", "/interrupt"} {
+		if !strings.Contains(script, marker) {
+			t.Fatalf("app.js missing %s", marker)
+		}
+	}
+	lower := strings.ToLower(script)
+	if strings.Contains(lower, "takeover") || strings.Contains(script, "转移归属") || strings.Contains(script, "接盘") {
+		t.Fatalf("app.js must not expose ownership transfer UI")
+	}
+}

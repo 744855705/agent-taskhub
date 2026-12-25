@@ -60,6 +60,23 @@
         </div>
 
         <div class="filter-row">
+          <span class="filter-label">归属筛选</span>
+          <label class="inline-field compact-select" for="filter-architect">
+            <span class="sr-only">按架构师筛选</span>
+            <select id="filter-architect" aria-label="按架构师筛选">
+              <option value="">全部架构师</option>
+            </select>
+          </label>
+          <label class="inline-field compact-select" for="filter-executor">
+            <span class="sr-only">按执行器筛选</span>
+            <select id="filter-executor" aria-label="按执行器筛选">
+              <option value="">全部执行器</option>
+            </select>
+          </label>
+          <button id="filters-reset" class="btn btn-ghost btn-sm" type="button">重置筛选</button>
+        </div>
+
+        <div class="filter-row">
           <span class="filter-label">日期筛选</span>
           <div class="pill-group" id="date-preset-filter" role="group" aria-label="按日期快捷筛选">
             <button type="button" class="pill-btn active" data-date-preset="all">全部日期</button>
@@ -109,6 +126,8 @@
           <strong id="count-done">0</strong>
         </div>
       </div>
+
+      <section id="executor-strip" class="executor-strip" aria-label="执行器在线状态"></section>
 
       <div id="board-error" class="notice error hidden" role="alert"></div>
       <div id="groups" class="groups"></div>
