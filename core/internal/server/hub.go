@@ -363,7 +363,7 @@ func (s *Server) publishWakeWithOptions(task *model.Task, status string, seq int
 	}
 	// 控制帧使用 seq=0 绕过事件序号去重，避免重复 wake / 同 seq 的 cancel_session 被吞。
 	f := frame{name: "wake_session", data: raw}
-	s.hub.publish(eventChannelLauncher, f)
+	s.launcher.RouteWake(context.Background(), task, raw)
 	s.hub.publish(eventChannelUI, f)
 }
 
@@ -385,7 +385,7 @@ func (s *Server) publishCancelSession(task *model.Task, seq int64, reason string
 		return
 	}
 	f := frame{name: "cancel_session", data: raw}
-	s.hub.publish(eventChannelLauncher, f)
+	s.launcher.RouteCancel(context.Background(), task, raw)
 	s.hub.publish(eventChannelUI, f)
 }
 

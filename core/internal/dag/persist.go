@@ -11,7 +11,7 @@ import (
 
 const taskColumns = `task_id, group_id, title, notes, purpose, goal, impact_scope, task_dir, status,
 	manual_hold, manual_hold_reason, manual_released_at, worktree_path, branch_name,
-	executor, session_id, plan_rev, approval_id, approved_scope_json, patch_path,
+	executor, target_executor, session_id, plan_rev, approval_id, approved_scope_json, patch_path,
 	delivery_report_path, reject_count, rework_count, max_rejects, max_reworks,
 	last_seq, escalation_reason, effective_base_commit, merge_commit, report_rev,
 	created_at, updated_at`
@@ -27,7 +27,7 @@ func scanTask(sc rowScanner) (*model.Task, error) {
 	var holdInt int
 	err := sc.Scan(&t.TaskID, &t.GroupID, &t.Title, &t.Notes, &t.Purpose, &t.Goal, &t.ImpactScope, &t.TaskDir, &t.Status,
 		&holdInt, &t.ManualHoldReason, &t.ManualReleasedAt,
-		&t.WorktreePath, &t.BranchName, &t.Executor, &t.SessionID, &t.PlanRev,
+		&t.WorktreePath, &t.BranchName, &t.Executor, &t.TargetExecutor, &t.SessionID, &t.PlanRev,
 		&t.ApprovalID, &t.ApprovedScopeJSON, &t.PatchPath, &t.DeliveryReportPath,
 		&t.RejectCount, &t.ReworkCount, &t.MaxRejects, &t.MaxReworks,
 		&t.LastSeq, &t.EscalationReason, &t.EffectiveBaseCommit, &t.MergeCommit,
@@ -85,7 +85,7 @@ func updateTaskTx(ctx context.Context, tx *sql.Tx, t *model.Task) error {
 	_, err := tx.ExecContext(ctx, `UPDATE tasks SET
 		  group_id = ?, notes = ?, purpose = ?, goal = ?, impact_scope = ?, task_dir = ?, status = ?,
 		  manual_hold = ?, manual_hold_reason = ?, manual_released_at = ?, worktree_path = ?,
-		  branch_name = ?, executor = ?, session_id = ?, plan_rev = ?, approval_id = ?,
+		  branch_name = ?, executor = ?, target_executor = ?, session_id = ?, plan_rev = ?, approval_id = ?,
 		  approved_scope_json = ?, patch_path = ?, delivery_report_path = ?,
 		  reject_count = ?, rework_count = ?, max_rejects = ?, max_reworks = ?,
 		  last_seq = ?, escalation_reason = ?, effective_base_commit = ?,
@@ -93,7 +93,7 @@ func updateTaskTx(ctx context.Context, tx *sql.Tx, t *model.Task) error {
 		WHERE task_id = ?`,
 		t.GroupID, t.Notes, t.Purpose, t.Goal, t.ImpactScope, t.TaskDir, string(t.Status),
 		boolToInt(t.ManualHold), t.ManualHoldReason, t.ManualReleasedAt, t.WorktreePath,
-		t.BranchName, t.Executor, t.SessionID, t.PlanRev, t.ApprovalID,
+		t.BranchName, t.Executor, t.TargetExecutor, t.SessionID, t.PlanRev, t.ApprovalID,
 		t.ApprovedScopeJSON, t.PatchPath, t.DeliveryReportPath,
 		t.RejectCount, t.ReworkCount, t.MaxRejects, t.MaxReworks,
 		t.LastSeq, t.EscalationReason, t.EffectiveBaseCommit, t.MergeCommit,
@@ -129,10 +129,11 @@ func appendEventTx(ctx context.Context, tx *sql.Tx, groupID, taskID, eventType, 
 func getGroupTx(ctx context.Context, tx *sql.Tx, groupID string) (*model.Group, error) {
 	var g model.Group
 	err := tx.QueryRowContext(ctx,
-		`SELECT group_id, repo_path, base_commit, integration_branch, title, notes, purpose, goal, impact_scope, design_doc_path, manifest_path, status, dispatch_mode, created_at, updated_at
+		`SELECT group_id, repo_path, base_commit, integration_branch, title, notes, purpose, goal, impact_scope, design_doc_path, manifest_path, owner_architect, default_executor, status, dispatch_mode, created_at, updated_at
 		 FROM groups WHERE group_id = ?`, groupID).
 		Scan(&g.GroupID, &g.RepoPath, &g.BaseCommit, &g.IntegrationBranch, &g.Title,
-			&g.Notes, &g.Purpose, &g.Goal, &g.ImpactScope, &g.DesignDocPath, &g.ManifestPath, &g.Status, &g.DispatchMode, &g.CreatedAt, &g.UpdatedAt)
+			&g.Notes, &g.Purpose, &g.Goal, &g.ImpactScope, &g.DesignDocPath, &g.ManifestPath,
+			&g.OwnerArchitect, &g.DefaultExecutor, &g.Status, &g.DispatchMode, &g.CreatedAt, &g.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("%w: group %s", model.ErrNotFound, groupID)

@@ -63,14 +63,17 @@ type Options struct {
 
 // Server 持有一次守护进程运行期的全部组件。
 type Server struct {
-	opts     Options
-	store    *db.Store
-	engine   *dag.Engine
-	git      *gitwt.Manager
-	notifier *notify.Engine
-	hub      *hub
-	leases   *leaseStore
-	logger   *log.Logger
+	opts       Options
+	store      *db.Store
+	engine     *dag.Engine
+	git        *gitwt.Manager
+	notifier   *notify.Engine
+	hub        *hub
+	authorizer ArchitectAuthorizer
+	executors  ExecutorRegistry
+	launcher   LauncherRouter
+	leases     *leaseStore
+	logger     *log.Logger
 
 	started  time.Time
 	uiSecret string
@@ -139,6 +142,9 @@ func New(opts Options) (*Server, error) {
 		started:  time.Now(),
 		uiSecret: uiSecret,
 	}
+	s.authorizer = StrictOwnerAuthorizer{}
+	s.executors = newSQLiteExecutorRegistry(store)
+	s.launcher = newDefaultLauncherRouter(s.hub, s.executors)
 	if err := s.seedEventCursor(context.Background()); err != nil {
 		_ = s.Close()
 		return nil, err
@@ -229,67 +235,73 @@ func (s *Server) routes() {
 	// 任务组。
 	mux.HandleFunc("POST /api/v1/groups", s.guard(roleArchitect, s.handleCreateGroup))
 	mux.HandleFunc("GET /api/v1/groups", s.guardWithUICookie(roleAny, s.handleListGroups))
-	mux.HandleFunc("GET /api/v1/groups/{id}", s.guardWithUICookie(roleAny, s.handleGetGroup))
-	mux.HandleFunc("GET /api/v1/groups/{id}/detail", s.guardWithUICookie(roleAny, s.handleGroupDetail))
-	mux.HandleFunc("PATCH /api/v1/groups/{id}/notes", s.guardWithUICookie(roleArchitect, s.handleUpdateGroupNotes))
-	mux.HandleFunc("DELETE /api/v1/groups/{id}", s.guardWithUICookie(roleArchitect, s.handleDeleteGroup))
-	mux.HandleFunc("POST /api/v1/groups/{id}/start", s.guard(roleAny, s.handleStartGroup))
+	mux.HandleFunc("GET /api/v1/groups/{id}", s.guardWithUICookie(roleAny, s.requireGroupArchitect(s.handleGetGroup)))
+	mux.HandleFunc("GET /api/v1/groups/{id}/detail", s.guardWithUICookie(roleAny, s.requireGroupArchitect(s.handleGroupDetail)))
+	mux.HandleFunc("PATCH /api/v1/groups/{id}/notes", s.guardWithUICookie(roleArchitect, s.requireGroupArchitect(s.handleUpdateGroupNotes)))
+	mux.HandleFunc("DELETE /api/v1/groups/{id}", s.guardWithUICookie(roleArchitect, s.requireGroupArchitect(s.handleDeleteGroup)))
+	mux.HandleFunc("POST /api/v1/groups/{id}/start", s.guard(roleAny, s.requireGroupArchitect(s.handleStartGroup)))
 	// v1.1 渐进门控派发：追加任务与显式派发均为 Architect 特权（执行器一律 403）。
-	mux.HandleFunc("POST /api/v1/groups/{id}/tasks", s.guard(roleArchitect, s.handleAddTask))
-	mux.HandleFunc("POST /api/v1/groups/{id}/dispatch", s.guardWithUICookie(roleArchitect, s.handleDispatchGroup))
-	mux.HandleFunc("POST /api/v1/tasks/{id}/dispatch", s.guardWithUICookie(roleArchitect, s.handleDispatchTask))
+	mux.HandleFunc("POST /api/v1/groups/{id}/tasks", s.guard(roleArchitect, s.requireGroupArchitect(s.handleAddTask)))
+	mux.HandleFunc("POST /api/v1/groups/{id}/dispatch", s.guardWithUICookie(roleArchitect, s.requireGroupArchitect(s.handleDispatchGroup)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/dispatch", s.guardWithUICookie(roleArchitect, s.requireTaskArchitect(s.handleDispatchTask)))
+
+	// v2.0 执行器注册中心与架构师待办聚合。
+	mux.HandleFunc("POST /api/v1/executors/register", s.guard(roleAny, s.handleRegisterExecutor))
+	mux.HandleFunc("POST /api/v1/executors/{id}/heartbeat", s.guard(roleAny, s.handleExecutorHeartbeat))
+	mux.HandleFunc("GET /api/v1/executors", s.guardWithUICookie(roleAny, s.handleListExecutors))
+	mux.HandleFunc("GET /api/v1/architect/pending-actions", s.guardWithUICookie(roleArchitect, s.handleArchitectPendingActions))
 
 	// 任务读端点（Agent 仍须 Bearer Token；同源看板浏览器凭首页签发的 HttpOnly Cookie 读取）。
 	mux.HandleFunc("GET /api/v1/tasks", s.guardWithUICookie(roleAny, s.handleListTasks))
-	mux.HandleFunc("GET /api/v1/tasks/{id}", s.guardWithUICookie(roleAny, s.handleGetTask))
-	mux.HandleFunc("GET /api/v1/tasks/{id}/files", s.guardWithUICookie(roleAny, s.handleTaskFiles))
-	mux.HandleFunc("GET /api/v1/tasks/{id}/events", s.guardWithUICookie(roleAny, s.handleTaskEvents))
-	mux.HandleFunc("GET /api/v1/tasks/{id}/detail", s.guardWithUICookie(roleAny, s.handleTaskDetail))
-	mux.HandleFunc("PATCH /api/v1/tasks/{id}/notes", s.guardWithUICookie(roleArchitect, s.handleUpdateTaskNotes))
+	mux.HandleFunc("GET /api/v1/tasks/{id}", s.guardWithUICookie(roleAny, s.requireTaskArchitect(s.handleGetTask)))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/files", s.guardWithUICookie(roleAny, s.requireTaskArchitect(s.handleTaskFiles)))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/events", s.guardWithUICookie(roleAny, s.requireTaskArchitect(s.handleTaskEvents)))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/detail", s.guardWithUICookie(roleAny, s.requireTaskArchitect(s.handleTaskDetail)))
+	mux.HandleFunc("PATCH /api/v1/tasks/{id}/notes", s.guardWithUICookie(roleArchitect, s.requireTaskArchitect(s.handleUpdateTaskNotes)))
 	mux.HandleFunc("GET /api/v1/observers", s.guardWithUICookie(roleAny, s.handleObservers))
 
 	// 执行器与架构师均可调用的任务流转端点。
-	mux.HandleFunc("POST /api/v1/tasks/{id}/launch-lease", s.guard(roleAny, s.handleLaunchLease))
-	mux.HandleFunc("POST /api/v1/tasks/{id}/session-bound", s.guard(roleAny, s.handleSessionBound))
-	mux.HandleFunc("POST /api/v1/tasks/{id}/claim", s.guard(roleAny, s.handleClaim))
-	mux.HandleFunc("POST /api/v1/tasks/{id}/submit-plan", s.guard(roleAny, s.handleSubmitPlan))
-	mux.HandleFunc("POST /api/v1/tasks/{id}/start-execution", s.guard(roleAny, s.handleStartExecution))
-	mux.HandleFunc("POST /api/v1/tasks/{id}/submit-verify", s.guard(roleAny, s.handleSubmitVerify))
-	mux.HandleFunc("POST /api/v1/tasks/{id}/progress", s.guardWithUICookie(roleAny, s.handleTaskProgress))
-	mux.HandleFunc("POST /api/v1/tasks/{id}/sandbox-approval", s.guard(roleAny, s.handleSandboxApproval))
-	mux.HandleFunc("POST /api/v1/tasks/{id}/wake", s.guardWithUICookie(roleArchitect, s.handleWake))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/launch-lease", s.guard(roleAny, s.requireTaskArchitect(s.handleLaunchLease)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/session-bound", s.guard(roleAny, s.requireTaskArchitect(s.handleSessionBound)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/claim", s.guard(roleAny, s.requireTaskArchitect(s.handleClaim)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/submit-plan", s.guard(roleAny, s.requireTaskArchitect(s.handleSubmitPlan)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/start-execution", s.guard(roleAny, s.requireTaskArchitect(s.handleStartExecution)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/submit-verify", s.guard(roleAny, s.requireTaskArchitect(s.handleSubmitVerify)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/progress", s.guardWithUICookie(roleAny, s.requireTaskArchitect(s.handleTaskProgress)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/sandbox-approval", s.guard(roleAny, s.requireTaskArchitect(s.handleSandboxApproval)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/wake", s.guardWithUICookie(roleArchitect, s.requireTaskArchitect(s.handleWake)))
 	// 架构师自由发消息：写审计事件 + 按 auto/session/watch 三模式投递；执行器一律 403。
-	mux.HandleFunc("POST /api/v1/tasks/{id}/message", s.guardWithUICookie(roleArchitect, s.handleArchitectMessage))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/message", s.guardWithUICookie(roleArchitect, s.requireTaskArchitect(s.handleArchitectMessage)))
 	// 活文档与问题账本：两种角色都可读写（source 按调用角色自动判定）。
-	mux.HandleFunc("GET /api/v1/tasks/{id}/report", s.guardWithUICookie(roleAny, s.handleTaskReport))
-	mux.HandleFunc("GET /api/v1/tasks/{id}/issues", s.guardWithUICookie(roleAny, s.handleListIssues))
-	mux.HandleFunc("POST /api/v1/tasks/{id}/issues", s.guardWithUICookie(roleAny, s.handleAddIssue))
-	mux.HandleFunc("PATCH /api/v1/tasks/{id}/issues/{issue_id}", s.guardWithUICookie(roleAny, s.handleUpdateIssue))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/report", s.guardWithUICookie(roleAny, s.requireTaskArchitect(s.handleTaskReport)))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/issues", s.guardWithUICookie(roleAny, s.requireTaskArchitect(s.handleListIssues)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/issues", s.guardWithUICookie(roleAny, s.requireTaskArchitect(s.handleAddIssue)))
+	mux.HandleFunc("PATCH /api/v1/tasks/{id}/issues/{issue_id}", s.guardWithUICookie(roleAny, s.requireTaskArchitect(s.handleUpdateIssue)))
 
 	// v1.2 运行态上报/查询、手动抽动与托管问答闭环。
-	mux.HandleFunc("POST /api/v1/tasks/{id}/session-state", s.guard(roleAny, s.handlePostSessionState))
-	mux.HandleFunc("GET /api/v1/tasks/{id}/session-state", s.guardWithUICookie(roleAny, s.handleGetSessionState))
-	mux.HandleFunc("POST /api/v1/tasks/{id}/nudge", s.guardWithUICookie(roleArchitect, s.handleNudge))
-	mux.HandleFunc("POST /api/v1/tasks/{id}/interrupt", s.guardWithUICookie(roleArchitect, s.handleInterrupt))
-	mux.HandleFunc("POST /api/v1/tasks/{id}/questions", s.guard(roleAny, s.handleCreateQuestion))
-	mux.HandleFunc("GET /api/v1/tasks/{id}/questions", s.guardWithUICookie(roleAny, s.handleListQuestions))
-	mux.HandleFunc("GET /api/v1/tasks/{id}/questions/{qid}", s.guardWithUICookie(roleAny, s.handleGetQuestion))
-	mux.HandleFunc("POST /api/v1/tasks/{id}/questions/{qid}/answer", s.guardWithUICookie(roleArchitect, s.handleAnswerQuestion))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/session-state", s.guard(roleAny, s.requireTaskArchitect(s.handlePostSessionState)))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/session-state", s.guardWithUICookie(roleAny, s.requireTaskArchitect(s.handleGetSessionState)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/nudge", s.guardWithUICookie(roleArchitect, s.requireTaskArchitect(s.handleNudge)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/interrupt", s.guardWithUICookie(roleArchitect, s.requireTaskArchitect(s.handleInterrupt)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/questions", s.guard(roleAny, s.requireTaskArchitect(s.handleCreateQuestion)))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/questions", s.guardWithUICookie(roleAny, s.requireTaskArchitect(s.handleListQuestions)))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/questions/{qid}", s.guardWithUICookie(roleAny, s.requireTaskArchitect(s.handleGetQuestion)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/questions/{qid}/answer", s.guardWithUICookie(roleArchitect, s.requireTaskArchitect(s.handleAnswerQuestion)))
 
 	// Architect 专用写端点：双闸门审批强制纯 Bearer Token；人工运维操作支持同源看板 Cookie。
-	mux.HandleFunc("POST /api/v1/tasks/{id}/approve-plan", s.guard(roleArchitect, s.handleApprovePlan))
-	mux.HandleFunc("POST /api/v1/tasks/{id}/reject-plan", s.guard(roleArchitect, s.handleRejectPlan))
-	mux.HandleFunc("POST /api/v1/tasks/{id}/request-rework", s.guard(roleArchitect, s.handleRequestRework))
-	mux.HandleFunc("POST /api/v1/tasks/{id}/approve-delivery", s.guard(roleArchitect, s.handleApproveDelivery))
-	mux.HandleFunc("POST /api/v1/tasks/{id}/resolve-escalation", s.guardWithUICookie(roleArchitect, s.handleResolveEscalation))
-	mux.HandleFunc("POST /api/v1/tasks/{id}/hold", s.guardWithUICookie(roleArchitect, s.handleHoldTask))
-	mux.HandleFunc("POST /api/v1/tasks/{id}/release", s.guardWithUICookie(roleArchitect, s.handleReleaseTask))
-	mux.HandleFunc("POST /api/v1/tasks/{id}/cancel", s.guardWithUICookie(roleArchitect, s.handleCancel))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/approve-plan", s.guard(roleArchitect, s.requireTaskArchitect(s.handleApprovePlan)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/reject-plan", s.guard(roleArchitect, s.requireTaskArchitect(s.handleRejectPlan)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/request-rework", s.guard(roleArchitect, s.requireTaskArchitect(s.handleRequestRework)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/approve-delivery", s.guard(roleArchitect, s.requireTaskArchitect(s.handleApproveDelivery)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/resolve-escalation", s.guardWithUICookie(roleArchitect, s.requireTaskArchitect(s.handleResolveEscalation)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/hold", s.guardWithUICookie(roleArchitect, s.requireTaskArchitect(s.handleHoldTask)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/release", s.guardWithUICookie(roleArchitect, s.requireTaskArchitect(s.handleReleaseTask)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/cancel", s.guardWithUICookie(roleArchitect, s.requireTaskArchitect(s.handleCancel)))
 	mux.HandleFunc("POST /api/v1/recover", s.guardWithUICookie(roleArchitect, s.handleRecover))
 
 	// SSE 事件流。
-	mux.HandleFunc("GET /api/v1/events/task", s.guard(roleAny, s.handleTaskEvents))
-	mux.HandleFunc("GET /api/v1/events/group", s.guard(roleAny, s.handleGroupEvents))
+	mux.HandleFunc("GET /api/v1/events/task", s.guard(roleAny, s.requireTaskArchitect(s.handleTaskEvents)))
+	mux.HandleFunc("GET /api/v1/events/group", s.guard(roleAny, s.requireGroupArchitect(s.handleGroupEvents)))
 	mux.HandleFunc("GET /api/v1/events/launcher", s.guard(roleAny, s.handleLauncherEvents))
 	mux.HandleFunc("GET /api/v1/events/ui", s.guardLocalUI(roleAny, s.handleUIEvents))
 	mux.HandleFunc("GET /api/v1/events/history", s.guard(roleAny, s.handleEventHistory))

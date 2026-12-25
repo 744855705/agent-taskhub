@@ -266,7 +266,11 @@ func cmdMCP(args []string) int {
 	bootstrapCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	_ = e.ensureServer(bootstrapCtx)
 	cancel()
-	server, err := mcpNew(normalizedRole, e.baseURL, e.token(normalizedRole))
+	architect := ""
+	if normalizedRole == roleArchitect {
+		architect = e.architectID
+	}
+	server, err := mcpNew(normalizedRole, e.baseURL, e.token(normalizedRole), architect)
 	if err != nil {
 		return fail(err)
 	}

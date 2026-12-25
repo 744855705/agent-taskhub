@@ -63,6 +63,10 @@ func (e *Engine) AddTask(ctx context.Context, groupID string, in CreateTaskInput
 		}
 
 		now := model.Now()
+		targetExecutor := strings.TrimSpace(in.TargetExecutor)
+		if targetExecutor == "" {
+			targetExecutor = strings.TrimSpace(g.DefaultExecutor)
+		}
 		task = &model.Task{
 			TaskID:           taskID,
 			GroupID:          groupID,
@@ -74,12 +78,13 @@ func (e *Engine) AddTask(ctx context.Context, groupID string, in CreateTaskInput
 			ManualHold:       in.ManualHold,
 			ManualHoldReason: strings.TrimSpace(in.ManualHoldReason),
 			TaskDir:          in.TaskDir,
+			TargetExecutor:   targetExecutor,
 			Status:           status,
-			DependsOn:  deps,
-			MaxRejects: defaultIfNotPositive(in.MaxRejects, defaultMaxRejects),
-			MaxReworks: defaultIfNotPositive(in.MaxReworks, defaultMaxReworks),
-			CreatedAt:  now,
-			UpdatedAt:  now,
+			DependsOn:        deps,
+			MaxRejects:       defaultIfNotPositive(in.MaxRejects, defaultMaxRejects),
+			MaxReworks:       defaultIfNotPositive(in.MaxReworks, defaultMaxReworks),
+			CreatedAt:        now,
+			UpdatedAt:        now,
 		}
 		if err := insertTaskTx(ctx, tx, *task); err != nil {
 			return err

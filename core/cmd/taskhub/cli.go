@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -41,6 +42,40 @@ type env struct {
 	baseURL        string
 	architectToken string
 	executorToken  string
+	architectID    string
+}
+
+// architectOverride 是本次 CLI 进程内 --architect 的覆盖值；run 每轮都会重置。
+var architectOverride string
+
+// effectiveArchitectID 返回 --architect 覆盖值，否则回退 TASKHUB_ARCHITECT_ID。
+func effectiveArchitectID() string {
+	if trimmed := strings.TrimSpace(architectOverride); trimmed != "" {
+		return trimmed
+	}
+	return strings.TrimSpace(os.Getenv("TASKHUB_ARCHITECT_ID"))
+}
+
+// extractArchitectFlag 从任意位置抽取全局 --architect，保证所有子命令统一支持身份覆盖。
+func extractArchitectFlag(args []string) ([]string, string, error) {
+	cleaned := make([]string, 0, len(args))
+	architect := ""
+	for i := 0; i < len(args); i++ {
+		current := args[i]
+		switch {
+		case current == "--architect":
+			if i+1 >= len(args) {
+				return nil, "", errors.New("--architect requires a value")
+			}
+			architect = args[i+1]
+			i++
+		case strings.HasPrefix(current, "--architect="):
+			architect = strings.TrimPrefix(current, "--architect=")
+		default:
+			cleaned = append(cleaned, current)
+		}
+	}
+	return cleaned, strings.TrimSpace(architect), nil
 }
 
 // loadEnv 解析环境变量并确保双 Token 存在（不存在则按契约生成）。
@@ -56,15 +91,53 @@ func loadEnv() (*env, error) {
 		baseURL:        daemon.BaseURL(),
 		architectToken: architect,
 		executorToken:  executor,
+		architectID:    effectiveArchitectID(),
 	}, nil
 }
 
 // client 按角色返回携带对应 Token 的 HTTP 客户端。
 func (e *env) client(role string) *daemon.Client {
+	var client *daemon.Client
 	if role == roleArchitect {
-		return daemon.NewClient(e.baseURL, e.architectToken)
+		client = daemon.NewClient(e.baseURL, e.architectToken)
+	} else {
+		client = daemon.NewClient(e.baseURL, e.executorToken)
 	}
-	return daemon.NewClient(e.baseURL, e.executorToken)
+	return withArchitectHeader(client, e.architectID)
+}
+
+// architectHeaderTransport 为 CLI 的每次后端请求附加 X-Taskhub-Architect 头。
+// 通过包装 Transport 实现，避免修改 core/internal/daemon 的公共客户端。
+type architectHeaderTransport struct {
+	base      http.RoundTripper
+	architect string
+}
+
+func (t *architectHeaderTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	if strings.TrimSpace(t.architect) != "" {
+		clone.Header.Set("X-Taskhub-Architect", t.architect)
+	}
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(clone)
+}
+
+// withArchitectHeader 在 architectID 非空时包装客户端 Transport。
+func withArchitectHeader(client *daemon.Client, architectID string) *daemon.Client {
+	if client == nil || strings.TrimSpace(architectID) == "" {
+		return client
+	}
+	base := http.DefaultTransport
+	if client.HTTP == nil {
+		client.HTTP = &http.Client{Timeout: apiTimeout}
+	} else if client.HTTP.Transport != nil {
+		base = client.HTTP.Transport
+	}
+	client.HTTP.Transport = &architectHeaderTransport{base: base, architect: strings.TrimSpace(architectID)}
+	return client
 }
 
 // token 按角色返回 Token 原文（SSE 等需要自行拼 Authorization 的场景）。

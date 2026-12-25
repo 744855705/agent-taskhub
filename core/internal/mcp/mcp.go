@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 
 	"github.com/744855705/agent-taskhub/core/internal/daemon"
@@ -57,14 +58,29 @@ type Server struct {
 
 // New 构造分角色 MCP Server；token 由调用方按角色选择。
 func New(role Role, baseURL, token string, in io.Reader, out io.Writer) (*Server, error) {
+	return NewWithArchitect(role, baseURL, token, "", in, out)
+}
+
+// NewWithArchitect 构造分角色 MCP Server，并把架构师身份透传到每次后端 HTTP 调用。
+func NewWithArchitect(role Role, baseURL, token, architect string, in io.Reader, out io.Writer) (*Server, error) {
 	switch role {
 	case RoleArchitect, RoleExecutor:
 	default:
 		return nil, fmt.Errorf("mcp: unsupported role %q (want architect or executor)", role)
 	}
+	client := daemon.NewClient(baseURL, token)
+	if trimmed := strings.TrimSpace(architect); trimmed != "" {
+		base := http.DefaultTransport
+		if client.HTTP == nil {
+			client.HTTP = &http.Client{}
+		} else if client.HTTP.Transport != nil {
+			base = client.HTTP.Transport
+		}
+		client.HTTP.Transport = &architectTransport{base: base, architect: trimmed}
+	}
 	server := &Server{
 		role:   role,
-		client: daemon.NewClient(baseURL, token),
+		client: client,
 		in:     in,
 		out:    out,
 	}
@@ -73,6 +89,22 @@ func New(role Role, baseURL, token string, in io.Reader, out io.Writer) (*Server
 		server.tools = server.executorTools()
 	}
 	return server, nil
+}
+
+// architectTransport 为 MCP 后端调用附加 X-Taskhub-Architect 头。
+type architectTransport struct {
+	base      http.RoundTripper
+	architect string
+}
+
+func (t *architectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	clone.Header.Set("X-Taskhub-Architect", t.architect)
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(clone)
 }
 
 // Tools 返回当前角色暴露的工具名（供 CLI 自检与测试断言）。

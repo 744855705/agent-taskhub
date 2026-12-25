@@ -36,6 +36,8 @@ func (s *Server) architectTools() []tool {
 		s.interruptTaskTool(),
 		s.listTaskQuestionsTool(),
 		s.answerQuestionTool(),
+		s.listExecutorsTool(),
+		s.pendingActionsTool(),
 	}
 }
 
@@ -58,6 +60,7 @@ func (s *Server) executorTools() []tool {
 		s.listTaskIssuesTool(),
 		s.askQuestionTool(),
 		s.listTaskQuestionsTool(),
+		s.listExecutorsTool(),
 	}
 }
 
@@ -259,16 +262,18 @@ func (s *Server) createGroupTool() tool {
 			"base_commit":        strProp("基准提交（短哈希或分支名）"),
 			"title":              strProp("任务组标题"),
 			"integration_branch": strProp("可选：集成枝名，默认 taskhub/<GroupID>"),
+			"default_executor":   strProp("可选：组级默认目标执行器 ID"),
 			"tasks": map[string]any{
 				"type":        "array",
 				"description": "任务数组，每项含 task_id / title / task_dir / depends_on",
 				"items": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"task_id":    strProp("任务 ID"),
-						"title":      strProp("任务标题"),
-						"task_dir":   strProp("主仓内的任务目录，例如 .tasks/G001-x/G001-T01"),
-						"depends_on": arrayProp("前置任务 ID 列表"),
+						"task_id":         strProp("任务 ID"),
+						"title":           strProp("任务标题"),
+						"task_dir":        strProp("主仓内的任务目录，例如 .tasks/G001-x/G001-T01"),
+						"target_executor": strProp("可选：任务定向目标执行器 ID"),
+						"depends_on":      arrayProp("前置任务 ID 列表"),
 					},
 					"required": []string{"task_id"},
 				},
@@ -281,11 +286,13 @@ func (s *Server) createGroupTool() tool {
 				BaseCommit        string `json:"base_commit"`
 				Title             string `json:"title"`
 				IntegrationBranch string `json:"integration_branch"`
+				DefaultExecutor   string `json:"default_executor"`
 				Tasks             []struct {
-					TaskID    string   `json:"task_id"`
-					Title     string   `json:"title"`
-					TaskDir   string   `json:"task_dir"`
-					DependsOn []string `json:"depends_on"`
+					TaskID         string   `json:"task_id"`
+					Title          string   `json:"title"`
+					TaskDir        string   `json:"task_dir"`
+					TargetExecutor string   `json:"target_executor"`
+					DependsOn      []string `json:"depends_on"`
 				} `json:"tasks"`
 			}
 			if err := decodeArgs(args, &in); err != nil {

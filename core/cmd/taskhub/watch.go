@@ -303,6 +303,9 @@ func consumeStream(ctx context.Context, e *env, opts watchOptions, wanted map[st
 	request.Header.Set("Accept", "text/event-stream")
 	request.Header.Set("Cache-Control", "no-cache")
 	request.Header.Set("X-Taskhub-Pid", strconv.Itoa(os.Getpid()))
+	if architect := strings.TrimSpace(e.architectID); architect != "" {
+		request.Header.Set("X-Taskhub-Architect", architect)
+	}
 	client := &http.Client{}
 	response, err := client.Do(request)
 	if err != nil {

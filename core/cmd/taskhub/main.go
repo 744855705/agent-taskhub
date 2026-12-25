@@ -10,8 +10,8 @@ import (
 )
 
 // mcpNew 让 main 不直接依赖 mcp 包的构造细节（同时方便测试替换）。
-func mcpNew(role, baseURL, token string) (*mcp.Server, error) {
-	return mcp.New(mcp.Role(role), baseURL, token, os.Stdin, os.Stdout)
+func mcpNew(role, baseURL, token, architect string) (*mcp.Server, error) {
+	return mcp.NewWithArchitect(mcp.Role(role), baseURL, token, architect, os.Stdin, os.Stdout)
 }
 
 // usage 是唯一的帮助文本（错误路径也打印它，避免两种口径漂移）。
@@ -74,15 +74,21 @@ const usage = `taskhub — 本地多智能体任务分发控制面
   session-state <task_id> [--role architect|executor]
                                         查询任务实时运行态（运行态/末条摘要/抽动计数）
   notify-test                           发送一条纯单向测试推送
+  list-executors [--online]             列出已注册执行器（可只看在线；供选型查询）
+  register-executor --id <id> [--name <name>] [--kind <kind>] [--capabilities <csv>]
+                                        注册/续活执行器（能力：auto_session,steer,interrupt,question_modal）
+  pending-actions [--architect <id>]    按架构师作用域聚合未闭环待办
 
 监听与 MCP:
   watch <task_id> --since-seq <N> [--timeout 3600] [--reconnect-grace 60]
                                         退出码: 0 裁决 / 124 超时 / 125 不可达
-  watch-group <group_id> --role architect [--since-seq 0] [--timeout 3600]
-  mcp --role architect|executor         stdio JSON-RPC 2.0 MCP Server
+  watch-group <group_id> --role architect [--since-seq 0] [--timeout 3600] [--architect <id>]
+  mcp --role architect|executor [--architect <id>]
+                                        stdio JSON-RPC 2.0 MCP Server
 
 环境变量: TASKHUB_HOME (默认 ~/.taskhub) / TASKHUB_ADDR (默认 127.0.0.1:7420) /
-          TASKHUB_URL (默认 http://<ADDR>) / TASKHUB_NO_AUTOSTART=1 禁止自动拉起
+          TASKHUB_URL (默认 http://<ADDR>) / TASKHUB_NO_AUTOSTART=1 禁止自动拉起 /
+          TASKHUB_ARCHITECT_ID 架构师身份（可被任意子命令的 --architect 覆盖）
 `
 
 // main 只做分发：每个子命令自己负责参数解析与 JSON 输出。
@@ -92,6 +98,17 @@ func main() {
 
 // run 是 main 的可测试内核。
 func run(args []string) int {
+	architectOverride = ""
+	if len(args) == 0 {
+		fmt.Fprint(os.Stderr, usage)
+		return exitUsage
+	}
+	cleaned, architect, extractErr := extractArchitectFlag(args)
+	if extractErr != nil {
+		return fail(extractErr)
+	}
+	architectOverride = architect
+	args = cleaned
 	if len(args) == 0 {
 		fmt.Fprint(os.Stderr, usage)
 		return exitUsage
@@ -175,6 +192,12 @@ func run(args []string) int {
 		return cmdSessionState(rest)
 	case "notify-test":
 		return cmdNotifyTest(rest)
+	case "list-executors":
+		return cmdListExecutors(rest)
+	case "register-executor":
+		return cmdRegisterExecutor(rest)
+	case "pending-actions":
+		return cmdPendingActions(rest)
 	case "watch":
 		return cmdWatch(rest)
 	case "watch-group":

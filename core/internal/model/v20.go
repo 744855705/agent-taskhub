@@ -1,0 +1,37 @@
+package model
+
+// v2.0 新增领域类型：多执行器注册中心与能力声明。
+//
+// 这些字段直接对应 executors 表与 HTTP/SSE JSON 契约，禁止在其它层散落同义字符串。
+
+// 执行器在线状态（executors.status）。
+const (
+	ExecutorStatusOnline  = "online"
+	ExecutorStatusOffline = "offline"
+)
+
+// ExecutorCapabilities 声明执行器支持的能力集合。
+type ExecutorCapabilities struct {
+	AutoSession   bool `json:"auto_session"`
+	Steer         bool `json:"steer"`
+	Interrupt     bool `json:"interrupt"`
+	QuestionModal bool `json:"question_modal"`
+}
+
+// ExecutorRecord 是执行器注册中心中的一条快照。
+type ExecutorRecord struct {
+	ExecutorID   string               `json:"executor_id"`
+	DisplayName  string               `json:"display_name"`
+	Kind         string               `json:"kind"`
+	Capabilities ExecutorCapabilities `json:"capabilities"`
+	Status       string               `json:"status"` // "online" | "offline"
+	ActiveTasks  int                  `json:"active_tasks"`
+	LastSeenAt   string               `json:"last_seen_at"`
+	CreatedAt    string               `json:"created_at"`
+	UpdatedAt    string               `json:"updated_at"`
+}
+
+// IsValidExecutorStatus 判断执行器状态是否合法。
+func IsValidExecutorStatus(status string) bool {
+	return status == ExecutorStatusOnline || status == ExecutorStatusOffline
+}

@@ -185,6 +185,8 @@ func (s *Server) launchPayload(group *model.Group, task *model.Task) ([]byte, er
 		"repo_path":             group.RepoPath,
 		"worktree_path":         task.WorktreePath,
 		"branch_name":           task.BranchName,
+		"owner_architect":       group.OwnerArchitect,
+		"target_executor":       task.TargetExecutor,
 		"seq":                   task.LastSeq,
 		"effective_base_commit": effectiveBaseCommit(group, task),
 		"task_md_path":          repoTaskFilePath(group, task, taskFileName),
@@ -195,13 +197,12 @@ func (s *Server) launchPayload(group *model.Group, task *model.Task) ([]byte, er
 
 // launchTask 向 launcher 主题广播 launch_session，供桥接插件秒开同级对话。
 func (s *Server) launchTask(ctx context.Context, group *model.Group, task *model.Task) {
-	_ = ctx
 	raw, err := s.launchPayload(group, task)
 	if err != nil {
 		s.logger.Printf("encode launch_session for %s: %v", task.TaskID, err)
 		return
 	}
-	s.hub.publish(eventChannelLauncher, frame{name: "launch_session", data: raw})
+	s.launcher.RouteLaunch(ctx, task, raw)
 }
 
 // launchPrompt 是托管会话的开场指令：先认领，再只读规划送审，未获批前不得动代码。

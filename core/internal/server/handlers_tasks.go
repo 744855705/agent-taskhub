@@ -28,6 +28,8 @@ type createGroupRequest struct {
 	ImpactScope       string `json:"impact_scope"`
 	DesignDocPath     string `json:"design_doc_path"`
 	ManifestPath      string `json:"manifest_path"`
+	OwnerArchitect    string `json:"owner_architect"`
+	DefaultExecutor   string `json:"default_executor"`
 	// DispatchMode 为空时由引擎按 model.DispatchGated 建组。
 	DispatchMode string              `json:"dispatch_mode"`
 	Tasks        []createTaskRequest `json:"tasks"`
@@ -35,18 +37,19 @@ type createGroupRequest struct {
 
 // createTaskRequest 是建组时的单个任务描述。
 type createTaskRequest struct {
-	TaskID      string   `json:"task_id"`
-	Title       string   `json:"title"`
-	Notes       string   `json:"notes"`
-	Purpose     string   `json:"purpose"`
-	Goal        string   `json:"goal"`
+	TaskID           string   `json:"task_id"`
+	Title            string   `json:"title"`
+	Notes            string   `json:"notes"`
+	Purpose          string   `json:"purpose"`
+	Goal             string   `json:"goal"`
 	ImpactScope      string   `json:"impact_scope"`
 	ManualHold       bool     `json:"manual_hold"`
 	ManualHoldReason string   `json:"manual_hold_reason"`
 	TaskDir          string   `json:"task_dir"`
-	DependsOn   []string `json:"depends_on"`
-	MaxRejects  int      `json:"max_rejects"`
-	MaxReworks  int      `json:"max_reworks"`
+	TargetExecutor   string   `json:"target_executor"`
+	DependsOn        []string `json:"depends_on"`
+	MaxRejects       int      `json:"max_rejects"`
+	MaxReworks       int      `json:"max_reworks"`
 }
 
 // decodeJSON 读取并解析请求体；空体视为零值。
@@ -87,6 +90,15 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	groupID := strings.TrimSpace(req.GroupID)
+	caller := s.callerArchitect(r)
+	ownerArchitect := s.authorizer.NormalizeID(req.OwnerArchitect)
+	if caller != "" {
+		if ownerArchitect != "" && ownerArchitect != caller {
+			writeFlatError(w, http.StatusBadRequest, "bad_request", "owner_architect must match X-Taskhub-Architect")
+			return
+		}
+		ownerArchitect = caller
+	}
 	branch := strings.TrimSpace(req.IntegrationBranch)
 	if branch == "" && groupID != "" {
 		branch = "taskhub/" + groupID
@@ -112,20 +124,23 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		ImpactScope:       req.ImpactScope,
 		DesignDocPath:     strings.TrimSpace(req.DesignDocPath),
 		ManifestPath:      strings.TrimSpace(req.ManifestPath),
+		OwnerArchitect:    ownerArchitect,
+		DefaultExecutor:   strings.TrimSpace(req.DefaultExecutor),
 		DispatchMode:      strings.TrimSpace(req.DispatchMode),
 		Tasks:             make([]dag.CreateTaskInput, 0, len(req.Tasks)),
 	}
 	for _, task := range req.Tasks {
 		input.Tasks = append(input.Tasks, dag.CreateTaskInput{
-			TaskID:      strings.TrimSpace(task.TaskID),
-			Title:       task.Title,
-			Notes:       task.Notes,
+			TaskID:           strings.TrimSpace(task.TaskID),
+			Title:            task.Title,
+			Notes:            task.Notes,
 			Purpose:          task.Purpose,
 			Goal:             task.Goal,
 			ImpactScope:      task.ImpactScope,
 			ManualHold:       task.ManualHold,
 			ManualHoldReason: task.ManualHoldReason,
 			TaskDir:          task.TaskDir,
+			TargetExecutor:   task.TargetExecutor,
 			DependsOn:        task.DependsOn,
 			MaxRejects:       task.MaxRejects,
 			MaxReworks:       task.MaxReworks,
@@ -155,7 +170,7 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleListGroups 列出任务组；支持 ?repo= / ?repo_path= 与 ?status= 过滤。
+// handleListGroups 列出任务组；支持 ?repo= / ?repo_path= / ?status= / ?architect= / ?executor= 过滤。
 func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	repo := strings.TrimSpace(q.Get("repo"))
@@ -167,6 +182,46 @@ func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeErr(w, err)
 		return
+	}
+	caller := s.callerArchitect(r)
+	architectFilter := strings.TrimSpace(q.Get("architect"))
+	if caller != "" {
+		// 携带 X-Taskhub-Architect 时强制锁定自身，绝不能靠 ?architect=other 越权看别人的组。
+		architectFilter = caller
+		groups = s.authorizer.FilterGroups(caller, groups)
+	}
+	if caller == "" && architectFilter != "" {
+		normalized := s.authorizer.NormalizeID(architectFilter)
+		filtered := make([]model.Group, 0, len(groups))
+		for _, g := range groups {
+			if strings.EqualFold(strings.TrimSpace(g.OwnerArchitect), normalized) {
+				filtered = append(filtered, g)
+			}
+		}
+		groups = filtered
+	}
+	if executorFilter := strings.TrimSpace(q.Get("executor")); executorFilter != "" {
+		filtered := make([]model.Group, 0, len(groups))
+		for _, g := range groups {
+			match := strings.TrimSpace(g.DefaultExecutor) == executorFilter
+			if !match {
+				tasks, tErr := s.engine.ListTasks(r.Context(), g.GroupID, "")
+				if tErr != nil {
+					s.writeErr(w, tErr)
+					return
+				}
+				for _, task := range tasks {
+					if strings.TrimSpace(task.TargetExecutor) == executorFilter {
+						match = true
+						break
+					}
+				}
+			}
+			if match {
+				filtered = append(filtered, g)
+			}
+		}
+		groups = filtered
 	}
 	if statusFilter != "" {
 		filtered := make([]model.Group, 0, len(groups))
@@ -209,6 +264,10 @@ func (s *Server) handleUpdateGroupNotes(w http.ResponseWriter, r *http.Request) 
 	}
 	if _, hasTitle := raw["title"]; hasTitle {
 		writeError(w, http.StatusBadRequest, "bad_request", "group title is immutable; only notes can be updated")
+		return
+	}
+	if _, hasOwner := raw["owner_architect"]; hasOwner {
+		writeError(w, http.StatusBadRequest, "bad_request", "owner_architect is immutable; only notes can be updated")
 		return
 	}
 	notes := ""
@@ -433,6 +492,7 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	groupID := strings.TrimSpace(r.URL.Query().Get("group_id"))
 	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	caller := s.callerArchitect(r)
 	groups := []string{groupID}
 	if groupID == "" {
 		list, err := s.engine.ListGroups(ctx, strings.TrimSpace(r.URL.Query().Get("repo")))
@@ -440,9 +500,22 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 			s.writeErr(w, err)
 			return
 		}
+		if caller != "" {
+			list = s.authorizer.FilterGroups(caller, list)
+		}
 		groups = groups[:0]
 		for _, g := range list {
 			groups = append(groups, g.GroupID)
+		}
+	} else if caller != "" {
+		group, gErr := s.engine.GetGroup(ctx, groupID)
+		if gErr != nil {
+			s.writeErr(w, gErr)
+			return
+		}
+		if !s.authorizer.CanAccessGroup(caller, group) {
+			writeArchitectMismatch(w, group.GroupID)
+			return
 		}
 	}
 	tasks := make([]model.Task, 0)
@@ -471,6 +544,7 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLaunchLease(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		InstanceID string `json:"instance_id"`
+		ExecutorID string `json:"executor_id"`
 	}
 	if !s.readBody(w, r, &req) {
 		return
@@ -481,8 +555,15 @@ func (s *Server) handleLaunchLease(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "instance_id is required")
 		return
 	}
-	if _, err := s.engine.GetTask(r.Context(), taskID); err != nil {
+	task, err := s.engine.GetTask(r.Context(), taskID)
+	if err != nil {
 		s.writeErr(w, err)
+		return
+	}
+	requestExecutor := strings.TrimSpace(req.ExecutorID)
+	targetExecutor := strings.TrimSpace(task.TargetExecutor)
+	if requestExecutor != "" && targetExecutor != "" && requestExecutor != targetExecutor {
+		writeExecutorMismatch(w, taskID)
 		return
 	}
 	acquired, holder := s.leases.acquire(taskID, instanceID)

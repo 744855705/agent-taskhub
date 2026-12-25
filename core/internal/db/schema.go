@@ -24,6 +24,8 @@ var schema = []string{
 	manifest_path      TEXT NOT NULL DEFAULT '',
 	status             TEXT NOT NULL DEFAULT '',
 	dispatch_mode      TEXT NOT NULL DEFAULT 'gated',
+	owner_architect    TEXT NOT NULL DEFAULT '',
+	default_executor   TEXT NOT NULL DEFAULT '',
 	created_at         TEXT NOT NULL DEFAULT '',
 	updated_at         TEXT NOT NULL DEFAULT ''
 )`,
@@ -43,6 +45,7 @@ var schema = []string{
 	worktree_path        TEXT NOT NULL DEFAULT '',
 	branch_name          TEXT NOT NULL DEFAULT '',
 	executor             TEXT NOT NULL DEFAULT '',
+	target_executor      TEXT NOT NULL DEFAULT '',
 	session_id           TEXT NOT NULL DEFAULT '',
 	plan_rev             INTEGER NOT NULL DEFAULT 0,
 	approval_id          TEXT NOT NULL DEFAULT '',
@@ -158,6 +161,19 @@ var schema = []string{
 	PRIMARY KEY (task_id, question_id)
 )`,
 	`CREATE INDEX IF NOT EXISTS idx_task_questions_task ON task_questions(task_id, status)`,
+	`CREATE TABLE IF NOT EXISTS executors (
+	executor_id    TEXT PRIMARY KEY,
+	display_name   TEXT NOT NULL DEFAULT '',
+	kind           TEXT NOT NULL DEFAULT '',
+	auto_session   INTEGER NOT NULL DEFAULT 0,
+	steer          INTEGER NOT NULL DEFAULT 0,
+	interrupt      INTEGER NOT NULL DEFAULT 0,
+	question_modal INTEGER NOT NULL DEFAULT 0,
+	status         TEXT NOT NULL DEFAULT 'offline',
+	last_seen_at   TEXT NOT NULL DEFAULT '',
+	created_at     TEXT NOT NULL DEFAULT '',
+	updated_at     TEXT NOT NULL DEFAULT ''
+)`,
 }
 
 // columnMigration 描述一条「旧库补列」动作：table 为表名，column 为列名。
@@ -182,6 +198,8 @@ var columnMigrations = []columnMigration{
 	{table: "groups", column: "impact_scope", ddl: "TEXT NOT NULL DEFAULT ''"},
 	{table: "groups", column: "design_doc_path", ddl: "TEXT NOT NULL DEFAULT ''"},
 	{table: "groups", column: "manifest_path", ddl: "TEXT NOT NULL DEFAULT ''"},
+	{table: "groups", column: "owner_architect", ddl: "TEXT NOT NULL DEFAULT ''"},
+	{table: "groups", column: "default_executor", ddl: "TEXT NOT NULL DEFAULT ''"},
 	{table: "tasks", column: "notes", ddl: "TEXT NOT NULL DEFAULT ''"},
 	{table: "tasks", column: "purpose", ddl: "TEXT NOT NULL DEFAULT ''"},
 	{table: "tasks", column: "goal", ddl: "TEXT NOT NULL DEFAULT ''"},
@@ -192,4 +210,5 @@ var columnMigrations = []columnMigration{
 	{table: "tasks", column: "effective_base_commit", ddl: "TEXT NOT NULL DEFAULT ''"},
 	{table: "tasks", column: "merge_commit", ddl: "TEXT NOT NULL DEFAULT ''"},
 	{table: "tasks", column: "report_rev", ddl: "INTEGER NOT NULL DEFAULT 0"},
+	{table: "tasks", column: "target_executor", ddl: "TEXT NOT NULL DEFAULT ''"},
 }
