@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/744855705/agent-taskhub/core/internal/model"
 )
@@ -104,15 +105,30 @@ func (s *Server) handleUIEvents(w http.ResponseWriter, r *http.Request) {
 //
 // 断线重连后自动补推尚未建会话的 ready 任务，保证 DSH 重启期间的窗口不丢。
 func (s *Server) handleLauncherEvents(w http.ResponseWriter, r *http.Request) {
-	sub := s.hub.subscribe(eventChannelLauncher)
-	defer s.hub.unsubscribe(eventChannelLauncher, sub)
-	s.streamEvents(w, r, eventChannelLauncher, sub, func(ctx context.Context) (int64, error) {
-		return s.replayPendingLaunches(ctx, w)
+	executorID := strings.TrimSpace(r.URL.Query().Get("executor_id"))
+	subscription, err := s.launcher.Subscribe(r.Context(), executorID)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if unsubErr := s.launcher.Unsubscribe(cleanupCtx, subscription); unsubErr != nil {
+			s.logger.Printf("unsubscribe launcher %q: %v", executorID, unsubErr)
+		}
+	}()
+	channel := eventChannelLauncher
+	if executorID != "" {
+		channel = launcherExecutorChannel(executorID)
+	}
+	s.streamEvents(w, r, channel, subscription.sub, func(ctx context.Context) (int64, error) {
+		return s.replayPendingLaunches(ctx, w, executorID)
 	})
 }
 
-// replayPendingLaunches 补推「仍处于 ready 但尚未绑定会话」的任务。
-func (s *Server) replayPendingLaunches(ctx context.Context, w http.ResponseWriter) (int64, error) {
+// replayPendingLaunches 补推「仍处于 ready 但尚未绑定会话」的任务，并遵守 executor_id 过滤。
+func (s *Server) replayPendingLaunches(ctx context.Context, w http.ResponseWriter, executorID string) (int64, error) {
 	groups, err := s.engine.ListGroups(ctx, "")
 	if err != nil {
 		return 0, err
@@ -124,6 +140,16 @@ func (s *Server) replayPendingLaunches(ctx context.Context, w http.ResponseWrite
 		}
 		for _, task := range tasks {
 			if strings.TrimSpace(task.SessionID) != "" {
+				continue
+			}
+			target := strings.TrimSpace(task.TargetExecutor)
+			if executorID == "" {
+				// 旧版默认广播通道只接收未指定目标的兼容任务。
+				if target != "" {
+					continue
+				}
+			} else if target != "" && target != executorID {
+				// 定向执行器通道只接收自己的任务与空目标的兼容任务。
 				continue
 			}
 			// gated 门控：只补推「已派发」的任务。未派发的 ready 任务必须继续等
@@ -152,6 +178,13 @@ func (s *Server) handleEventHistory(w http.ResponseWriter, r *http.Request) {
 	groupID := strings.TrimSpace(r.URL.Query().Get("group_id"))
 	if taskID == "" && groupID == "" {
 		writeError(w, http.StatusBadRequest, "bad_request", "task_id or group_id is required")
+		return
+	}
+	if taskID != "" {
+		if !s.checkTaskAccess(w, r, taskID) {
+			return
+		}
+	} else if groupID != "" && !s.checkGroupAccess(w, r, groupID) {
 		return
 	}
 	sinceSeq, ok := parseSinceSeq(w, r)

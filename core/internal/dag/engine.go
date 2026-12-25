@@ -68,18 +68,20 @@ func NewEngine(store *db.Store) *Engine {
 
 // CreateTaskInput 描述建组时提交的单个任务。
 type CreateTaskInput struct {
-	TaskID      string
-	Title       string
-	Notes       string
-	Purpose     string
-	Goal        string
+	TaskID           string
+	Title            string
+	Notes            string
+	Purpose          string
+	Goal             string
 	ImpactScope      string
 	ManualHold       bool
 	ManualHoldReason string
 	TaskDir          string
-	DependsOn   []string
-	MaxRejects  int
-	MaxReworks  int
+	// TargetExecutor 为空时自动继承所属组的 DefaultExecutor。
+	TargetExecutor string
+	DependsOn      []string
+	MaxRejects     int
+	MaxReworks     int
 }
 
 // CreateGroupInput 描述一次建组请求。
@@ -95,6 +97,10 @@ type CreateGroupInput struct {
 	ImpactScope       string
 	DesignDocPath     string
 	ManifestPath      string
+	// OwnerArchitect 建组后锁定不可改；为空时由 HTTP 层按调用方身份回填。
+	OwnerArchitect string
+	// DefaultExecutor 是组级默认目标执行器 ID，供未显式指定 target_executor 的任务继承。
+	DefaultExecutor string
 	// DispatchMode 为空时按 model.DispatchGated 建组；非空且不是
 	// "gated"/"auto" 会被拒绝（见 CreateGroup）。
 	DispatchMode string

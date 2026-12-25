@@ -45,6 +45,7 @@ func (s *Server) handleAddTask(w http.ResponseWriter, r *http.Request) {
 		ManualHold:       req.ManualHold,
 		ManualHoldReason: req.ManualHoldReason,
 		TaskDir:          req.TaskDir,
+		TargetExecutor:   req.TargetExecutor,
 		DependsOn:        req.DependsOn,
 		MaxRejects:       req.MaxRejects,
 		MaxReworks:       req.MaxReworks,
@@ -97,6 +98,10 @@ func (s *Server) handleDispatchGroup(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, task := range tasks {
 			if strings.TrimSpace(task.SessionID) != "" {
+				continue
+			}
+			// 已经派发过（已有 worktree）的 ready 任务不重复开窗，保证 start+dispatch 幂等。
+			if strings.TrimSpace(task.WorktreePath) != "" {
 				continue
 			}
 			targets = append(targets, task.TaskID)

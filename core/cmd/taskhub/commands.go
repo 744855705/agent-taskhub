@@ -15,6 +15,7 @@ import (
 func cmdCreateGroup(args []string) int {
 	fs := newCommand("create-group")
 	file := fs.String("file", "", "任务组 JSON 文件路径")
+	executor := fs.String("executor", "", "可选：覆盖 JSON 内 default_executor")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return fail(err)
@@ -30,6 +31,16 @@ func cmdCreateGroup(args []string) int {
 	var payload map[string]any
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return fail(fmt.Errorf("parse group file %q: %w", *file, err))
+	}
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	if trimmed := strings.TrimSpace(*executor); trimmed != "" {
+		payload["default_executor"] = trimmed
+	}
+	if trimmed := strings.TrimSpace(architectOverride); trimmed != "" {
+		// 显式 --architect 覆盖 JSON 中的缺省归属；仅在未提供 flag 时保留 JSON 并由服务端校验一致性。
+		payload["owner_architect"] = trimmed
 	}
 	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/groups", payload)
 }
@@ -57,6 +68,7 @@ func cmdListGroups(args []string) int {
 	fs := newCommand("list-groups")
 	status := fs.String("status", "", "可选：staged|running|done")
 	repo := fs.String("repo", "", "可选：工作区绝对路径")
+	executor := fs.String("executor", "", "可选：按目标执行器过滤")
 	if _, err := parseArgs(fs, args); err != nil {
 		return fail(err)
 	}
@@ -66,6 +78,9 @@ func cmdListGroups(args []string) int {
 	}
 	if r := strings.TrimSpace(*repo); r != "" {
 		query = append(query, "repo="+escapePath(r))
+	}
+	if ex := strings.TrimSpace(*executor); ex != "" {
+		query = append(query, "executor="+escapePath(ex))
 	}
 	path := "/api/v1/groups"
 	if len(query) > 0 {

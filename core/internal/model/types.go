@@ -4,11 +4,11 @@ package model
 //
 // JSON tag 统一 snake_case，供 HTTP API 与 SSE 事件直接序列化。
 type Group struct {
-	GroupID           string      `json:"group_id"`
-	RepoPath          string      `json:"repo_path"`
-	BaseCommit        string      `json:"base_commit"`
-	IntegrationBranch string      `json:"integration_branch"`
-	Title             string      `json:"title"`
+	GroupID           string `json:"group_id"`
+	RepoPath          string `json:"repo_path"`
+	BaseCommit        string `json:"base_commit"`
+	IntegrationBranch string `json:"integration_branch"`
+	Title             string `json:"title"`
 	// Notes 是面向人类阅读的备注（可随时修改；Title 建组后严格只读不可改）。
 	Notes string `json:"notes"`
 	// Purpose / Goal / ImpactScope 是任务组详情页展示的三大核心元数据：
@@ -21,8 +21,12 @@ type Group struct {
 	DesignDocPath string `json:"design_doc_path"`
 	// ManifestPath 指向主仓内自包含交接文档（如 .tasks/G261225-001-<slug>/MANIFEST.md），
 	// 保证任意空白新对话无需历史上下文即可完整启动与托管该任务组。
-	ManifestPath string      `json:"manifest_path"`
-	Status       GroupStatus `json:"status"`
+	ManifestPath string `json:"manifest_path"`
+	// OwnerArchitect 是建组时锁定的发布架构师身份；建组后严格不可修改，也不提供接盘/转移入口。
+	OwnerArchitect string `json:"owner_architect"`
+	// DefaultExecutor 是组级默认目标执行器 ID；任务未显式指定 target_executor 时自动继承。
+	DefaultExecutor string      `json:"default_executor"`
+	Status          GroupStatus `json:"status"`
 	// DispatchMode 取值见 DispatchGated/DispatchAuto；旧库迁移后为 "gated"。
 	DispatchMode string `json:"dispatch_mode"`
 	CreatedAt    string `json:"created_at"`
@@ -45,25 +49,27 @@ type Task struct {
 	Status      TaskStatus `json:"status"`
 	// ManualHold 是正交于 depends_on 的人工前置闸门：为 true 时即使无前置依赖或上游已全完成，
 	// 也不会自动进入 ready，必须由人类在控制台或 CLI 显式点击「手动放行」后才解锁。
-	ManualHold       bool       `json:"manual_hold"`
-	ManualHoldReason string     `json:"manual_hold_reason"`
-	ManualReleasedAt string     `json:"manual_released_at"`
-	DependsOn        []string   `json:"depends_on"`
-	WorktreePath       string     `json:"worktree_path"`
-	BranchName         string     `json:"branch_name"`
-	Executor           string     `json:"executor"`
-	SessionID          string     `json:"session_id"`
-	PlanRev            int        `json:"plan_rev"`
-	ApprovalID         string     `json:"approval_id"`
-	ApprovedScopeJSON  string     `json:"approved_scope_json"`
-	PatchPath          string     `json:"patch_path"`
-	DeliveryReportPath string     `json:"delivery_report_path"`
-	RejectCount        int        `json:"reject_count"`
-	ReworkCount        int        `json:"rework_count"`
-	MaxRejects         int        `json:"max_rejects"`
-	MaxReworks         int        `json:"max_reworks"`
-	LastSeq            int64      `json:"last_seq"`
-	EscalationReason   string     `json:"escalation_reason"`
+	ManualHold       bool     `json:"manual_hold"`
+	ManualHoldReason string   `json:"manual_hold_reason"`
+	ManualReleasedAt string   `json:"manual_released_at"`
+	DependsOn        []string `json:"depends_on"`
+	WorktreePath     string   `json:"worktree_path"`
+	BranchName       string   `json:"branch_name"`
+	Executor         string   `json:"executor"`
+	// TargetExecutor 是任务定向路由目标执行器 ID；为空时表示历史兼容的未指定/广播任务。
+	TargetExecutor     string `json:"target_executor"`
+	SessionID          string `json:"session_id"`
+	PlanRev            int    `json:"plan_rev"`
+	ApprovalID         string `json:"approval_id"`
+	ApprovedScopeJSON  string `json:"approved_scope_json"`
+	PatchPath          string `json:"patch_path"`
+	DeliveryReportPath string `json:"delivery_report_path"`
+	RejectCount        int    `json:"reject_count"`
+	ReworkCount        int    `json:"rework_count"`
+	MaxRejects         int    `json:"max_rejects"`
+	MaxReworks         int    `json:"max_reworks"`
+	LastSeq            int64  `json:"last_seq"`
+	EscalationReason   string `json:"escalation_reason"`
 	// EffectiveBaseCommit 记录本任务实际的基线提交：链式推进时等于上游任务的
 	// merge_commit，首次派发时等于组 Base Commit，保证「从哪一版开工」可回溯。
 	EffectiveBaseCommit string `json:"effective_base_commit"`
