@@ -215,12 +215,12 @@ func eventStatus(eventType string) string {
 }
 
 // wakeStatuses 是「兜底唤醒」关心的裁决态：进入这些状态时必须确保原会话被叫醒。
+// 注意：task_cancelled 不再发送 wake_session，改由 cancel_session 强制中止运行中回合。
 var wakeStatuses = map[string]string{
 	"plan_approved":    "approved",
 	"plan_rejected":    "plan_rejected",
 	"rework_requested": "rework",
 	"task_done":        "done",
-	"task_cancelled":   "cancelled",
 }
 
 // publishNewEvents 把数据库中尚未推送的事件全部扇出到总线。
@@ -335,24 +335,56 @@ func (s *Server) publishWake(task *model.Task, status string, seq int64) {
 			task.TaskID, status, task.TaskID, seq, task.GroupID))
 }
 
-// publishWakeWithMessage 用调用方给定的正文推送 wake_session。
+// publishWakeWithMessage 用调用方给定的正文推送 wake_session（默认普通插话 steer，不强制打断当前步骤）。
 //
 // 架构师自由消息必须原样投递，不能被「状态已变为 X」的模板替换掉，
 // 因此把正文抽成参数，状态唤醒与消息投递共用同一套通道与载荷形状。
 func (s *Server) publishWakeWithMessage(task *model.Task, status string, seq int64, message string) {
+	s.publishWakeWithOptions(task, status, seq, message, false)
+}
+
+// publishWakeWithOptions 推送 wake_session；当 interrupt=true 时，要求桥接先中止执行端当前阻塞/死锁回合，再立刻注入新消息。
+func (s *Server) publishWakeWithOptions(task *model.Task, status string, seq int64, message string, interrupt bool) {
 	payload := map[string]any{
-		"task_id":    task.TaskID,
-		"group_id":   task.GroupID,
-		"session_id": task.SessionID,
-		"status":     status,
-		"seq":        seq,
-		"message":    message,
+		"task_id":     task.TaskID,
+		"group_id":    task.GroupID,
+		"session_id":  task.SessionID,
+		"status":      status,
+		"seq":         seq,
+		"message":     message,
+		"prompt_mode": "steer",
+	}
+	if interrupt {
+		payload["interrupt"] = true
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return
 	}
-	f := frame{name: "wake_session", data: raw, seq: seq}
+	// 控制帧使用 seq=0 绕过事件序号去重，避免重复 wake / 同 seq 的 cancel_session 被吞。
+	f := frame{name: "wake_session", data: raw}
+	s.hub.publish(eventChannelLauncher, f)
+	s.hub.publish(eventChannelUI, f)
+}
+
+// publishCancelSession 向桥接广播强制中止指令（纯急停或任务终止联动），不发新消息。
+func (s *Server) publishCancelSession(task *model.Task, seq int64, reason string, removeManaged bool) {
+	if task == nil || strings.TrimSpace(task.SessionID) == "" {
+		return
+	}
+	payload := map[string]any{
+		"task_id":        task.TaskID,
+		"group_id":       task.GroupID,
+		"session_id":     task.SessionID,
+		"seq":            seq,
+		"reason":         strings.TrimSpace(reason),
+		"remove_managed": removeManaged,
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	f := frame{name: "cancel_session", data: raw}
 	s.hub.publish(eventChannelLauncher, f)
 	s.hub.publish(eventChannelUI, f)
 }

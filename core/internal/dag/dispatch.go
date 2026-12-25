@@ -56,6 +56,11 @@ func (e *Engine) MarkTaskDispatched(ctx context.Context, taskID, effectiveBaseCo
 // json.Marshal 生成而不是手工拼串，保证 message 里的引号、换行与中文都能正确转义。
 // issue_ids 统一输出为字符串数组（空则 []），approved_scope_json 内嵌任务当前授权范围原文。
 func (e *Engine) RecordArchitectMessage(ctx context.Context, taskID, message, deliveryMode string, issueIDs []string) (*model.Task, int64, error) {
+	return e.RecordArchitectMessageWithOptions(ctx, taskID, message, deliveryMode, issueIDs, false)
+}
+
+// RecordArchitectMessageWithOptions 记录架构师消息，并审计是否要求强制打断执行端当前回合。
+func (e *Engine) RecordArchitectMessageWithOptions(ctx context.Context, taskID, message, deliveryMode string, issueIDs []string, interrupt bool) (*model.Task, int64, error) {
 	if strings.TrimSpace(message) == "" {
 		return nil, 0, fmt.Errorf("%w: architect message must not be empty", model.ErrInvalidTransition)
 	}
@@ -71,7 +76,7 @@ func (e *Engine) RecordArchitectMessage(ctx context.Context, taskID, message, de
 		if t.Status == model.StatusCancelled {
 			return fmt.Errorf("%w: task %s is cancelled", model.ErrInvalidTransition, taskID)
 		}
-		payload, err := architectMessagePayload(message, deliveryMode, issueIDs, t.ApprovedScopeJSON)
+		payload, err := architectMessagePayload(message, deliveryMode, issueIDs, t.ApprovedScopeJSON, interrupt)
 		if err != nil {
 			return err
 		}
@@ -99,7 +104,7 @@ func (e *Engine) RecordArchitectMessage(ctx context.Context, taskID, message, de
 //
 // approved_scope_json 内嵌的是任务当前已批准的授权范围原文；原文为空或不是合法 JSON 时
 // 退化为空对象 {}，绝不让嵌套的脏字符串把整条事件的 JSON 弄坏（下游要直接 Unmarshal）。
-func architectMessagePayload(message, deliveryMode string, issueIDs []string, approvedScopeJSON string) (string, error) {
+func architectMessagePayload(message, deliveryMode string, issueIDs []string, approvedScopeJSON string, interrupt bool) (string, error) {
 	ids := nonNilStrings(issueIDs)
 	scope := json.RawMessage("{}")
 	if trimmed := strings.TrimSpace(approvedScopeJSON); trimmed != "" && json.Valid([]byte(trimmed)) {
@@ -110,11 +115,13 @@ func architectMessagePayload(message, deliveryMode string, issueIDs []string, ap
 		DeliveryMode      string          `json:"delivery_mode"`
 		IssueIDs          []string        `json:"issue_ids"`
 		ApprovedScopeJSON json.RawMessage `json:"approved_scope_json"`
+		Interrupt         bool            `json:"interrupt,omitempty"`
 	}{
 		Message:           message,
 		DeliveryMode:      deliveryMode,
 		IssueIDs:          ids,
 		ApprovedScopeJSON: scope,
+		Interrupt:         interrupt,
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {

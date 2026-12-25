@@ -77,17 +77,19 @@ func cmdDispatch(args []string) int {
 }
 
 // cmdSend 让架构师自由发消息给执行端（正文可用 --file 从 Markdown 读入）。
+// 默认普通插话（steer，不打断当前正在执行的工具调用）；传入 --interrupt 时先强制中止当前回合再立刻发送。
 func cmdSend(args []string) int {
 	fs := newCommand("send")
 	message := fs.String("message", "", "消息正文")
 	file := fs.String("file", "", "从文件读取消息正文（Markdown）")
 	mode := fs.String("mode", "auto", "投递模式 auto|session|watch")
 	issues := fs.String("issues", "", "关联问题 ID（逗号分隔）")
+	interrupt := fs.Bool("interrupt", false, "强制打断执行端当前回合（用于死锁/卡死）后再立即注入本消息")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return fail(err)
 	}
-	if err := requirePositional(pos, 1, "taskhub send <task_id> (--message <text> | --file <md>) [--mode auto|session|watch] [--issues <csv>]"); err != nil {
+	if err := requirePositional(pos, 1, "taskhub send <task_id> (--message <text> | --file <md>) [--mode auto|session|watch] [--issues <csv>] [--interrupt]"); err != nil {
 		return fail(err)
 	}
 	normalizedMode := strings.TrimSpace(*mode)
@@ -114,6 +116,7 @@ func cmdSend(args []string) int {
 		"message":   text,
 		"mode":      normalizedMode,
 		"issue_ids": splitCSV(*issues),
+		"interrupt": *interrupt,
 	})
 }
 

@@ -33,6 +33,7 @@ func (s *Server) architectTools() []tool {
 		s.listTaskIssuesTool(),
 		s.getSessionStateTool(),
 		s.nudgeTaskTool(),
+		s.interruptTaskTool(),
 		s.listTaskQuestionsTool(),
 		s.answerQuestionTool(),
 	}

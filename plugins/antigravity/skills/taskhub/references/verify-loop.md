@@ -46,7 +46,14 @@ taskhub watch-group <GroupID> --role architect
    - 确认上游已合入集成枝、基线干净后，再调 `taskhub dispatch <GroupID>` 渐进推送下一波后置任务（单任务可用 `taskhub dispatch <GroupID> --task <TaskID>`）；
    - 活跃组需要追加后续波次任务时用 `taskhub add-task <GroupID> --file <task.json>`（或 `--task-id/--title/--task-dir/--depends-on`），追加只落库不自动开树，不要绕过门控提前开窗。
 5. **`executor_question`（托管提问直达架构师）**：收到后先查 `taskhub questions <TaskID> --role architect`（或 `taskhub task-info <TaskID> --role architect`）、`TASK.md` 与 `delivery_report.md`，常规技术问题直接 `taskhub answer <TaskID> <Q-xx> --answer "..."` 拍板，仅真正业务冲突交人工。
-6. **`session_stalled`（防停摆熔断）**：收到后调 `taskhub session-state <TaskID>` 读末条回复摘要与报错，再决定用 `taskhub send` 定向解卡、`taskhub nudge` 手动催动或转交人工；会话处于 `running` 态或执行端刚发 `task_progress` 进度里程碑时看门狗不会误抽。
+6. **`session_stalled`（防停摆与运行中死锁熔断）**：
+   - 看门狗既检测空闲停摆，也检测「持续 `running` 超过阈值（默认 15 分钟）但无任何新回复或 `taskhub progress` 进展」的疑似死锁；
+   - 收到后先调 `taskhub session-state <TaskID>` 读 `runtime_status`、`updated_at`、`last_assistant_excerpt` 与 `last_error`，**由你（架构师）自主判断使用哪一种介入模式**：
+     - **普通插话**（`taskhub send <TaskID> --message "<指令>"`）：执行器仍在正常推进（只是方向需微调或补充参数），**不要带 `--interrupt`**，让其在当前步骤自然收尾后无缝切入，不破坏正在进行的编译/测试；
+     - **强制打断再发新消息**（`taskhub send <TaskID> --message "<新指令>" --interrupt` 或 `taskhub nudge <TaskID> --interrupt --message "<新指令>"`）：当你判断执行器已在工具调用中**死锁、无限等待、卡在慢下载/挂起进程，或正沿错误方向消耗大量系统资源**必须立刻强停时，**显式带 `--interrupt`**——系统会先强行中止当前回合，再立刻把新指令送入下一轮执行；
+     - **纯强制急停**（`taskhub interrupt <TaskID> --reason "<原因>"`）：需要立刻刹停当前失控回合释放系统资源，但暂不发送下一条指令、先检查现场时使用；
+     - **终止任务**（`taskhub cancel <TaskID> --reason "<原因>"`）：彻底放弃该任务时使用，服务端会同步强停已绑定的执行端会话，防止后台残余死循环拖垮宿主机。
+   - 会话正常输出新回复或执行端定期上报 `taskhub progress` 时，看门狗不会误报死锁。
 7. **`task_manual_gate_waiting` / `task_manual_released`（人工前置闸门）**：当任务设有 `manual_hold: true` 时，严禁架构师绕过或自动放行——保持等待人类在 Web 控制台或 `taskhub release <TaskID>` 点击放行；一旦收到 `task_manual_released`（及随之触发的 `task_unlocked`），立即按正常波次纪律调用 `taskhub dispatch <GroupID> --task <TaskID>` 派发执行。
 
 ### 最终工作流规则（v1.2）

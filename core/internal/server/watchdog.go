@@ -19,6 +19,7 @@ const (
 	defaultNudgeCooldown        = 60 * time.Second
 	defaultMaxAutoNudges        = 2
 	defaultBridgeSilenceTimeout = 10 * time.Minute
+	defaultRunningStallTimeout  = 15 * time.Minute
 )
 
 // watchdogConfig 是一次看门狗循环解析后的实际参数。
@@ -28,6 +29,7 @@ type watchdogConfig struct {
 	nudgeCooldown        time.Duration
 	maxAutoNudges        int
 	bridgeSilenceTimeout time.Duration
+	runningStallTimeout  time.Duration
 }
 
 // resolveWatchdogConfig 把 Options 的 0 值按环境变量再按默认值回退。
@@ -43,6 +45,8 @@ func resolveWatchdogConfig(opts Options) watchdogConfig {
 			envPositiveInt("TASKHUB_MAX_AUTO_NUDGES"), defaultMaxAutoNudges),
 		bridgeSilenceTimeout: firstPositiveDuration(opts.BridgeSilenceTimeout,
 			envMilliseconds("TASKHUB_BRIDGE_SILENCE_MS"), defaultBridgeSilenceTimeout),
+		runningStallTimeout: firstPositiveDuration(opts.RunningStallTimeout,
+			envMilliseconds("TASKHUB_RUNNING_STALL_MS"), defaultRunningStallTimeout),
 	}
 }
 
@@ -169,6 +173,16 @@ func (s *Server) checkWatchdogState(ctx context.Context, state *model.TaskRuntim
 				return
 			}
 		}
+	}
+
+	// 运行中死锁检测：心跳仍在但长时间无任何新回复或 task_progress 进展 → 触发一次 session_stalled 告警，
+	// 交由架构师核查并决定是否用 --interrupt 强制打断，不盲目自动杀正常长编译。
+	if state.RuntimeStatus == model.RuntimeRunning && !state.StalledEmitted &&
+		elapsedAtLeast(now, state.UpdatedAt, cfg.runningStallTimeout) {
+		reason := fmt.Sprintf("会话持续 running 超过 %s 无任何新输出或进度汇报（updated_at=%s），疑似工具调用死锁/挂起；请架构师核查并酌情使用 --interrupt 强制打断",
+			cfg.runningStallTimeout, state.UpdatedAt)
+		s.stallSession(ctx, task, reason, false)
+		return
 	}
 
 	if state.RuntimeStatus != model.RuntimeIdle && state.RuntimeStatus != model.RuntimeError {

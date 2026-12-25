@@ -412,6 +412,23 @@ export async function apply(ctx, patch) {
     }
   }
 
+  async function cancelSession(sessionId) {
+    const sessionController = softService(ctx, 'sessionController', log);
+    if (!sessionController || typeof sessionController.cancel !== 'function') {
+      log.warn('[taskhub-bridge] sessionController.cancel unavailable, cannot force-abort active turn');
+      return false;
+    }
+    try {
+      const result = sessionController.cancel({ sessionId });
+      if (result && typeof result.then === 'function') await result;
+      return true;
+    } catch (err) {
+      // Cold / already-idle sessions may throw session/not-found; log and continue so follow-up prompt still delivers.
+      log.debug(`[taskhub-bridge] sessionController.cancel(${sessionId}) skipped (${describeError(err)})`);
+      return false;
+    }
+  }
+
   async function promptSession(sessionId, text, mode = 'queue') {
     const sessionController = softService(ctx, 'sessionController', log);
     if (!sessionController || typeof sessionController.prompt !== 'function') {
@@ -502,10 +519,28 @@ export async function apply(ctx, patch) {
     if (!managedSessions.has(sessionId)) {
       log.warn(`[taskhub-bridge] wake_session for ${sessionId} has no task_id; approval forwarding stays off`);
     }
+    if (payload?.interrupt === true) {
+      // Architect explicitly judged the active turn is deadlocked/stuck: force-abort the current
+      // turn first; DSH agent-loop handles wakingAfterAbort cleanly by routing prompt() to next-turn.
+      await cancelSession(sessionId);
+    }
     // Wake/architect messages must steer into the running turn at the next step boundary
     // instead of queuing behind a long-running turn; when idle, DSH steer starts a turn directly.
     const promptMode = payload?.prompt_mode === 'queue' ? 'queue' : 'steer';
     await promptSession(sessionId, message, promptMode);
+  }
+
+  async function handleCancelSession(payload) {
+    const sessionId = readString(payload?.session_id);
+    if (!sessionId) {
+      log.warn('[taskhub-bridge] cancel_session ignored: session_id missing');
+      return;
+    }
+    await cancelSession(sessionId);
+    if (payload?.remove_managed === true) {
+      managedSessions.delete(sessionId);
+      sessionStates.delete(sessionId);
+    }
   }
 
   async function handleApprovalRequest(approvalRequest, next) {
@@ -555,12 +590,19 @@ export async function apply(ctx, patch) {
       else if (field === 'data') dataLines.push(value);
     }
     if (dataLines.length === 0) return;
-    if (eventName !== 'launch_session' && eventName !== 'wake_session') return;
+    if (eventName !== 'launch_session' && eventName !== 'wake_session' && eventName !== 'cancel_session') return;
     let payload;
     try {
       payload = JSON.parse(dataLines.join('\n'));
     } catch (err) {
       log.warn(`[taskhub-bridge] ignored malformed ${eventName} payload`);
+      return;
+    }
+    if (eventName === 'cancel_session') {
+      // Preempt the serial queue so emergency stops and task cancellations abort runaway turns immediately.
+      void handleCancelSession(payload).catch((err) => {
+        log.warn(`[taskhub-bridge] cancel_session handler failed (${describeError(err)})`);
+      });
       return;
     }
     enqueue(eventName, payload);

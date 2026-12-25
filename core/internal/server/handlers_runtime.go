@@ -61,7 +61,8 @@ func (s *Server) handleGetSessionState(w http.ResponseWriter, r *http.Request) {
 // 仅 Architect 可调（执行器 Bearer 在路由 guardWithUICookie(roleArchitect) 严格 403）。
 func (s *Server) handleNudge(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Message string `json:"message"`
+		Message   string `json:"message"`
+		Interrupt bool   `json:"interrupt"`
 	}
 	if !s.readBody(w, r, &req) {
 		return
@@ -81,20 +82,57 @@ func (s *Server) handleNudge(w http.ResponseWriter, r *http.Request) {
 	if message == "" {
 		message = autoNudgeMessage(task)
 	}
-	state, seq, err := s.engine.RecordNudge(ctx, taskID, message, false)
+	state, seq, err := s.engine.RecordNudgeWithOptions(ctx, taskID, message, false, req.Interrupt)
 	if err != nil {
 		s.writeErr(w, err)
 		return
 	}
 	s.publishNewEvents(ctx)
-	s.publishWakeWithMessage(task, string(task.Status), seq, message)
+	s.publishWakeWithOptions(task, string(task.Status), seq, message, req.Interrupt)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"task_id":     taskID,
 		"session_id":  task.SessionID,
 		"nudge_count": state.NudgeCount,
+		"interrupt":   req.Interrupt,
 		"message":     message,
 		"seq":         seq,
+	})
+}
+
+// handleInterrupt 纯强制急停：只中止执行端当前卡死/死锁回合，不发新消息也不取消任务。
+func (s *Server) handleInterrupt(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if !s.readBody(w, r, &req) {
+		return
+	}
+	ctx := r.Context()
+	taskID := strings.TrimSpace(r.PathValue("id"))
+	task, err := s.engine.GetTask(ctx, taskID)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	if strings.TrimSpace(task.SessionID) == "" {
+		writeError(w, http.StatusConflict, "no_session", "task "+taskID+" has no bound session to interrupt")
+		return
+	}
+	recorded, seq, err := s.engine.RecordSessionInterrupted(ctx, taskID, req.Reason)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	s.publishNewEvents(ctx)
+	s.publishCancelSession(recorded, seq, req.Reason, false)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"task_id":    taskID,
+		"session_id": recorded.SessionID,
+		"status":     string(recorded.Status),
+		"reason":     strings.TrimSpace(req.Reason),
+		"seq":        seq,
 	})
 }
 

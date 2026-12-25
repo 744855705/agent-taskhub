@@ -37,7 +37,7 @@ function createMockHost(options = {}) {
   const disposers = [];
   const sessions = new Map();
   const logs = [];
-  const state = { createdSessions: [], prompts: [], presetSets: [], titles: [], workspaceCreates: [] };
+  const state = { createdSessions: [], prompts: [], cancels: [], callOrder: [], presetSets: [], titles: [], workspaceCreates: [] };
   const listedWorkspaces = Array.isArray(options.workspaces) ? options.workspaces : null;
 
   const services = {
@@ -55,8 +55,17 @@ function createMockHost(options = {}) {
         state.createdSessions.push({ sessionId, workspaceId });
         return { sessionId };
       },
+      ...(options.omitCancel ? {} : {
+        cancel(request) {
+          state.cancels.push(request);
+          state.callOrder.push({ op: 'cancel', sessionId: request.sessionId });
+          if (typeof options.onCancel === 'function') return options.onCancel(request);
+          return { accepted: true };
+        },
+      }),
       async prompt(request) {
         state.prompts.push(request);
+        state.callOrder.push({ op: 'prompt', sessionId: request.sessionId, mode: request.mode });
       },
     },
     sessions: {
@@ -1004,4 +1013,122 @@ test('wake_session delivers architect adjustments via mode=steer so running turn
   assert.ok(await waitFor(() => host.state.prompts.length === 1, { timeout: 3000 }));
   assert.equal(host.state.prompts[0].sessionId, 'sess-running-1');
   assert.equal(host.state.prompts[0].mode, 'steer', 'wake_session must use mode=steer for immediate interjection');
+  assert.equal(host.state.cancels.length, 0, 'ordinary steer wake_session must NOT call cancel()');
+});
+
+test('wake_session with interrupt=true cancels active turn strictly before prompting, and tolerates cold cancel error', async (t) => {
+  const dir = tempTokenDir(t);
+  const tokenPath = writeToken(dir);
+  const live = new Set();
+  const server = await createServer((req, res) => {
+    if (req.url.startsWith('/api/v1/events/launcher')) {
+      writeSseHead(res);
+      live.add(res);
+      req.on('close', () => live.delete(res));
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/api/v1/tasks') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, tasks: [] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end('{}');
+  });
+  t.after(() => server.close());
+
+  const host = createMockHost();
+  await mountBridge(t, host.ctx, { serverUrl: server.baseUrl, tokenPath, reconnectBaseMs: 10, reconnectMaxMs: 20 });
+  assert.ok(await waitFor(() => live.size === 1, { timeout: 3000 }));
+
+  for (const res of live) {
+    writeSseEvent(res, 'wake_session', {
+      task_id: 'G261226-001-T01',
+      session_id: 'sess-deadlocked-1',
+      interrupt: true,
+      prompt_mode: 'steer',
+      message: '[Architect 强制打断指示] 立刻中止死锁命令并改用单线程构建',
+    });
+  }
+  assert.ok(await waitFor(() => host.state.prompts.length === 1, { timeout: 3000 }));
+  assert.equal(host.state.cancels.length, 1);
+  assert.deepEqual(host.state.callOrder.slice(0, 2), [
+    { op: 'cancel', sessionId: 'sess-deadlocked-1' },
+    { op: 'prompt', sessionId: 'sess-deadlocked-1', mode: 'steer' },
+  ]);
+  await host.ctx.dispose();
+  assert.ok(await waitFor(() => live.size === 0, { timeout: 2000 }), 'first stream must close before mounting coldHost');
+
+  // Even if cancel() throws session/not-found (cold/idle session), prompt must still be delivered.
+  const coldHost = createMockHost({
+    onCancel() {
+      throw new Error('session/not-found');
+    },
+  });
+  await mountBridge(t, coldHost.ctx, { serverUrl: server.baseUrl, tokenPath, reconnectBaseMs: 10, reconnectMaxMs: 20 });
+  assert.ok(await waitFor(() => live.size === 1, { timeout: 3000 }));
+  for (const res of live) {
+    writeSseEvent(res, 'wake_session', {
+      task_id: 'G261226-001-T02',
+      session_id: 'sess-cold-1',
+      interrupt: true,
+      message: 'cold interrupt still prompts',
+    });
+  }
+  assert.ok(await waitFor(() => coldHost.state.prompts.length === 1, { timeout: 3000 }));
+  assert.equal(coldHost.state.cancels.length, 1);
+  assert.equal(coldHost.state.prompts[0].sessionId, 'sess-cold-1');
+});
+
+test('cancel_session immediately aborts active turn without prompting and detaches when remove_managed=true', async (t) => {
+  const dir = tempTokenDir(t);
+  const tokenPath = writeToken(dir);
+  const live = new Set();
+  const stateReports = [];
+  const server = await createServer(async (req, res) => {
+    if (req.url.startsWith('/api/v1/events/launcher')) {
+      writeSseHead(res);
+      live.add(res);
+      req.on('close', () => live.delete(res));
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/api/v1/tasks') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, tasks: [{ task_id: 'G261226-002-T01', status: 'in_progress', session_id: 'sess-runaway' }] }));
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/api/v1/tasks/G261226-002-T01/session-state') {
+      stateReports.push(await readBody(req));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    res.writeHead(404);
+    res.end('{}');
+  });
+  t.after(() => server.close());
+
+  const host = createMockHost();
+  await mountBridge(t, host.ctx, { serverUrl: server.baseUrl, tokenPath, heartbeatMs: 40, reconnectBaseMs: 10, reconnectMaxMs: 20 });
+  assert.ok(await waitFor(() => live.size === 1, { timeout: 3000 }));
+  await delay(40);
+
+  host.ctx.emit('agent/status', { agent: { id: 'sess-runaway' }, status: 'running' });
+  assert.ok(await waitFor(() => stateReports.length >= 1, { timeout: 2000 }));
+
+  for (const res of live) {
+    writeSseEvent(res, 'cancel_session', {
+      task_id: 'G261226-002-T01',
+      session_id: 'sess-runaway',
+      reason: 'task cancelled',
+      remove_managed: true,
+    });
+  }
+  assert.ok(await waitFor(() => host.state.cancels.length === 1, { timeout: 3000 }));
+  assert.equal(host.state.cancels[0].sessionId, 'sess-runaway');
+  assert.equal(host.state.prompts.length, 0, 'cancel_session must NOT prompt the session');
+
+  const countAfterCancel = stateReports.length;
+  await delay(120);
+  assert.equal(stateReports.length, countAfterCancel, 'remove_managed=true must stop heartbeats immediately');
 });

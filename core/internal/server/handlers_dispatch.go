@@ -163,13 +163,16 @@ func (s *Server) dispatchTasks(ctx context.Context, w http.ResponseWriter, group
 
 // handleArchitectMessage 让架构师在执行期自由发消息给执行端（消息本身不改任务状态）。
 //
-// 三种投递模式：session 强制队列注入用户对话；watch 只走 task SSE；auto 优先唤醒活跃
+// 三种投递模式：session 强制推送执行端会话；watch 只走 task SSE；auto 优先唤醒活跃
 // watch，无观察者时才直推已绑定会话。
+// 当 interrupt=true 时，明确表示「先强制打断执行端当前死锁/卡死步骤，再立即注入本消息」，
+// 此时必须具备已绑定会话并强制经由 session 通道送达桥接触发 cancel + prompt。
 func (s *Server) handleArchitectMessage(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Message  string   `json:"message"`
-		Mode     string   `json:"mode"`
-		IssueIDs []string `json:"issue_ids"`
+		Message   string   `json:"message"`
+		Mode      string   `json:"mode"`
+		IssueIDs  []string `json:"issue_ids"`
+		Interrupt bool     `json:"interrupt"`
 	}
 	if !s.readBody(w, r, &req) {
 		return
@@ -189,6 +192,10 @@ func (s *Server) handleArchitectMessage(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "bad_request", "mode must be auto, session or watch")
 		return
 	}
+	if req.Interrupt && mode == messageModeWatch {
+		writeError(w, http.StatusBadRequest, "bad_request", "interrupt requires session delivery and cannot be used with mode=watch")
+		return
+	}
 	ctx := r.Context()
 	taskID := strings.TrimSpace(r.PathValue("id"))
 	task, err := s.engine.GetTask(ctx, taskID)
@@ -196,34 +203,34 @@ func (s *Server) handleArchitectMessage(w http.ResponseWriter, r *http.Request) 
 		s.writeErr(w, err)
 		return
 	}
-	if mode == messageModeSession && strings.TrimSpace(task.SessionID) == "" {
+	if (mode == messageModeSession || req.Interrupt) && strings.TrimSpace(task.SessionID) == "" {
 		writeError(w, http.StatusConflict, "no_session",
-			"task "+taskID+" has no bound session for mode=session")
+			"task "+taskID+" has no bound session for session/interrupt delivery")
 		return
 	}
 	issueIDs := trimNonEmpty(req.IssueIDs)
 	// 观察者在投递前采样：事件扇出后 watch 会立即以 rc=0 退出并摘除观察者，
 	// 事后判定会把 auto 误判成 session 直推，造成同一消息双投递。
 	watchActive := s.hub.watcherCount(taskID) > 0 || s.hasActiveObserver(ctx, taskID)
-	delivered := architectDeliveryText(task, issueIDs, message)
-	recorded, seq, err := s.engine.RecordArchitectMessage(ctx, taskID, delivered, mode, issueIDs)
+	delivered := architectDeliveryText(task, issueIDs, message, req.Interrupt)
+	recorded, seq, err := s.engine.RecordArchitectMessageWithOptions(ctx, taskID, delivered, mode, issueIDs, req.Interrupt)
 	if err != nil {
 		s.writeErr(w, err)
 		return
 	}
 	s.publishNewEvents(ctx)
 	channel := deliveryChannelEventOnly
-	switch mode {
-	case messageModeSession:
-		s.publishWakeWithMessage(recorded, eventTypeArchitectMessage, seq, delivered)
+	switch {
+	case req.Interrupt || mode == messageModeSession:
+		s.publishWakeWithOptions(recorded, eventTypeArchitectMessage, seq, delivered, req.Interrupt)
 		channel = deliveryChannelSession
-	case messageModeWatch:
+	case mode == messageModeWatch:
 		channel = deliveryChannelWatch
 	default:
 		if watchActive {
 			channel = deliveryChannelWatch
 		} else if strings.TrimSpace(recorded.SessionID) != "" {
-			s.publishWakeWithMessage(recorded, eventTypeArchitectMessage, seq, delivered)
+			s.publishWakeWithOptions(recorded, eventTypeArchitectMessage, seq, delivered, false)
 			channel = deliveryChannelSession
 		}
 	}
@@ -234,6 +241,7 @@ func (s *Server) handleArchitectMessage(w http.ResponseWriter, r *http.Request) 
 		"delivery_channel": channel,
 		"session_id":       recorded.SessionID,
 		"issue_ids":        issueIDs,
+		"interrupt":        req.Interrupt,
 		"message":          delivered,
 	})
 }
@@ -242,9 +250,13 @@ func (s *Server) handleArchitectMessage(w http.ResponseWriter, r *http.Request) 
 //
 // 授权边界必须显式写出已批准的施工范围，否则执行端无法判断「哪些改动无需重新送审」，
 // 容易要么擅自扩面、要么把清单内的小修也停下来重走闸门。
-func architectDeliveryText(task *model.Task, issueIDs []string, message string) string {
+func architectDeliveryText(task *model.Task, issueIDs []string, message string, interrupt bool) string {
 	var b strings.Builder
-	b.WriteString("[Architect 指示｜" + task.TaskID + "]")
+	if interrupt {
+		b.WriteString("[Architect 强制打断指示｜" + task.TaskID + "]")
+	} else {
+		b.WriteString("[Architect 指示｜" + task.TaskID + "]")
+	}
 	if len(issueIDs) > 0 {
 		b.WriteString(" 关联问题: " + strings.Join(issueIDs, ", "))
 	}

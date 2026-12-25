@@ -48,11 +48,12 @@ const (
 	eventSessionStalled      = "session_stalled"
 	eventExecutorQuestion    = "executor_question"
 	eventQuestionAnswered    = "question_answered"
-	// v1.4 新增事件：人工前置闸门（手动 Block、手动放行、上游已就绪等待人工放行）与轻量进度汇报。
+	// v1.4 新增事件：人工前置闸门（手动 Block、手动放行、上游已就绪等待人工放行）、轻量进度汇报与强制急停。
 	eventTaskManualHeld        = "task_manual_held"
 	eventTaskManualReleased    = "task_manual_released"
 	eventTaskManualGateWaiting = "task_manual_gate_waiting"
 	eventTaskProgress          = "task_progress"
+	eventSessionInterrupted    = "session_interrupted"
 )
 
 // Engine 是 DAG 状态机的唯一入口；零值不可用，必须经 NewEngine 构造。

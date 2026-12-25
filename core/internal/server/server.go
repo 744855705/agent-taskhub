@@ -58,6 +58,7 @@ type Options struct {
 	NudgeCooldown        time.Duration
 	MaxAutoNudges        int
 	BridgeSilenceTimeout time.Duration
+	RunningStallTimeout  time.Duration
 }
 
 // Server 持有一次守护进程运行期的全部组件。
@@ -269,6 +270,7 @@ func (s *Server) routes() {
 	mux.HandleFunc("POST /api/v1/tasks/{id}/session-state", s.guard(roleAny, s.handlePostSessionState))
 	mux.HandleFunc("GET /api/v1/tasks/{id}/session-state", s.guardWithUICookie(roleAny, s.handleGetSessionState))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/nudge", s.guardWithUICookie(roleArchitect, s.handleNudge))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/interrupt", s.guardWithUICookie(roleArchitect, s.handleInterrupt))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/questions", s.guard(roleAny, s.handleCreateQuestion))
 	mux.HandleFunc("GET /api/v1/tasks/{id}/questions", s.guardWithUICookie(roleAny, s.handleListQuestions))
 	mux.HandleFunc("GET /api/v1/tasks/{id}/questions/{qid}", s.guardWithUICookie(roleAny, s.handleGetQuestion))

@@ -808,6 +808,9 @@ func (s *Server) handleResolveEscalation(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.publishNewEvents(ctx)
+	if task.Status == model.StatusCancelled {
+		s.publishCancelSession(task, seq, req.Reason, true)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
 		"task_id": taskID,
@@ -817,7 +820,7 @@ func (s *Server) handleResolveEscalation(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-// handleCancel 终止任务；下游 blocked 任务保持 blocked。
+// handleCancel 终止任务；下游 blocked 任务保持 blocked，并同步强停已绑定的执行端会话防资源泄漏。
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Reason string `json:"reason"`
@@ -833,6 +836,7 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.publishNewEvents(ctx)
+	s.publishCancelSession(task, seq, req.Reason, true)
 	s.notifyEvent(ctx, notify.EventEscalated, task.GroupID, taskID, "任务已人工终止", req.Reason)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,

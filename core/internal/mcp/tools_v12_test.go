@@ -10,7 +10,7 @@ func TestArchitectRoleExposesV12Tools(t *testing.T) {
 		map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": map[string]any{}},
 	)
 	names := toolsOf(t, responses)
-	for _, expected := range []string{"get_session_state", "nudge_task", "list_task_questions", "answer_question"} {
+	for _, expected := range []string{"get_session_state", "nudge_task", "interrupt_task", "list_task_questions", "answer_question"} {
 		if !names[expected] {
 			t.Fatalf("architect role missing v1.2 tool %q: %v", expected, names)
 		}
@@ -30,7 +30,7 @@ func TestExecutorRoleV12Isolation(t *testing.T) {
 		}
 	}
 	for _, forbidden := range []string{
-		"answer_question", "nudge_task", "get_session_state",
+		"answer_question", "nudge_task", "interrupt_task", "get_session_state",
 		"approve_plan", "reject_plan", "approve_delivery", "request_rework", "resolve_escalation",
 	} {
 		if names[forbidden] {
@@ -41,7 +41,7 @@ func TestExecutorRoleV12Isolation(t *testing.T) {
 
 // TestExecutorCannotCallForbiddenV12Tools 校验协议层双保险：未注册工具必须报 JSON-RPC 错误。
 func TestExecutorCannotCallForbiddenV12Tools(t *testing.T) {
-	for _, toolName := range []string{"answer_question", "nudge_task", "get_session_state"} {
+	for _, toolName := range []string{"answer_question", "nudge_task", "interrupt_task", "get_session_state"} {
 		responses := execute(t, RoleExecutor,
 			map[string]any{
 				"jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -63,6 +63,7 @@ func TestV12ToolArgumentValidation(t *testing.T) {
 	}{
 		{RoleExecutor, "ask_question", map[string]any{"task_id": "G003-T01"}},
 		{RoleArchitect, "nudge_task", map[string]any{}},
+		{RoleArchitect, "interrupt_task", map[string]any{}},
 		{RoleArchitect, "answer_question", map[string]any{"task_id": "G003-T01"}},
 		{RoleExecutor, "list_task_questions", map[string]any{}},
 	}

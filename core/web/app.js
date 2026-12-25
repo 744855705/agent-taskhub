@@ -9,7 +9,7 @@
     "verify_submitted", "rework_requested", "merge_started", "merge_reverted", "task_done",
     "task_escalated", "task_cancelled", "wake_session", "launch_session",
     "task_added", "task_dispatched", "architect_message", "issue_recorded", "issue_updated",
-    "session_state_updated", "session_nudged", "session_stalled", "executor_question", "question_answered"
+    "session_state_updated", "session_nudged", "session_stalled", "session_interrupted", "executor_question", "question_answered"
   ];
   var STATUS_LABELS = {
     staged: "已登记", blocked: "阻塞", ready: "就绪", planning: "规划中",
@@ -1690,11 +1690,17 @@
         <span>投递模式${sessionBound ? "" : "（当前任务未绑定会话，session 模式不可用）"}</span>
         <select id="detail-message-mode">${options}</select>
       </label>
+      <label class="form-row checkbox-row" for="detail-message-interrupt">
+        <span>
+          <input id="detail-message-interrupt" type="checkbox"${sessionBound ? "" : " disabled"}>
+          ⚡ 强制打断当前执行再发送（先中止死锁/卡死的当前步骤，再立即注入本消息；不勾则为普通插话）
+        </span>
+      </label>
       <div id="detail-message-status" class="notice hidden" role="status"></div>
       <div class="form-actions">
         <button id="detail-message-send" class="btn btn-primary" type="button">发送给执行会话</button>
       </div>
-      <p class="hint">消息不改变任务状态；执行端按「仅已批准清单内可直接改、清单外新文件先 submit-plan 补申」的边界处理。</p>`;
+      <p class="hint">普通插话等待当前工具调用自然结束后切入；勾选「强制打断」会先强停当前阻塞回合再开启新回合。消息不改变任务状态。</p>`;
   }
 
   function renderIssueSection(task, issues) {
@@ -1790,6 +1796,8 @@
       </div>
       <div class="form-actions">
         <button class="btn btn-warning" type="button" data-runtime-action="nudge"${canNudge ? "" : " disabled"}>手动抽一下（Nudge）</button>
+        <button class="btn btn-danger" type="button" data-runtime-action="nudge-interrupt"${canNudge ? "" : " disabled"}>⚡ 强制打断并抽动</button>
+        <button class="btn btn-danger" type="button" data-runtime-action="interrupt"${canNudge ? "" : " disabled"}>⏹ 强制停止当前回合</button>
       </div>
       ${terminal ? '<p class="hint">任务已进入终态，无需再抽动；若上方显示「收尾归档中」，说明执行端正在回填收尾日志，片刻后自动结束。</p>' : (bound ? "" : '<p class="hint">当前任务尚未绑定会话，无法执行 Nudge。</p>')}
     `;
@@ -1887,23 +1895,26 @@
     if (!taskId) { return; }
     var textarea = byId("detail-message-text");
     var modeSelect = byId("detail-message-mode");
+    var interruptEl = byId("detail-message-interrupt");
     var text = textarea ? textarea.value.trim() : "";
     if (!text) {
       showToast("消息正文不能为空", "error");
       return;
     }
     var mode = modeSelect ? modeSelect.value : "auto";
+    var interrupt = !!(interruptEl && interruptEl.checked);
     if (state.messageBusy) { return; }
     state.messageBusy = true;
     setBusy(button, true);
     try {
       var result = await api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/message", {
         method: "POST",
-        body: { message: text, mode: mode }
+        body: { message: text, mode: mode, interrupt: interrupt }
       });
       var channel = result && result.delivery_channel ? result.delivery_channel : "unknown";
-      showToast("消息已发送（投递通道：" + channel + "）", "ok");
+      showToast((interrupt ? "⚡ 已强制打断并发送消息" : "消息已发送") + "（投递通道：" + channel + "）", "ok");
       if (textarea) { textarea.value = ""; }
+      if (interruptEl) { interruptEl.checked = false; }
       await Promise.all([loadBoard(), refreshDrawer(taskId, true)]);
     } catch (err) {
       showToast("发送消息失败：" + err.message, "error");
@@ -1972,7 +1983,7 @@
     }
   }
 
-  async function nudgeTask(button) {
+  async function nudgeTask(button, interrupt) {
     var taskId = state.selectedTaskId;
     if (!taskId || state.nudgeBusy) { return; }
     state.nudgeBusy = true;
@@ -1980,13 +1991,33 @@
     try {
       var result = await api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/nudge", {
         method: "POST",
-        body: {}
+        body: interrupt ? { interrupt: true } : {}
       });
       var count = result && result.nudge_count != null ? result.nudge_count : "?";
-      showToast("已手动抽动（已抽 " + count + "/2）", "ok");
+      showToast((interrupt ? "⚡ 已强制打断并抽动" : "已手动抽动") + "（已抽 " + count + "/2）", "ok");
       await Promise.all([loadBoard(), refreshDrawer(taskId, true)]);
     } catch (err) {
-      showToast("手动抽动失败：" + err.message, "error");
+      showToast((interrupt ? "强制打断并抽动失败：" : "手动抽动失败：") + err.message, "error");
+    } finally {
+      state.nudgeBusy = false;
+      setBusy(button, false);
+    }
+  }
+
+  async function interruptTask(button) {
+    var taskId = state.selectedTaskId;
+    if (!taskId || state.nudgeBusy) { return; }
+    state.nudgeBusy = true;
+    setBusy(button, true);
+    try {
+      await api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/interrupt", {
+        method: "POST",
+        body: { reason: "控制台手动强制停止当前执行回合" }
+      });
+      showToast("⏹ 已下发强制急停，正在中止当前执行回合", "ok");
+      await Promise.all([loadBoard(), refreshDrawer(taskId, true)]);
+    } catch (err) {
+      showToast("强制急停失败：" + err.message, "error");
     } finally {
       state.nudgeBusy = false;
       setBusy(button, false);
@@ -2054,8 +2085,9 @@
       // 会被淹没在折叠的 payload 里。
       var msgBody = "";
       var msgIssueIds = [];
+      var rawPayload = ev.payload && typeof ev.payload === "object" ? ev.payload : {};
+      var isInterrupt = rawPayload.interrupt === true || rawPayload.interrupt === "true";
       if (isArchitectMessage) {
-        var rawPayload = ev.payload && typeof ev.payload === "object" ? ev.payload : {};
         msgBody = String(ev.message || rawPayload.message || "");
         msgIssueIds = Array.isArray(ev.issue_ids) ? ev.issue_ids :
           (Array.isArray(rawPayload.issue_ids) ? rawPayload.issue_ids : []);
@@ -2064,13 +2096,18 @@
               return `<span class="chip">${escapeHtml(id)}</span>`;
             }).join("")}</div>`
           : "";
-        msgBody = `<div class="architect-message">${escapeHtml(msgBody || "（空消息）")}</div>${issueHtml}`;
+        var interruptBadge = isInterrupt ? `<span class="chip">⚡ 强制打断</span> ` : "";
+        msgBody = `<div class="architect-message">${interruptBadge}${escapeHtml(msgBody || "（空消息）")}</div>${issueHtml}`;
       } else if (eventType === "task_progress") {
-        var progPayload = ev.payload && typeof ev.payload === "object" ? ev.payload : {};
-        var progMsg = String(progPayload.message || "");
+        var progMsg = String(rawPayload.message || "");
         if (progMsg) {
           msgBody = `<div class="progress-message">📍 进度汇报：${escapeHtml(progMsg)}</div>`;
         }
+      } else if (eventType === "session_interrupted") {
+        var intReason = String(rawPayload.reason || "已强制停止当前回合");
+        msgBody = `<div class="progress-message">⏹ 强制急停：${escapeHtml(intReason)}</div>`;
+      } else if (eventType === "session_nudged" && isInterrupt) {
+        msgBody = `<div class="progress-message">⚡ 强制打断并抽动：${escapeHtml(String(rawPayload.message || ""))}</div>`;
       }
       return `<li class="timeline-item">
         <span class="timeline-dot status-${cls}"></span>
@@ -2913,7 +2950,11 @@
     });
     byId("detail-runtime").addEventListener("click", function (event) {
       var nudgeBtn = event.target.closest("button[data-runtime-action='nudge']");
-      if (nudgeBtn) { void nudgeTask(nudgeBtn); }
+      if (nudgeBtn) { void nudgeTask(nudgeBtn, false); return; }
+      var nudgeIntBtn = event.target.closest("button[data-runtime-action='nudge-interrupt']");
+      if (nudgeIntBtn) { void nudgeTask(nudgeIntBtn, true); return; }
+      var intBtn = event.target.closest("button[data-runtime-action='interrupt']");
+      if (intBtn) { void interruptTask(intBtn); }
     });
     byId("detail-questions").addEventListener("click", function (event) {
       var answerBtn = event.target.closest("button[data-question-action='answer']");

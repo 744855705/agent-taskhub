@@ -85,19 +85,24 @@ func (s *Server) dispatchTasksTool() tool {
 func (s *Server) sendTaskMessageTool() tool {
 	return tool{
 		Name:        "send_task_message",
-		Description: "【Architect 特权】给执行端自由发消息（不改任务状态）；mode 决定走 watch 唤醒还是会话直推。",
+		Description: "【Architect 特权】给执行端自由发消息（不改任务状态）；默认普通插话（steer，等当前步骤自然收尾切入），设置 interrupt=true 时先强制中止执行端当前阻塞/死锁回合再立即注入本消息。",
 		InputSchema: jsonObject(map[string]any{
 			"task_id":   strProp("任务 ID"),
 			"message":   strProp("消息正文（会附带当前授权边界提醒）"),
 			"mode":      strProp("可选：auto（默认）| session | watch"),
 			"issue_ids": arrayProp("可选：关联问题 ID，例如 [\"ISS-01\"]"),
+			"interrupt": map[string]any{
+				"type":        "boolean",
+				"description": "可选：默认 false（普通插话，不中断当前工具调用）；仅当判断执行端已死锁/无限等待/走偏必须立刻强停时设为 true，先取消当前回合再发送。",
+			},
 		}, "task_id", "message"),
 		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
 			var in struct {
-				TaskID   string   `json:"task_id"`
-				Message  string   `json:"message"`
-				Mode     string   `json:"mode"`
-				IssueIDs []string `json:"issue_ids"`
+				TaskID    string   `json:"task_id"`
+				Message   string   `json:"message"`
+				Mode      string   `json:"mode"`
+				IssueIDs  []string `json:"issue_ids"`
+				Interrupt bool     `json:"interrupt"`
 			}
 			if err := decodeArgs(args, &in); err != nil {
 				return nil, err
@@ -112,6 +117,7 @@ func (s *Server) sendTaskMessageTool() tool {
 				"message":   in.Message,
 				"mode":      in.Mode,
 				"issue_ids": in.IssueIDs,
+				"interrupt": in.Interrupt,
 			})
 		},
 	}

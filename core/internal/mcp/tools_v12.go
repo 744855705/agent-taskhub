@@ -32,15 +32,20 @@ func (s *Server) getSessionStateTool() tool {
 func (s *Server) nudgeTaskTool() tool {
 	return tool{
 		Name:        "nudge_task",
-		Description: "【Architect 特权】手动抽一下任务会话；message 留空时按任务状态生成精准催动语。",
+		Description: "【Architect 特权】手动抽一下任务会话；message 留空时按任务状态生成精准催动语；interrupt=true 时先强制中止死锁/卡死回合再发送。",
 		InputSchema: jsonObject(map[string]any{
 			"task_id": strProp("任务 ID"),
 			"message": strProp("可选：自定义催动语"),
+			"interrupt": map[string]any{
+				"type":        "boolean",
+				"description": "可选：默认 false（普通抽动）；当执行端在工具调用中死锁/无限等待时设为 true，先取消当前回合再发送。",
+			},
 		}, "task_id"),
 		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
 			var in struct {
-				TaskID  string `json:"task_id"`
-				Message string `json:"message"`
+				TaskID    string `json:"task_id"`
+				Message   string `json:"message"`
+				Interrupt bool   `json:"interrupt"`
 			}
 			if err := decodeArgs(args, &in); err != nil {
 				return nil, err
@@ -49,7 +54,34 @@ func (s *Server) nudgeTaskTool() tool {
 				return nil, err
 			}
 			return s.call(ctx, "POST", "/api/v1/tasks/"+pathEscape(in.TaskID)+"/nudge", map[string]any{
-				"message": strings.TrimSpace(in.Message),
+				"message":   strings.TrimSpace(in.Message),
+				"interrupt": in.Interrupt,
+			})
+		},
+	}
+}
+
+func (s *Server) interruptTaskTool() tool {
+	return tool{
+		Name:        "interrupt_task",
+		Description: "【Architect 特权】纯强制急停：立即中止执行端当前卡死/死锁回合，不发新消息也不取消任务。",
+		InputSchema: jsonObject(map[string]any{
+			"task_id": strProp("任务 ID"),
+			"reason":  strProp("可选：急停原因（记入审计事件）"),
+		}, "task_id"),
+		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
+			var in struct {
+				TaskID string `json:"task_id"`
+				Reason string `json:"reason"`
+			}
+			if err := decodeArgs(args, &in); err != nil {
+				return nil, err
+			}
+			if err := s.requiredString("task_id", in.TaskID); err != nil {
+				return nil, err
+			}
+			return s.call(ctx, "POST", "/api/v1/tasks/"+pathEscape(in.TaskID)+"/interrupt", map[string]any{
+				"reason": strings.TrimSpace(in.Reason),
 			})
 		},
 	}

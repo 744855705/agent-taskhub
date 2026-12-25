@@ -129,19 +129,41 @@ func (e *Engine) UpdateRuntimeState(ctx context.Context, taskID, sessionID, runt
 		if bound := strings.TrimSpace(t.SessionID); bound != "" && sessionID != bound {
 			return fmt.Errorf("%w: session %q does not match bound session of task %s", model.ErrInvalidTransition, sessionID, taskID)
 		}
+		isNew := false
 		state, err := getRuntimeStateTx(ctx, tx, taskID)
 		if err != nil {
 			if !errors.Is(err, model.ErrNotFound) {
 				return err
 			}
+			isNew = true
 			state = &model.TaskRuntimeState{TaskID: taskID, SessionID: sessionID, RuntimeStatus: model.RuntimeUnknown}
 		}
 		if state.SessionID == "" {
 			state.SessionID = firstNonEmptyValue(sessionID, t.SessionID)
 		}
 		now := model.Now()
+		trimmedPending := strings.TrimSpace(pendingInput)
+		// 纯保活心跳（持续 running 且摘要/错误/pending 均无变化）：只刷新 last_heartbeat_at，
+		// 保留 updated_at 记录最后一次真实进展时间，使看门狗能识别工具调用死锁，且不反复刷屏事件。
+		identicalRunningHeartbeat := !isNew &&
+			state.RuntimeStatus == model.RuntimeRunning &&
+			runtimeStatus == model.RuntimeRunning &&
+			state.PendingInput == trimmedPending &&
+			state.LastAssistantExcerpt == excerpt &&
+			state.LastError == lastError
+		if identicalRunningHeartbeat {
+			state.LastHeartbeatAt = now
+			if state.UpdatedAt == "" {
+				state.UpdatedAt = now
+			}
+			if err := upsertRuntimeStateTx(ctx, tx, *state); err != nil {
+				return err
+			}
+			out = state
+			return nil
+		}
 		state.RuntimeStatus = runtimeStatus
-		state.PendingInput = strings.TrimSpace(pendingInput)
+		state.PendingInput = trimmedPending
 		state.LastAssistantExcerpt = excerpt
 		state.LastError = lastError
 		switch runtimeStatus {
@@ -211,6 +233,11 @@ func (e *Engine) GetRuntimeState(ctx context.Context, taskID string) (*model.Tas
 
 // RecordNudge 记录一次抽动（自动或架构师手动）：nudge_count++ 并追加 session_nudged 事件。
 func (e *Engine) RecordNudge(ctx context.Context, taskID, message string, automatic bool) (*model.TaskRuntimeState, int64, error) {
+	return e.RecordNudgeWithOptions(ctx, taskID, message, automatic, false)
+}
+
+// RecordNudgeWithOptions 记录抽动，并标记是否携带强制打断（interrupt=true）。
+func (e *Engine) RecordNudgeWithOptions(ctx context.Context, taskID, message string, automatic, interrupt bool) (*model.TaskRuntimeState, int64, error) {
 	if err := e.ready(); err != nil {
 		return nil, 0, err
 	}
@@ -244,11 +271,15 @@ func (e *Engine) RecordNudge(ctx context.Context, taskID, message string, automa
 		if automatic {
 			actor = "system"
 		}
-		s, err := appendEventTx(ctx, tx, t.GroupID, t.TaskID, eventSessionNudged, eventPayload(
+		kv := []string{
 			"message", message,
 			"nudge_count", strconv.Itoa(state.NudgeCount),
 			"automatic", strconv.FormatBool(automatic),
-		), actor)
+		}
+		if interrupt {
+			kv = append(kv, "interrupt", "true")
+		}
+		s, err := appendEventTx(ctx, tx, t.GroupID, t.TaskID, eventSessionNudged, eventPayload(kv...), actor)
 		if err != nil {
 			return err
 		}
@@ -263,6 +294,50 @@ func (e *Engine) RecordNudge(ctx context.Context, taskID, message string, automa
 		return nil, 0, err
 	}
 	return out, seq, nil
+}
+
+// RecordSessionInterrupted 记录架构师发起的一次纯强制急停（只停当前执行回合，不改任务状态、不发新消息）。
+func (e *Engine) RecordSessionInterrupted(ctx context.Context, taskID, reason string) (*model.Task, int64, error) {
+	if err := e.ready(); err != nil {
+		return nil, 0, err
+	}
+	trimmedReason := strings.TrimSpace(reason)
+	if trimmedReason == "" {
+		trimmedReason = "架构师手动强制停止当前执行回合"
+	}
+	var (
+		task *model.Task
+		seq  int64
+	)
+	err := e.mutate(ctx, func(tx *sql.Tx) error {
+		t, err := getTaskTx(ctx, tx, taskID)
+		if err != nil {
+			return err
+		}
+		if t.Status == model.StatusCancelled || t.Status == model.StatusDone {
+			return fmt.Errorf("%w: task %s is in terminal status %s", model.ErrInvalidTransition, taskID, t.Status)
+		}
+		s, err := appendEventTx(ctx, tx, t.GroupID, t.TaskID, eventSessionInterrupted, eventPayload(
+			"reason", trimmedReason,
+			"session_id", t.SessionID,
+		), "architect")
+		if err != nil {
+			return err
+		}
+		t.LastSeq = s
+		if err := resetRuntimeProgressTx(ctx, tx, taskID); err != nil {
+			return err
+		}
+		if err := touchTask(ctx, tx, t); err != nil {
+			return err
+		}
+		task, seq = t, s
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	return task, seq, nil
 }
 
 // RecordSessionStalled 记录停摆熔断事件，并可选把运行态标为 disconnected。

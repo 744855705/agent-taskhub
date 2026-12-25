@@ -149,19 +149,37 @@ func cmdAnswer(args []string) int {
 		"/api/v1/tasks/"+escapePath(pos[0])+"/questions/"+escapePath(pos[1])+"/answer", payload)
 }
 
-// cmdNudge 手动抽一下（架构师 Token）；留空 message 时由服务端按任务状态生成催动语。
+// cmdNudge 手动抽一下（架构师 Token）；留空 message 时由服务端按任务状态生成催动语；--interrupt 先强停再发。
 func cmdNudge(args []string) int {
 	fs := newCommand("nudge")
 	message := fs.String("message", "", "可选：自定义催动语；留空按任务状态生成")
+	interrupt := fs.Bool("interrupt", false, "可选：先强制中止执行端当前阻塞/死锁回合，再立即注入催动语")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return fail(err)
 	}
-	if err := requirePositional(pos, 1, "taskhub nudge <task_id> [--message <text>]"); err != nil {
+	if err := requirePositional(pos, 1, "taskhub nudge <task_id> [--message <text>] [--interrupt]"); err != nil {
 		return fail(err)
 	}
 	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/tasks/"+escapePath(pos[0])+"/nudge", map[string]any{
-		"message": strings.TrimSpace(*message),
+		"message":   strings.TrimSpace(*message),
+		"interrupt": *interrupt,
+	})
+}
+
+// cmdInterrupt 纯强制急停：只中止执行端当前阻塞/死锁回合，不发新消息也不取消任务。
+func cmdInterrupt(args []string) int {
+	fs := newCommand("interrupt")
+	reason := fs.String("reason", "", "可选：急停原因（记入审计事件）")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return fail(err)
+	}
+	if err := requirePositional(pos, 1, "taskhub interrupt <task_id> [--reason <text>]"); err != nil {
+		return fail(err)
+	}
+	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/tasks/"+escapePath(pos[0])+"/interrupt", map[string]any{
+		"reason": strings.TrimSpace(*reason),
 	})
 }
 

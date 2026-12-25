@@ -58,8 +58,8 @@ const usage = `taskhub — 本地多智能体任务分发控制面
   hold <task_id> [--reason <text>]      手动 Block（加人工前置闸门，未放行前不会进入执行）
   release <task_id> [--reason <text>]   手动放行人工前置闸门（上游就绪时自动转 ready）
   cancel <task_id> --reason <text>
-  send <task_id> (--message <text> | --file <md>) [--mode auto|session|watch] [--issues <csv>]
-                                        架构师自由发消息（消息不改任务状态）
+  send <task_id> (--message <text> | --file <md>) [--mode auto|session|watch] [--issues <csv>] [--interrupt]
+                                        架构师自由发消息（默认普通插话 steer；--interrupt 先强停死锁回合再发送）
   report <task_id>                      读取主仓 delivery_report.md 与问题账本
   issue add|resolve|list ...            问题登记表读写（自动同步进交付报告）
   ask <task_id> (--question <text> | --file <md>) [--options <csv>]
@@ -68,7 +68,9 @@ const usage = `taskhub — 本地多智能体任务分发控制面
                                         查询任务全部提问与答复记录
   answer <task_id> <question_id> (--answer <text> | --answers-json <json>) [--selected <csv>]
                                         架构师答复托管提问（architect.token）
-  nudge <task_id> [--message <text>]   手动抽一下（architect.token，留空按状态生成催动语）
+  nudge <task_id> [--message <text>] [--interrupt]
+                                        手动抽一下（architect.token；--interrupt 先强停死锁回合再抽动）
+  interrupt <task_id> [--reason <text>] 纯强制急停（只停执行端当前卡死回合，不发新消息、不取消任务）
   session-state <task_id> [--role architect|executor]
                                         查询任务实时运行态（运行态/末条摘要/抽动计数）
   notify-test                           发送一条纯单向测试推送
@@ -167,6 +169,8 @@ func run(args []string) int {
 		return cmdAnswer(rest)
 	case "nudge":
 		return cmdNudge(rest)
+	case "interrupt":
+		return cmdInterrupt(rest)
 	case "session-state":
 		return cmdSessionState(rest)
 	case "notify-test":

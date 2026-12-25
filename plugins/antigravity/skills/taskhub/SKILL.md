@@ -54,6 +54,7 @@ description: >-
    - 检验标准：**假设换一个完全空白、没有任何聊天记录和记忆的新对话，仅凭 `taskhub group-info` + `DESIGN.md` + `MANIFEST.md` + 各 `TASK.md`，能否 100% 独立完成审批、答复执行器提问、验收和微调？**不能就补齐！
 4. **编写每个子任务 `TASK.md` 与不可改验收裁判脚本 `verify_<slug>.*`**：
    - 契约精确到真实路径、函数/CLI/HTTP 签名、错误码、边界行为与正/坏样本命令；
+   - **重资源与防死锁拆包守则（红线！）**：严禁把多个高负载 C++/GPU 编译、重型构建或大文件下载任务设为无约束真并行，避免内存耗尽或锁死拖垮宿主机——重资源任务必须通过 `depends_on` 串行化，或在 `TASK.md` 中硬性限定并发度（如显式写 `-j4` 而非无参 `-j`）、为可能挂起的网络/锁等待命令要求加 `timeout`，并叮嘱执行端在长步骤前后定期发 `taskhub progress`；
    - 对所有新写裁判脚本做语法检查与基线试跑（确认当前 `Base Commit` 下按预期失败，且既有兼容测试通过）；
    - 更新主仓 `.tasks/INDEX.md`（只追加/原地更新状态，严禁删历史行）。
 5. **生成 `group.json` 并注册为 `staged`（持久化到 TaskHub）**：
@@ -114,7 +115,7 @@ description: >-
    - 此后**严格读取并遵循** [references/verify-loop.md](./references/verify-loop.md) 与 [references/rescue-patch.md](./references/rescue-patch.md)，全自动处置：
      - `pending_approval` → 审计划范围与命令，`approve-plan` 或 `reject-plan`；
      - `executor_question` → 对照 `MANIFEST.md` 与 `TASK.md` 直接 `taskhub answer`（仅真正业务未决/规格冲突才升级人工）；
-     - `session_stalled` → 查 `taskhub session-state`，按状态用 `taskhub send` / `taskhub nudge` 疏通或升级人工；
+     - `session_stalled` → 查 `taskhub session-state`，自主判断采用**普通插话**（`taskhub send`）、**强制打断再发**（`taskhub send --interrupt` / `taskhub nudge --interrupt`）、**纯强制急停**（`taskhub interrupt`）还是升级人工；
      - `pending_verify` → 在隔离 `worktree_path` 独立复跑测试与不可改裁判；低风险边界微调直接顺手修好并复验；通过调 `taskhub approve-delivery` 合入开发集成枝 `taskhub/<GroupID>`；不通过按 `rescue-patch.md` 写 `PATCH.md` 并 `request-rework`；
      - 波次间确认上游已合入后，显式 `taskhub dispatch <GroupID>` 基于集成枝最新 HEAD 派发下一波；
      - 整组 `done` 后汇报开发集成枝 `taskhub/<GroupID>` 已就绪请用户实测，**绝不自动合入 `main`**；仅在用户实测确认并明确指令合主干时，执行 `git merge --no-ff taskhub/<GroupID>` 收口。
