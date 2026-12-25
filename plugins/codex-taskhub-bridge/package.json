@@ -1,0 +1,20 @@
+{
+  "name": "codex-taskhub-bridge",
+  "version": "0.1.0",
+  "description": "Zero-dependency TaskHub ExecutorAdapter for Codex app-server proxy/daemon.",
+  "type": "module",
+  "main": "src/index.js",
+  "bin": {
+    "codex-taskhub-bridge": "./bin/codex-taskhub-bridge.mjs"
+  },
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node ./bin/codex-taskhub-bridge.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {}
+}
