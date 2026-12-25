@@ -10,6 +10,7 @@
 - **初始基线（`base_commit`）**：`<short-sha>`
 - **开发集成枝（`integration_branch`）**：`taskhub/<GroupID>`（所有开发仅合入此分支，人工实测确认后再合主干）
 - **调度模式**：`gated`
+- **原始总需求与设计定稿文档（`design_doc_path`）**：`.tasks/<GroupID>-<group-slug>/DESIGN.md`
 - **全局索引**：`.tasks/INDEX.md`
 
 ## 2. 需求背景与已定稿架构决策（零上下文交接核心）

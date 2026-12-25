@@ -25,6 +25,7 @@ type createGroupRequest struct {
 	Purpose           string `json:"purpose"`
 	Goal              string `json:"goal"`
 	ImpactScope       string `json:"impact_scope"`
+	DesignDocPath     string `json:"design_doc_path"`
 	ManifestPath      string `json:"manifest_path"`
 	// DispatchMode 为空时由引擎按 model.DispatchGated 建组。
 	DispatchMode string              `json:"dispatch_mode"`
@@ -106,6 +107,7 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		Purpose:           req.Purpose,
 		Goal:              req.Goal,
 		ImpactScope:       req.ImpactScope,
+		DesignDocPath:     strings.TrimSpace(req.DesignDocPath),
 		ManifestPath:      strings.TrimSpace(req.ManifestPath),
 		DispatchMode:      strings.TrimSpace(req.DispatchMode),
 		Tasks:             make([]dag.CreateTaskInput, 0, len(req.Tasks)),

@@ -85,6 +85,7 @@ type CreateGroupInput struct {
 	Purpose           string
 	Goal              string
 	ImpactScope       string
+	DesignDocPath     string
 	ManifestPath      string
 	// DispatchMode 为空时按 model.DispatchGated 建组；非空且不是
 	// "gated"/"auto" 会被拒绝（见 CreateGroup）。

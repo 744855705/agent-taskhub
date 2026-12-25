@@ -16,6 +16,9 @@ type Group struct {
 	Purpose     string `json:"purpose"`
 	Goal        string `json:"goal"`
 	ImpactScope string `json:"impact_scope"`
+	// DesignDocPath 指向主仓内的原始总需求与设计定稿文档（如 .tasks/G261225-001-<slug>/DESIGN.md），
+	// 让任务组详情与每个子任务详情都能直接对照最初拍板的原始需求。
+	DesignDocPath string `json:"design_doc_path"`
 	// ManifestPath 指向主仓内自包含交接文档（如 .tasks/G261225-001-<slug>/MANIFEST.md），
 	// 保证任意空白新对话无需历史上下文即可完整启动与托管该任务组。
 	ManifestPath string      `json:"manifest_path"`

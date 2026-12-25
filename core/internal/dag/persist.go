@@ -123,10 +123,10 @@ func appendEventTx(ctx context.Context, tx *sql.Tx, groupID, taskID, eventType, 
 func getGroupTx(ctx context.Context, tx *sql.Tx, groupID string) (*model.Group, error) {
 	var g model.Group
 	err := tx.QueryRowContext(ctx,
-		`SELECT group_id, repo_path, base_commit, integration_branch, title, notes, purpose, goal, impact_scope, manifest_path, status, dispatch_mode, created_at, updated_at
+		`SELECT group_id, repo_path, base_commit, integration_branch, title, notes, purpose, goal, impact_scope, design_doc_path, manifest_path, status, dispatch_mode, created_at, updated_at
 		 FROM groups WHERE group_id = ?`, groupID).
 		Scan(&g.GroupID, &g.RepoPath, &g.BaseCommit, &g.IntegrationBranch, &g.Title,
-			&g.Notes, &g.Purpose, &g.Goal, &g.ImpactScope, &g.ManifestPath, &g.Status, &g.DispatchMode, &g.CreatedAt, &g.UpdatedAt)
+			&g.Notes, &g.Purpose, &g.Goal, &g.ImpactScope, &g.DesignDocPath, &g.ManifestPath, &g.Status, &g.DispatchMode, &g.CreatedAt, &g.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("%w: group %s", model.ErrNotFound, groupID)

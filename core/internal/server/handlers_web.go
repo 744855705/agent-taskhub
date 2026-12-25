@@ -148,13 +148,42 @@ func (s *Server) handleTaskDetail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_path", err.Error())
 		return
 	}
-	overview := resolveOverview(task.Purpose, task.Goal, task.ImpactScope, taskDoc.Content, task.Title)
+	allGroupTasks, err := s.engine.ListTasks(ctx, group.GroupID, "")
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	designDoc, err := previewTaskFile(group.RepoPath, resolveGroupDesignDocCandidate(group, allGroupTasks))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_path", err.Error())
+		return
+	}
+	manifest, err := previewTaskFile(group.RepoPath, resolveGroupManifestCandidate(group, allGroupTasks))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_path", err.Error())
+		return
+	}
+	upstream, downstream := resolveTaskRelations(task, allGroupTasks)
+	overview := resolveOverview(task.Purpose, task.Goal, task.ImpactScope, taskDoc.Content, "", task.Title)
+	groupOverview := resolveOverview(group.Purpose, group.Goal, group.ImpactScope, designDoc.Content, manifest.Content, group.Title)
+	if groupOverview.ImpactScope == "" && len(allGroupTasks) > 0 {
+		groupOverview.ImpactScope = fmt.Sprintf("涉及 %d 个子任务，开发集成枝 %s（不直接改动主分支）", len(allGroupTasks), group.IntegrationBranch)
+	}
+	effBase := effectiveBaseCommit(group, task)
+	gitDiff := collectTaskGitDiff(ctx, group.RepoPath, task.WorktreePath, effBase, task.MergeCommit)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                    true,
 		"task_id":               task.TaskID,
 		"task":                  task,
+		"group":                 group,
 		"overview":              overview,
+		"group_overview":        groupOverview,
+		"design_doc":            designDoc,
+		"manifest":              manifest,
 		"task_md":               taskDoc,
+		"upstream_tasks":        upstream,
+		"downstream_tasks":      downstream,
+		"git_diff":              gitDiff,
 		"events":                events,
 		"approvals":             approvals,
 		"patch":                 patch,
@@ -162,19 +191,96 @@ func (s *Server) handleTaskDetail(w http.ResponseWriter, r *http.Request) {
 		"issues":                issues,
 		"runtime_state":         runtimeState,
 		"questions":             questions,
-		"effective_base_commit": effectiveBaseCommit(group, task),
+		"effective_base_commit": effBase,
 		"merge_commit":          task.MergeCommit,
 	})
 }
 
-// detailOverview 是任务组与子任务详情页顶部的核心四要素（目的/目标/影响面）。
+// detailOverview 是任务组与子任务详情页顶部的核心要素（目的/目标/影响面/拍板与边界）。
 type detailOverview struct {
 	Purpose     string `json:"purpose"`
 	Goal        string `json:"goal"`
 	ImpactScope string `json:"impact_scope"`
+	Decisions   string `json:"decisions,omitempty"`
+	NonGoals    string `json:"non_goals,omitempty"`
 }
 
-// handleGroupDetail 返回任务组详情页所需的全部结构化数据：名称、备注、目的、目标、影响面、交接单与子任务列表。
+// taskLinkItem 是上游前因 / 下游后果任务链条的轻量展示项。
+type taskLinkItem struct {
+	TaskID      string           `json:"task_id"`
+	Title       string           `json:"title"`
+	Status      model.TaskStatus `json:"status"`
+	MergeCommit string           `json:"merge_commit"`
+	UpdatedAt   string           `json:"updated_at"`
+}
+
+// taskBadgeInfo 是任务组详情子任务列表里每个任务的实时角标摘要。
+type taskBadgeInfo struct {
+	OpenIssues    int    `json:"open_issues"`
+	OpenQuestions int    `json:"open_questions"`
+	NudgeCount    int    `json:"nudge_count"`
+	RuntimeStatus string `json:"runtime_status"`
+}
+
+// groupDetailStats 汇总任务组的整体推进进度与风险统计。
+type groupDetailStats struct {
+	TotalTasks     int `json:"total_tasks"`
+	DoneTasks      int `json:"done_tasks"`
+	RunningTasks   int `json:"running_tasks"`
+	PendingTasks   int `json:"pending_tasks"`
+	EscalatedTasks int `json:"escalated_tasks"`
+	BlockedTasks   int `json:"blocked_tasks"`
+	ReadyTasks     int `json:"ready_tasks"`
+	StagedTasks    int `json:"staged_tasks"`
+	TotalRejects   int `json:"total_rejects"`
+	TotalReworks   int `json:"total_reworks"`
+	TotalNudges    int `json:"total_nudges"`
+	OpenIssues     int `json:"open_issues"`
+	OpenQuestions  int `json:"open_questions"`
+}
+
+// resolveTaskRelations 提取当前任务的前置依赖（前因）与依赖本任务的下游节点（后果）。
+func resolveTaskRelations(current *model.Task, allTasks []model.Task) ([]taskLinkItem, []taskLinkItem) {
+	byID := make(map[string]model.Task, len(allTasks))
+	for _, t := range allTasks {
+		byID[t.TaskID] = t
+	}
+	upstream := make([]taskLinkItem, 0, len(current.DependsOn))
+	for _, depID := range current.DependsOn {
+		if dep, ok := byID[depID]; ok {
+			upstream = append(upstream, taskLinkItem{
+				TaskID:      dep.TaskID,
+				Title:       dep.Title,
+				Status:      dep.Status,
+				MergeCommit: dep.MergeCommit,
+				UpdatedAt:   dep.UpdatedAt,
+			})
+		} else {
+			upstream = append(upstream, taskLinkItem{TaskID: depID, Title: depID})
+		}
+	}
+	downstream := make([]taskLinkItem, 0)
+	for _, sibling := range allTasks {
+		if sibling.TaskID == current.TaskID {
+			continue
+		}
+		for _, depID := range sibling.DependsOn {
+			if depID == current.TaskID {
+				downstream = append(downstream, taskLinkItem{
+					TaskID:      sibling.TaskID,
+					Title:       sibling.Title,
+					Status:      sibling.Status,
+					MergeCommit: sibling.MergeCommit,
+					UpdatedAt:   sibling.UpdatedAt,
+				})
+				break
+			}
+		}
+	}
+	return upstream, downstream
+}
+
+// handleGroupDetail 返回任务组全页详情所需的全部结构化数据：名称、备注、目的、目标、影响面、原始设计文档、交接单、Git 变更、进度统计与事件流。
 func (s *Server) handleGroupDetail(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	groupID := strings.TrimSpace(r.PathValue("id"))
@@ -188,29 +294,99 @@ func (s *Server) handleGroupDetail(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, err)
 		return
 	}
-	manifestCandidate := resolveGroupManifestCandidate(group, tasks)
-	manifest, err := previewTaskFile(group.RepoPath, manifestCandidate)
+	designDoc, err := previewTaskFile(group.RepoPath, resolveGroupDesignDocCandidate(group, tasks))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_path", err.Error())
 		return
 	}
-	overview := resolveOverview(group.Purpose, group.Goal, group.ImpactScope, manifest.Content, group.Title)
+	manifest, err := previewTaskFile(group.RepoPath, resolveGroupManifestCandidate(group, tasks))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_path", err.Error())
+		return
+	}
+	overview := resolveOverview(group.Purpose, group.Goal, group.ImpactScope, designDoc.Content, manifest.Content, group.Title)
 	if overview.ImpactScope == "" && len(tasks) > 0 {
 		overview.ImpactScope = fmt.Sprintf("涉及 %d 个子任务，开发集成枝 %s（不直接改动主分支）", len(tasks), group.IntegrationBranch)
 	}
+
+	stats := groupDetailStats{TotalTasks: len(tasks)}
+	badges := make(map[string]taskBadgeInfo, len(tasks))
+	for _, t := range tasks {
+		stats.TotalRejects += t.RejectCount
+		stats.TotalReworks += t.ReworkCount
+		switch t.Status {
+		case model.StatusDone:
+			stats.DoneTasks++
+		case model.StatusPlanning, model.StatusApproved, model.StatusInProgress, model.StatusRework, model.StatusMerging:
+			stats.RunningTasks++
+		case model.StatusPendingApproval, model.StatusPendingVerify, model.StatusPlanRejected:
+			stats.PendingTasks++
+		case model.StatusEscalated:
+			stats.EscalatedTasks++
+		case model.StatusBlocked:
+			stats.BlockedTasks++
+		case model.StatusReady:
+			stats.ReadyTasks++
+		case model.StatusStaged:
+			stats.StagedTasks++
+		}
+		badge := taskBadgeInfo{}
+		if issues, iErr := s.engine.ListIssues(ctx, t.TaskID, "open"); iErr == nil {
+			badge.OpenIssues = len(issues)
+			stats.OpenIssues += len(issues)
+		}
+		if qs, qErr := s.engine.ListQuestions(ctx, t.TaskID, "pending"); qErr == nil {
+			badge.OpenQuestions = len(qs)
+			stats.OpenQuestions += len(qs)
+		}
+		if rs, rErr := s.engine.GetRuntimeState(ctx, t.TaskID); rErr == nil && rs != nil {
+			badge.NudgeCount = rs.NudgeCount
+			badge.RuntimeStatus = rs.RuntimeStatus
+			stats.TotalNudges += rs.NudgeCount
+		}
+		badges[t.TaskID] = badge
+	}
+
+	rawEvents, err := s.engine.ListEventsSince(ctx, group.GroupID, "", 0)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	if len(rawEvents) > 120 {
+		rawEvents = rawEvents[len(rawEvents)-120:]
+	}
+	timeline := make([]eventData, 0, len(rawEvents))
+	for _, ev := range rawEvents {
+		timeline = append(timeline, s.eventRecord(ctx, ev))
+	}
+
+	gitSummary := collectGroupGitSummary(ctx, group.RepoPath, group.BaseCommit, group.IntegrationBranch)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"group":    group,
-		"tasks":    tasks,
-		"manifest": manifest,
-		"overview": overview,
+		"ok":          true,
+		"group":       group,
+		"tasks":       tasks,
+		"task_badges": badges,
+		"stats":       stats,
+		"design_doc":  designDoc,
+		"manifest":    manifest,
+		"overview":    overview,
+		"git_summary": gitSummary,
+		"timeline":    timeline,
 	})
 }
 
-// resolveGroupManifestCandidate 推导任务组 MANIFEST.md 相对路径：优先显式 manifest_path，缺省从首个 task_dir 上一级推断。
-func resolveGroupManifestCandidate(group *model.Group, tasks []model.Task) string {
-	if group != nil && strings.TrimSpace(group.ManifestPath) != "" {
-		return strings.TrimSpace(group.ManifestPath)
+// resolveGroupDir 推导任务组在主仓内的目录（优先从 manifest_path / design_doc_path，其次从首个 task_dir 上一级）。
+func resolveGroupDir(group *model.Group, tasks []model.Task) string {
+	if group != nil {
+		for _, p := range []string{group.DesignDocPath, group.ManifestPath} {
+			trimmed := strings.TrimSpace(p)
+			if trimmed != "" {
+				dir := filepath.Dir(trimmed)
+				if dir != "" && dir != "." {
+					return dir
+				}
+			}
+		}
 	}
 	for _, t := range tasks {
 		dir := strings.TrimRight(strings.TrimSpace(t.TaskDir), `/\`)
@@ -219,37 +395,86 @@ func resolveGroupManifestCandidate(group *model.Group, tasks []model.Task) strin
 		}
 		parent := filepath.Dir(dir)
 		if parent != "" && parent != "." {
-			return filepath.Join(parent, "MANIFEST.md")
+			return parent
 		}
 	}
 	return ""
 }
 
-// resolveOverview 优先使用数据库显式字段；历史任务/组未显式填时，自动从 TASK.md / MANIFEST.md 抽取目的、目标与影响面。
-func resolveOverview(purpose, goal, impact, markdown, fallbackTitle string) detailOverview {
+// resolveGroupDesignDocCandidate 推导任务组原始总需求设计文档路径：优先显式 design_doc_path，
+// 缺省在任务组目录下依次自动发现 DESIGN.md / PRD.md / SPEC.md / REQUIREMENTS.md（若都不存在仍返回默认 DESIGN.md 路径供页面提示）。
+func resolveGroupDesignDocCandidate(group *model.Group, tasks []model.Task) string {
+	if group != nil && strings.TrimSpace(group.DesignDocPath) != "" {
+		return strings.TrimSpace(group.DesignDocPath)
+	}
+	groupDir := resolveGroupDir(group, tasks)
+	if groupDir == "" {
+		return ""
+	}
+	candidates := []string{"DESIGN.md", "PRD.md", "SPEC.md", "REQUIREMENTS.md"}
+	if group != nil && strings.TrimSpace(group.RepoPath) != "" {
+		for _, name := range candidates {
+			rel := filepath.Join(groupDir, name)
+			full := filepath.Join(group.RepoPath, rel)
+			if info, err := os.Stat(full); err == nil && info.Mode().IsRegular() {
+				return rel
+			}
+		}
+	}
+	return filepath.Join(groupDir, "DESIGN.md")
+}
+
+// resolveGroupManifestCandidate 推导任务组 MANIFEST.md 相对路径：优先显式 manifest_path，缺省从任务组目录推断。
+func resolveGroupManifestCandidate(group *model.Group, tasks []model.Task) string {
+	if group != nil && strings.TrimSpace(group.ManifestPath) != "" {
+		return strings.TrimSpace(group.ManifestPath)
+	}
+	if dir := resolveGroupDir(group, tasks); dir != "" {
+		return filepath.Join(dir, "MANIFEST.md")
+	}
+	return ""
+}
+
+// resolveOverview 优先使用数据库显式字段；未显式填时，依次从主文档（DESIGN.md / TASK.md）与次文档（MANIFEST.md）抽取目的、目标、影响面与拍板决策。
+func resolveOverview(purpose, goal, impact, primaryMD, secondaryMD, fallbackTitle string) detailOverview {
 	ov := detailOverview{
 		Purpose:     strings.TrimSpace(purpose),
 		Goal:        strings.TrimSpace(goal),
 		ImpactScope: strings.TrimSpace(impact),
 	}
-	if strings.TrimSpace(markdown) != "" {
+	for _, markdown := range []string{primaryMD, secondaryMD} {
+		if strings.TrimSpace(markdown) == "" {
+			continue
+		}
 		if ov.Purpose == "" {
 			ov.Purpose = firstNonEmpty(
 				extractBulletValue(markdown, "具体目的（Purpose）", "具体目的", "目的", "背景"),
-				extractMarkdownSection(markdown, "背景与目标", "需求背景与已定稿架构决策", "需求背景", "目的", "背景"),
+				extractMarkdownSection(markdown, "背景与痛点", "背景与目标", "需求背景与已定稿架构决策", "需求背景", "目的", "背景"),
 				extractBulletValue(markdown, "总目标", "最终目标"),
 			)
 		}
 		if ov.Goal == "" {
 			ov.Goal = firstNonEmpty(
 				extractBulletValue(markdown, "要达成的目标（Goal）", "要达成的目标", "最终目标", "总目标", "目标"),
-				extractMarkdownSection(markdown, "验收标准与命令", "精确契约", "整组总验收与人工实测指引"),
+				extractMarkdownSection(markdown, "最终要达成的目标", "验收标准与命令", "精确契约", "整组总验收与人工实测指引"),
 			)
 		}
 		if ov.ImpactScope == "" {
 			ov.ImpactScope = firstNonEmpty(
-				extractBulletValue(markdown, "影响面评估（Impact Scope）", "影响面评估", "影响面有多大", "影响面", "允许修改/新建范围", "允许改动范围", "明确不做"),
-				extractMarkdownSection(markdown, "硬护栏与禁改清单", "允许改动范围", "影响面", "改动范围"),
+				extractBulletValue(markdown, "影响面评估（Impact Scope）", "影响面评估", "影响面有多大", "影响面", "允许修改/新建范围", "允许改动范围"),
+				extractMarkdownSection(markdown, "影响面评估", "硬护栏与禁改清单", "允许改动范围", "影响面", "改动范围"),
+			)
+		}
+		if ov.Decisions == "" {
+			ov.Decisions = firstNonEmpty(
+				extractBulletValue(markdown, "已拍板的关键设计决策", "关键拍板", "核心设计决策"),
+				extractMarkdownSection(markdown, "核心设计方案与关键拍板", "已拍板的关键设计决策", "关键拍板", "设计决策"),
+			)
+		}
+		if ov.NonGoals == "" {
+			ov.NonGoals = firstNonEmpty(
+				extractBulletValue(markdown, "明确不做 / 范围边界", "明确不做", "范围边界", "非目标"),
+				extractMarkdownSection(markdown, "明确不做", "范围边界", "非目标"),
 			)
 		}
 	}

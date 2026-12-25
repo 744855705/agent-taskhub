@@ -40,21 +40,24 @@ description: >-
 - 如果当前对话未指定主工作区，或当前打开的目录与讨论的目标项目不一致，**必须先向用户确认目标主工作区绝对路径**，严禁猜测。
 
 ### A2. 实查基线并生成零上下文自包含任务包
-进入目标主工作区只读实查（`git rev-parse --short HEAD`、`git status --porcelain`、已有 `.tasks/INDEX.md` 与源码/测试结构），按以下规范落盘（模板见 [references/manifest-template.md](./references/manifest-template.md)、[references/task-template.md](./references/task-template.md)、[references/index-template.md](./references/index-template.md)）：
+进入目标主工作区只读实查（`git rev-parse --short HEAD`、`git status --porcelain`、已有 `.tasks/INDEX.md` 与源码/测试结构），按以下规范落盘（模板见 [references/design-template.md](./references/design-template.md)、[references/manifest-template.md](./references/manifest-template.md)、[references/task-template.md](./references/task-template.md)、[references/index-template.md](./references/index-template.md)）：
 
 1. **日期递增编号（严禁纯顺序 `G001`）**：
    - 组号格式：**`G<YYMMDD>-<NNN>`**（本地日期两位年+两位月+两位日 + 三位当日序号，如 `G261225-001`、`G261225-002`；同日已有最大号 `+ 1`，兼容历史 `G001` 老组）。
    - 任务号格式：**`<GroupID>-T<NN>`**（如 `G261225-001-T01`、`G261225-001-T02`）。
    - 组目录：`.tasks/<GroupID>-<group-slug>/`；任务目录：`.tasks/<GroupID>-<group-slug>/<TaskID>-<task-slug>/`。
-2. **编写零上下文自包含 `MANIFEST.md`（关键！）**：
-   - 必须把本次讨论定稿的**全部背景、已拍板架构决策、用户明确偏好、非功能红线、波次依赖图、预计问答默认裁决口径**完整写进 `.tasks/<GroupID>-<group-slug>/MANIFEST.md`；
-   - 检验标准：**假设换一个完全空白、没有任何聊天记录和记忆的新对话，仅凭 `taskhub group-info` + 这份 `MANIFEST.md` + 各 `TASK.md`，能否 100% 独立完成审批、答复执行器提问、验收和微调？**不能就补齐！
-3. **编写每个子任务 `TASK.md` 与不可改验收裁判脚本 `verify_<slug>.*`**：
+2. **落盘原始总需求与设计定稿文档 `DESIGN.md`（真值源头，必写！）**：
+   - 把与用户多轮讨论后**最终决定要做的完整原始需求与设计定稿**写入 `.tasks/<GroupID>-<group-slug>/DESIGN.md`（模板见 [references/design-template.md](./references/design-template.md)），写清背景与痛点、最终目标与验收口径、核心设计方案与关键拍板、影响面与明确不做、人工实测与回滚策略；
+   - TaskHub 控制台的独立任务组详情页与每个子任务详情页都会直接渲染这份 `DESIGN.md`，让用户一眼看懂全部前因后果。
+3. **编写零上下文自包含交接单 `MANIFEST.md`（关键！）**：
+   - 把波次依赖拓扑、预计问答默认裁决口径、总回归命令与任务清单写进 `.tasks/<GroupID>-<group-slug>/MANIFEST.md`；
+   - 检验标准：**假设换一个完全空白、没有任何聊天记录和记忆的新对话，仅凭 `taskhub group-info` + `DESIGN.md` + `MANIFEST.md` + 各 `TASK.md`，能否 100% 独立完成审批、答复执行器提问、验收和微调？**不能就补齐！
+4. **编写每个子任务 `TASK.md` 与不可改验收裁判脚本 `verify_<slug>.*`**：
    - 契约精确到真实路径、函数/CLI/HTTP 签名、错误码、边界行为与正/坏样本命令；
    - 对所有新写裁判脚本做语法检查与基线试跑（确认当前 `Base Commit` 下按预期失败，且既有兼容测试通过）；
    - 更新主仓 `.tasks/INDEX.md`（只追加/原地更新状态，严禁删历史行）。
-4. **生成 `group.json` 并注册为 `staged`（持久化到 TaskHub）**：
-   - `group.json` 必须填写 `group_id`、`repo_path`、`base_commit`、`dispatch_mode`（默认 `"gated"`）、`integration_branch`（默认 `"taskhub/<GroupID>"`）、`title`（**建组后锁定不可修改**）、`notes`（面向人类阅读的可选备注，后续可随时在详情页/CLI 改）、`purpose`（**具体目的**）、`goal`（**要达成的目标**）、`impact_scope`（**影响面有多大**）、`manifest_path`（相对主仓路径如 `.tasks/<GroupID>-<slug>/MANIFEST.md`）与 `tasks` 列表；
+5. **生成 `group.json` 并注册为 `staged`（持久化到 TaskHub）**：
+   - `group.json` 必须填写 `group_id`、`repo_path`、`base_commit`、`dispatch_mode`（默认 `"gated"`）、`integration_branch`（默认 `"taskhub/<GroupID>"`）、`title`（**建组后锁定不可修改**）、`notes`（面向人类阅读的可选备注，后续可随时在详情页/CLI 改）、`purpose`（**具体目的**）、`goal`（**要达成的目标**）、`impact_scope`（**影响面有多大**）、`design_doc_path`（**原始总需求设计文档相对路径**，如 `.tasks/<GroupID>-<slug>/DESIGN.md`）、`manifest_path`（相对主仓路径如 `.tasks/<GroupID>-<slug>/MANIFEST.md`）与 `tasks` 列表；
    - `tasks` 中的每个子任务同样必须填写 `task_id`、`title`（锁定不可改）、`purpose`（具体目的）、`goal`（要达成的目标）、`impact_scope`（影响面有多大）、可选 `notes`（人类备注）、`task_dir`、`depends_on`，确保 Web 控制台任务组详情页与子任务详情页开箱即用。
    - 执行：
      ```bash
@@ -81,7 +84,7 @@ description: >-
 2. 若当前**既无 `staged` 也无 `running` 任务组**：如实告知用户，提示可直接描述需求或先讨论定稿后再调 `/taskhub` 拆包。
 3. 若存在 `staged` 暂存组（或有断联待续管的 `running` 组），用 **`ask_question`** 清晰列出每组的 `组号 · 日期 · 工作区名 · 标题 · 人类备注`，询问用户：
    - 要不要立即执行？如果要执行，选择哪一个暂存组？（若存在未收口的 `running` 组，也可提供「续接托管某运行组」选项；并始终提供「暂不执行，保持现状」以及按需「修改某组备注 / 删除某个暂存组」）。
-4. 用户选定某暂存组后，先执行 `taskhub group-info <GroupID>`，并**完整读取该组的 `manifest_path`（`MANIFEST.md`）以及各子任务 `TASK.md`**，在当前空白对话中完整重建上下文！
+4. 用户选定某暂存组后，先执行 `taskhub group-info <GroupID>`，并**完整读取该组的 `design_doc_path`（`DESIGN.md`）、`manifest_path`（`MANIFEST.md`）以及各子任务 `TASK.md`**，在当前空白对话中完整重建上下文！
 
 ---
 

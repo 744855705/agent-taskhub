@@ -312,81 +312,83 @@
         </section>
       </div>
     </section>
-  </main>
-
-  <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
-  <aside id="drawer" class="drawer" aria-hidden="true" aria-label="任务详情">
-    <header class="drawer-head">
-      <div>
-        <p class="eyebrow">任务详情</p>
-        <h2 id="drawer-title">—</h2>
+    <section id="page-group-detail" class="tab-panel detail-page" role="region" aria-label="任务组独立详情页">
+      <div class="breadcrumb-bar">
+        <div class="breadcrumb-trail">
+          <button type="button" class="btn btn-ghost btn-sm" data-nav-board>← 返回任务全景</button>
+          <span class="crumb-sep">/</span>
+          <span class="crumb-current" id="group-page-crumb">任务组详情</span>
+        </div>
+        <div class="breadcrumb-actions" id="group-page-actions"></div>
       </div>
-      <button id="drawer-close" class="icon-btn" type="button" aria-label="关闭详情">✕</button>
-    </header>
-    <div id="drawer-content" class="drawer-content">
+
+      <section id="group-page-hero" class="card page-hero">加载中…</section>
+      <section id="group-page-overview" class="card">加载中…</section>
+      <section id="group-page-tasks" class="card">加载中…</section>
+      <section id="group-page-docs" class="card doc-hub">加载中…</section>
+    </section>
+
+    <section id="page-task-detail" class="tab-panel detail-page" role="region" aria-label="子任务独立详情页">
+      <div class="breadcrumb-bar">
+        <div class="breadcrumb-trail">
+          <button type="button" class="btn btn-ghost btn-sm" data-nav-board>← 返回任务全景</button>
+          <span class="crumb-sep">/</span>
+          <button type="button" class="btn btn-ghost btn-sm hidden" id="task-page-group-crumb" data-open-group-from-task=""></button>
+          <span class="crumb-sep hidden" id="task-page-group-sep">/</span>
+          <span class="crumb-current" id="task-page-crumb">子任务详情</span>
+        </div>
+        <div class="breadcrumb-actions" id="task-page-actions"></div>
+      </div>
+
+      <section id="task-page-hero" class="card page-hero">加载中…</section>
+      <section id="task-page-causality" class="card">加载中…</section>
       <section id="detail-overview" class="card">加载中…</section>
-      <section id="detail-summary" class="card">加载中…</section>
-      <section id="detail-actions" class="card hidden"></section>
-      <section class="card">
-        <h3>TASK.md 规格只读预览</h3>
-        <div id="detail-task-md"></div>
-      </section>
-      <section class="card">
-        <h3>直接给执行会话发消息</h3>
-        <p class="muted">架构师 → 执行端的自由对话指令；核心会自动在正文前附上已批准文件清单与授权边界</p>
-        <div id="detail-message"></div>
-      </section>
-      <section class="card">
-        <h3>未处理问题登记表（Issues）</h3>
-        <p class="muted">与主仓 delivery_report.md 的锚点块双向同步，登记后立即回写只读预览</p>
-        <div id="detail-issues"></div>
-      </section>
-      <section class="card">
-        <h3>实时运行态与防停摆</h3>
-        <p class="muted">托管会话的运行态、末条回复摘要、最近错误与手动抽动（Nudge）</p>
-        <div id="detail-runtime"></div>
-      </section>
-      <section class="card">
-        <h3>托管提问与答复（Questions）</h3>
-        <p class="muted">桥接拦截的托管弹窗提问与执行端提问统一在此展示与答复</p>
-        <div id="detail-questions"></div>
-      </section>
-      <section class="card">
-        <h3>状态流转时间线</h3>
-        <div id="detail-timeline"></div>
-      </section>
-      <section class="card">
-        <h3>最近一次计划与审批历史</h3>
-        <div id="detail-approvals"></div>
-      </section>
-      <section class="card">
-        <h3>PATCH.md 只读预览</h3>
-        <div id="detail-patch"></div>
-      </section>
-      <section class="card">
-        <h3>delivery_report.md 只读预览</h3>
-        <div id="detail-report"></div>
-      </section>
-    </div>
-  </aside>
+      <section id="task-page-docs" class="card doc-hub">加载中…</section>
 
-  <aside id="group-drawer" class="drawer" aria-hidden="true" aria-label="任务组详情">
-    <header class="drawer-head">
-      <div>
-        <p class="eyebrow">任务组详情</p>
-        <h2 id="group-drawer-title">—</h2>
+      <div class="grid-2 detail-ops-grid">
+        <div class="detail-col">
+          <section id="detail-actions" class="card hidden"></section>
+          <section class="card">
+            <h3>直接给执行会话发消息</h3>
+            <p class="muted">架构师 → 执行端的自由对话指令；核心会自动在正文前附上已批准文件清单与授权边界</p>
+            <div id="detail-message"></div>
+          </section>
+          <section class="card">
+            <h3>未处理问题登记表（Issues）</h3>
+            <p class="muted">与主仓 delivery_report.md 的锚点块双向同步，登记后立即回写预览</p>
+            <div id="detail-issues"></div>
+          </section>
+        </div>
+        <div class="detail-col">
+          <section class="card">
+            <h3>实时运行态与防停摆</h3>
+            <p class="muted">托管会话的运行态、末条回复摘要、最近错误与手动抽动（Nudge）</p>
+            <div id="detail-runtime"></div>
+          </section>
+          <section class="card">
+            <h3>托管提问与答复（Questions）</h3>
+            <p class="muted">桥接拦截的托管弹窗提问与执行端提问统一在此展示与答复</p>
+            <div id="detail-questions"></div>
+          </section>
+          <section class="card">
+            <h3>运行环境与技术参数</h3>
+            <div id="detail-summary">加载中…</div>
+          </section>
+        </div>
       </div>
-      <button id="group-drawer-close" class="icon-btn" type="button" aria-label="关闭任务组详情">✕</button>
-    </header>
-    <div id="group-drawer-content" class="drawer-content">
-      <section id="group-detail-overview" class="card">加载中…</section>
-      <section id="group-detail-tasks" class="card">加载中…</section>
-      <section class="card">
-        <h3>MANIFEST.md 交接单只读预览</h3>
-        <div id="group-detail-manifest"></div>
-      </section>
-    </div>
-  </aside>
+
+      <div class="grid-2 detail-audit-grid">
+        <section class="card">
+          <h3>最近一次计划与审批历史</h3>
+          <div id="detail-approvals"></div>
+        </section>
+        <section class="card">
+          <h3>全生命周期状态流转时间线</h3>
+          <div id="detail-timeline"></div>
+        </section>
+      </div>
+    </section>
+  </main>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 </body>

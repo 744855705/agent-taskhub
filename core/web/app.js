@@ -44,7 +44,9 @@
     issueBusy: false, messageBusy: false, nudgeBusy: false, questionBusy: false,
     groupStatusFilter: "active", repoFilter: "", datePreset: "all", dateFrom: "", dateTo: "", groupSearch: "",
     editingNotesGroupId: "", notesBusy: false, expandedDoneGroups: {},
-    selectedGroupId: null, taskNotesBusy: false, groupDetailNotesBusy: false
+    selectedGroupId: null, taskNotesBusy: false, groupDetailNotesBusy: false,
+    groupDetailData: null, taskDetailBundle: null,
+    groupDocTab: "design", taskDocTab: "design", docRawMode: {}
   };
 
   function byId(id) {
@@ -769,63 +771,274 @@
     }).join("");
   }
 
-  function openDrawer(taskId) {
+  function openTaskPage(taskId, pushHash) {
     if (!taskId) { return; }
-    closeGroupDrawer(true);
+    if (state.activeTab === "task-detail" && state.selectedTaskId === taskId) { return; }
+    state.selectedGroupId = null;
     state.selectedTaskId = taskId;
-    byId("drawer-backdrop").classList.remove("hidden");
-    byId("drawer").classList.add("open");
-    byId("drawer").setAttribute("aria-hidden", "false");
-    document.body.classList.add("no-scroll");
+    state.taskDetailBundle = null;
+    state.taskDocTab = "";
+    state.activeTab = "task-detail";
+    if (pushHash !== false) {
+      var targetHash = "#/task/" + encodeURIComponent(taskId);
+      if (window.location.hash !== targetHash) {
+        window.location.hash = targetHash;
+      }
+    }
+    showMainView("task-detail");
+    byId("task-page-crumb").textContent = taskId;
+    byId("task-page-hero").innerHTML = `<p class="muted">加载中…</p>`;
+    byId("task-page-causality").innerHTML = `<p class="muted">加载中…</p>`;
     byId("detail-overview").innerHTML = `<p class="muted">加载中…</p>`;
+    byId("task-page-docs").innerHTML = `<p class="muted">加载中…</p>`;
     byId("detail-summary").innerHTML = `<p class="muted">加载中…</p>`;
     byId("detail-actions").classList.add("hidden");
-    byId("detail-task-md").innerHTML = `<p class="muted">加载中…</p>`;
     byId("detail-message").innerHTML = `<p class="muted">加载中…</p>`;
     byId("detail-issues").innerHTML = `<p class="muted">加载中…</p>`;
     byId("detail-runtime").innerHTML = `<p class="muted">加载中…</p>`;
     byId("detail-questions").innerHTML = `<p class="muted">加载中…</p>`;
     byId("detail-timeline").innerHTML = `<p class="muted">加载中…</p>`;
     byId("detail-approvals").innerHTML = `<p class="muted">加载中…</p>`;
-    byId("detail-patch").innerHTML = `<p class="muted">加载中…</p>`;
-    byId("detail-report").innerHTML = `<p class="muted">加载中…</p>`;
+    window.scrollTo({ top: 0, behavior: "instant" });
     void refreshDrawer(taskId, false);
   }
 
-  function closeDrawer(keepBackdrop) {
+  function openGroupPage(groupId, pushHash) {
+    if (!groupId) { return; }
+    if (state.activeTab === "group-detail" && state.selectedGroupId === groupId) { return; }
     state.selectedTaskId = null;
     state.drawerTask = null;
     state.drawerGroup = null;
-    byId("drawer").classList.remove("open");
-    byId("drawer").setAttribute("aria-hidden", "true");
-    if (!keepBackdrop && !state.selectedGroupId) {
-      byId("drawer-backdrop").classList.add("hidden");
-      document.body.classList.remove("no-scroll");
-    }
-  }
-
-  function openGroupDrawer(groupId) {
-    if (!groupId) { return; }
-    closeDrawer(true);
     state.selectedGroupId = groupId;
-    byId("drawer-backdrop").classList.remove("hidden");
-    byId("group-drawer").classList.add("open");
-    byId("group-drawer").setAttribute("aria-hidden", "false");
-    document.body.classList.add("no-scroll");
-    byId("group-detail-overview").innerHTML = `<p class="muted">加载中…</p>`;
-    byId("group-detail-tasks").innerHTML = `<p class="muted">加载中…</p>`;
-    byId("group-detail-manifest").innerHTML = `<p class="muted">加载中…</p>`;
+    state.groupDetailData = null;
+    state.groupDocTab = "";
+    state.activeTab = "group-detail";
+    if (pushHash !== false) {
+      var targetHash = "#/group/" + encodeURIComponent(groupId);
+      if (window.location.hash !== targetHash) {
+        window.location.hash = targetHash;
+      }
+    }
+    showMainView("group-detail");
+    byId("group-page-crumb").textContent = groupId;
+    byId("group-page-actions").innerHTML = "";
+    byId("group-page-hero").innerHTML = `<p class="muted">加载中…</p>`;
+    byId("group-page-overview").innerHTML = `<p class="muted">加载中…</p>`;
+    byId("group-page-tasks").innerHTML = `<p class="muted">加载中…</p>`;
+    byId("group-page-docs").innerHTML = `<p class="muted">加载中…</p>`;
+    window.scrollTo({ top: 0, behavior: "instant" });
     void refreshGroupDrawer(groupId, false);
   }
 
-  function closeGroupDrawer(keepBackdrop) {
-    state.selectedGroupId = null;
-    byId("group-drawer").classList.remove("open");
-    byId("group-drawer").setAttribute("aria-hidden", "true");
-    if (!keepBackdrop && !state.selectedTaskId) {
-      byId("drawer-backdrop").classList.add("hidden");
-      document.body.classList.remove("no-scroll");
+  function openDrawer(taskId) {
+    openTaskPage(taskId, true);
+  }
+
+  function openGroupDrawer(groupId) {
+    openGroupPage(groupId, true);
+  }
+
+  function showMainView(viewName) {
+    var topTab = (viewName === "notify" || viewName === "disaster") ? viewName : "board";
+    document.querySelectorAll(".tab-btn").forEach(function (button) {
+      var active = button.getAttribute("data-tab") === topTab;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    [
+      { id: "tab-board", key: "board" },
+      { id: "page-group-detail", key: "group-detail" },
+      { id: "page-task-detail", key: "task-detail" },
+      { id: "tab-notify", key: "notify" },
+      { id: "tab-disaster", key: "disaster" }
+    ].forEach(function (entry) {
+      var panel = byId(entry.id);
+      if (panel) { panel.classList.toggle("active", entry.key === viewName); }
+    });
+  }
+
+  function formatInlineMarkdown(escapedLine) {
+    var s = escapedLine;
+    s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+    return s;
+  }
+
+  function renderMarkdown(rawText) {
+    var lines = String(rawText || "").replace(/\r\n/g, "\n").split("\n");
+    var html = [];
+    var inCode = false;
+    var codeBuf = [];
+    var listTag = "";
+    var quoteBuf = [];
+    var tableRows = [];
+
+    function flushList() {
+      if (listTag) {
+        html.push("</" + listTag + ">");
+        listTag = "";
+      }
     }
+    function flushQuote() {
+      if (quoteBuf.length) {
+        html.push("<blockquote>" + quoteBuf.map(function (q) { return "<p>" + formatInlineMarkdown(escapeHtml(q)) + "</p>"; }).join("") + "</blockquote>");
+        quoteBuf = [];
+      }
+    }
+    function flushTable() {
+      if (!tableRows.length) { return; }
+      var header = tableRows[0];
+      var bodyStart = 1;
+      if (tableRows.length > 1 && /^[\s|:-]+$/.test(tableRows[1])) {
+        bodyStart = 2;
+      }
+      function splitCells(row) {
+        return row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(function (c) {
+          return formatInlineMarkdown(escapeHtml(c.trim()));
+        });
+      }
+      var ths = splitCells(header).map(function (c) { return "<th>" + c + "</th>"; }).join("");
+      var trs = tableRows.slice(bodyStart).map(function (r) {
+        return "<tr>" + splitCells(r).map(function (c) { return "<td>" + c + "</td>"; }).join("") + "</tr>";
+      }).join("");
+      html.push('<div class="table-wrap"><table><thead><tr>' + ths + "</tr></thead><tbody>" + trs + "</tbody></table></div>");
+      tableRows = [];
+    }
+
+    lines.forEach(function (line) {
+      var trimmed = line.trim();
+      if (trimmed.indexOf("```") === 0) {
+        flushList();
+        flushQuote();
+        flushTable();
+        if (inCode) {
+          html.push("<pre><code>" + escapeHtml(codeBuf.join("\n")) + "</code></pre>");
+          codeBuf = [];
+          inCode = false;
+        } else {
+          inCode = true;
+          codeBuf = [];
+        }
+        return;
+      }
+      if (inCode) {
+        codeBuf.push(line);
+        return;
+      }
+      if (/^\|.*\|$/.test(trimmed)) {
+        flushList();
+        flushQuote();
+        tableRows.push(trimmed);
+        return;
+      }
+      flushTable();
+      if (/^>\s?/.test(trimmed)) {
+        flushList();
+        quoteBuf.push(trimmed.replace(/^>\s?/, ""));
+        return;
+      }
+      flushQuote();
+      if (!trimmed) {
+        flushList();
+        return;
+      }
+      if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+        flushList();
+        html.push("<hr>");
+        return;
+      }
+      var heading = trimmed.match(/^(#{1,4})\s+(.*)$/);
+      if (heading) {
+        flushList();
+        var level = heading[1].length;
+        html.push("<h" + level + ">" + formatInlineMarkdown(escapeHtml(heading[2])) + "</h" + level + ">");
+        return;
+      }
+      var ul = trimmed.match(/^[-*+]\s+(.*)$/);
+      if (ul) {
+        if (listTag !== "ul") {
+          flushList();
+          listTag = "ul";
+          html.push("<ul>");
+        }
+        html.push("<li>" + formatInlineMarkdown(escapeHtml(ul[1])) + "</li>");
+        return;
+      }
+      var ol = trimmed.match(/^\d+\.\s+(.*)$/);
+      if (ol) {
+        if (listTag !== "ol") {
+          flushList();
+          listTag = "ol";
+          html.push("<ol>");
+        }
+        html.push("<li>" + formatInlineMarkdown(escapeHtml(ol[1])) + "</li>");
+        return;
+      }
+      flushList();
+      html.push("<p>" + formatInlineMarkdown(escapeHtml(trimmed)) + "</p>");
+    });
+    if (inCode) {
+      html.push("<pre><code>" + escapeHtml(codeBuf.join("\n")) + "</code></pre>");
+    }
+    flushList();
+    flushQuote();
+    flushTable();
+    return '<div class="md-body">' + html.join("") + "</div>";
+  }
+
+  function renderRichDoc(preview, emptyText, docKey) {
+    if (!preview) {
+      return `<p class="muted">${escapeHtml(emptyText)}</p>`;
+    }
+    var rawMode = !!state.docRawMode[docKey];
+    var pathHtml = preview.path
+      ? `<span class="preview-path">文件路径：<code>${escapeHtml(preview.path)}</code></span>`
+      : `<span class="preview-path muted">未绑定文件路径</span>`;
+    if (preview.error) {
+      return `<div class="doc-toolbar">${pathHtml}</div><div class="notice error">${escapeHtml(preview.error)}</div>`;
+    }
+    if (!preview.exists) {
+      return `<div class="doc-toolbar">${pathHtml}</div><div class="notice">${escapeHtml(emptyText)}</div>`;
+    }
+    var toggleBtn = `<button type="button" class="btn btn-ghost btn-sm" data-doc-raw-toggle="${escapeHtml(docKey)}">${rawMode ? "切换排版阅读" : "查看 Markdown 原文"}</button>`;
+    var bodyHtml = rawMode
+      ? `<pre class="preview">${escapeHtml(preview.content || "")}</pre>`
+      : `<div class="doc-body-wrap">${renderMarkdown(preview.content || "")}</div>`;
+    return `<div class="doc-toolbar">${pathHtml}${toggleBtn}</div>` +
+      (preview.truncated ? `<p class="hint">文档较大，仅展示前 256 KB 内容。</p>` : "") +
+      bodyHtml;
+  }
+
+  function renderGitGroupPanel(gitSummary) {
+    if (!gitSummary || !gitSummary.available) {
+      return `<p class="muted">暂无可用的 Git 集成枝变更记录（可能尚未创建提交或工作区不可访问）。</p>`;
+    }
+    var commits = Array.isArray(gitSummary.commits) ? gitSummary.commits : [];
+    var commitsHtml = commits.length
+      ? `<ul class="git-commit-list">${commits.map(function (c) {
+          return `<li class="git-commit-item"><code>${escapeHtml(c.sha)}</code><span>${escapeHtml(c.subject)}</span><span class="git-commit-date">${escapeHtml(c.author_date || "")}</span></li>`;
+        }).join("")}</ul>`
+      : `<p class="muted">当前集成枝 <code>${escapeHtml(gitSummary.target_ref)}</code> 相对基线 <code>${escapeHtml(gitSummary.base_commit)}</code> 暂无新提交。</p>`;
+    var statHtml = gitSummary.diff_stat
+      ? `<div><span class="meta-label">文件改动汇总（${escapeHtml(gitSummary.files_changed || 0)} 个文件）</span><pre class="preview">${escapeHtml(gitSummary.diff_stat)}</pre></div>`
+      : "";
+    return `<div class="git-summary-box">
+      <p class="hint">基线 <code>${escapeHtml(gitSummary.base_commit)}</code> → 集成枝 <code>${escapeHtml(gitSummary.target_ref)}</code> · 累计 <strong>${escapeHtml(gitSummary.commit_count || 0)}</strong> 个提交 · 改动 <strong>${escapeHtml(gitSummary.files_changed || 0)}</strong> 个文件</p>
+      ${commitsHtml}
+      ${statHtml}
+    </div>`;
+  }
+
+  function renderGitTaskDiffPanel(gitDiff) {
+    if (!gitDiff || !gitDiff.available) {
+      return `<p class="muted">该任务当前尚未产生合入提交或本地工作树改动。</p>`;
+    }
+    return `<div class="git-summary-box">
+      <p class="hint"><strong>${escapeHtml(gitDiff.ref_label || "代码改动")}</strong>${gitDiff.commit_subject ? " · " + escapeHtml(gitDiff.commit_subject) : ""}${gitDiff.files_changed ? " · 涉及 " + escapeHtml(gitDiff.files_changed) + " 个文件" : ""}</p>
+      ${gitDiff.diff_stat ? `<div><span class="meta-label">变更文件统计（git diff --stat）</span><pre class="preview">${escapeHtml(gitDiff.diff_stat)}</pre></div>` : ""}
+      ${gitDiff.dirty_status ? `<div><span class="meta-label">工作树未提交文件（git status --short）</span><pre class="preview small">${escapeHtml(gitDiff.dirty_status)}</pre></div>` : ""}
+    </div>`;
   }
 
   async function refreshGroupDrawer(groupId, silent) {
@@ -836,66 +1049,200 @@
       if (!detail || !detail.group) {
         throw new Error("任务组详情响应异常");
       }
-      renderGroupDrawer(detail.group, detail.tasks || [], detail.overview || {}, detail.manifest || null);
+      state.groupDetailData = detail;
+      renderGroupPage(detail);
     } catch (err) {
       if (seq !== requestSeq.groupDrawer || state.selectedGroupId !== groupId) { return; }
-      byId("group-detail-overview").innerHTML = `<div class="notice error">任务组详情加载失败：${escapeHtml(err.message)}</div>`;
+      byId("group-page-hero").innerHTML = `<div class="notice error">任务组详情加载失败：${escapeHtml(err.message)}</div>`;
       if (!silent) { showToast("任务组详情加载失败：" + err.message, "error"); }
     }
   }
 
-  function renderGroupDrawer(group, tasks, overview, manifest) {
+  function renderGroupPage(detail) {
+    var group = detail.group || {};
+    var tasks = Array.isArray(detail.tasks) ? detail.tasks : [];
+    var badges = detail.task_badges || {};
+    var stats = detail.stats || {};
+    var overview = detail.overview || {};
+    var designDoc = detail.design_doc || null;
+    var manifest = detail.manifest || null;
+    var gitSummary = detail.git_summary || null;
+    var timeline = Array.isArray(detail.timeline) ? detail.timeline : [];
     var status = String(group.status || "staged");
+    var mode = String(group.dispatch_mode || "gated");
     var ymd = groupDateYMD(group);
-    byId("group-drawer-title").textContent = (group.group_id || "任务组") + " · " + (group.title || "");
-    byId("group-detail-overview").innerHTML = `
+    var total = Number(stats.total_tasks) || tasks.length || 0;
+    var done = Number(stats.done_tasks) || 0;
+    var pct = total > 0 ? Math.round((done * 100) / total) : 0;
+    var readyCount = dispatchableTasks(group.group_id).length;
+
+    byId("group-page-crumb").textContent = (group.group_id || "任务组") + " · " + (group.title || "");
+    byId("group-page-actions").innerHTML = `
+      ${readyCount > 0 ? `<button class="btn btn-primary btn-sm" type="button" data-group-page-dispatch="${escapeHtml(group.group_id)}">推送就绪任务（${readyCount}）</button>` : ""}
+      ${status === "staged" ? `<button class="btn btn-danger btn-sm" type="button" data-group-detail-delete="${escapeHtml(group.group_id)}">删除暂存组</button>` : ""}
+    `;
+
+    byId("group-page-hero").innerHTML = `
+      <div class="hero-top">
+        <div>
+          <div class="hero-title-row">
+            <span class="group-id">${escapeHtml(group.group_id)}</span>
+            <h2 class="hero-title">${escapeHtml(group.title || group.group_id)}</h2>
+            <span class="status-badge status-${escapeHtml(status === "done" ? "done" : status === "running" ? "in-progress" : "staged")}">${escapeHtml(GROUP_STATUS_LABELS[status] || status)}</span>
+            <span class="dispatch-badge dispatch-${escapeHtml(mode)}">${escapeHtml(dispatchModeLabel(mode))}</span>
+          </div>
+          <div class="hero-meta-row">
+            <span>标题锁定不可修改</span>
+            <span>日期 <code>${escapeHtml(ymd || "—")}</code></span>
+            <span>工作区 <code>${escapeHtml(group.repo_path || "—")}</code></span>
+            <span>起点基线 <code>${escapeHtml(group.base_commit || "—")}</code></span>
+            <span>开发集成枝 <code>${escapeHtml(group.integration_branch || "—")}</code></span>
+            <span>创建 <code>${escapeHtml(formatTime(group.created_at))}</code></span>
+            <span>更新 <code>${escapeHtml(formatTime(group.updated_at))}</code></span>
+          </div>
+        </div>
+      </div>
+      <div class="progress-wrap">
+        <div class="progress-head">
+          <span>整体交付进度</span>
+          <strong>${done} / ${total} 个子任务已完成（${pct}%）</strong>
+        </div>
+        <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+      </div>
+      <div class="kpi-strip">
+        <div class="kpi-item kpi-ok"><span>已完成 / 总数</span><strong>${done}/${total}</strong></div>
+        <div class="kpi-item"><span>执行中 / 待审验</span><strong>${Number(stats.running_tasks) || 0} / ${Number(stats.pending_tasks) || 0}</strong></div>
+        <div class="kpi-item ${(Number(stats.escalated_tasks) || 0) > 0 ? "kpi-alert" : ""}"><span>需人工处理</span><strong>${Number(stats.escalated_tasks) || 0}</strong></div>
+        <div class="kpi-item ${(Number(stats.open_issues) || 0) + (Number(stats.open_questions) || 0) > 0 ? "kpi-warn" : ""}"><span>未处理问题 / 待答提问</span><strong>${Number(stats.open_issues) || 0} / ${Number(stats.open_questions) || 0}</strong></div>
+        <div class="kpi-item"><span>累计打回 / 返工 / 抽动</span><strong>${Number(stats.total_rejects) || 0} / ${Number(stats.total_reworks) || 0} / ${Number(stats.total_nudges) || 0}</strong></div>
+        <div class="kpi-item"><span>集成枝提交 / 改动文件</span><strong>${gitSummary && gitSummary.available ? (gitSummary.commit_count + " / " + gitSummary.files_changed) : "—"}</strong></div>
+      </div>
+    `;
+
+    var notesFocused = document.activeElement && document.activeElement.id === "group-detail-notes-input";
+    var preservedNotes = notesFocused ? document.activeElement.value : (group.notes || "");
+    var decisionsHtml = overview.decisions || overview.non_goals
+      ? `<div class="overview-field">
+          <span class="overview-label">⚖️ 关键拍板与边界约束</span>
+          <div class="overview-value">${escapeHtml([overview.decisions, overview.non_goals ? "明确不做 / 边界：\n" + overview.non_goals : ""].filter(Boolean).join("\n\n"))}</div>
+        </div>`
+      : `<div class="overview-field">
+          <span class="overview-label">⚖️ 关键拍板与开发分支约定</span>
+          <div class="overview-value">所有子任务均在独立开发集成枝 ${escapeHtml(group.integration_branch || "—")} 上链式推进，主分支全程保持干净，人工实测确认后再合入主干。</div>
+        </div>`;
+    byId("group-page-overview").innerHTML = `
       <div class="overview-header">
         <div>
-          <div class="overview-name-row">
-            <span class="group-id">${escapeHtml(group.group_id)}</span>
-            <h3 class="overview-name">${escapeHtml(group.title || group.group_id)}</h3>
-            <span class="status-badge status-${escapeHtml(status === "done" ? "done" : status === "running" ? "in-progress" : "staged")}">${escapeHtml(GROUP_STATUS_LABELS[status] || status)}</span>
-          </div>
-          <p class="hint">标题建组后锁定不可修改 · 日期 ${escapeHtml(ymd || "—")} · 工作区 <code>${escapeHtml(group.repo_path || "—")}</code> · Base <code>${escapeHtml(group.base_commit || "—")}</code> · 集成枝 <code>${escapeHtml(group.integration_branch || "—")}</code></p>
+          <h3 class="overview-name">前因后果总览</h3>
+          <p class="hint">为什么要做、要做成什么、影响面多大，以及关键架构拍板</p>
         </div>
       </div>
       <div class="overview-fields">
         <div class="overview-field">
-          <span class="overview-label">🎯 具体目的</span>
+          <span class="overview-label">🎯 具体目的（为什么做）</span>
           <div class="overview-value">${escapeHtml(overview.purpose || group.title || "（暂无）")}</div>
         </div>
         <div class="overview-field">
-          <span class="overview-label">🏁 要达成的目标</span>
+          <span class="overview-label">🏁 要达成的目标（做成什么样）</span>
           <div class="overview-value">${escapeHtml(overview.goal || group.title || "（暂无）")}</div>
         </div>
         <div class="overview-field">
-          <span class="overview-label">🌊 影响面评估</span>
+          <span class="overview-label">🌊 影响面有多大（涉及范围与风险）</span>
           <div class="overview-value">${escapeHtml(overview.impact_scope || "（暂无）")}</div>
         </div>
+        ${decisionsHtml}
       </div>
       <div class="overview-notes-box">
-        <label class="overview-label" for="group-detail-notes-input">📝 人类备注（可在此直接修改）</label>
-        <textarea id="group-detail-notes-input" class="notes-textarea" rows="3" placeholder="记录给人类查看的说明、排期或注意点（留空保存可清空；标题不可改）">${escapeHtml(group.notes || "")}</textarea>
+        <label class="overview-label" for="group-detail-notes-input">📝 人类备注（可在此直接修改保存；标题锁定不可改）</label>
+        <textarea id="group-detail-notes-input" class="notes-textarea" rows="3" placeholder="记录给人类查看的说明、排期、验收结论或注意事项（留空保存可清空）">${escapeHtml(preservedNotes)}</textarea>
         <div class="form-actions">
           <button id="group-detail-notes-save" class="btn btn-primary btn-sm" type="button" data-group-notes-save="${escapeHtml(group.group_id)}">保存备注</button>
-          ${status === "staged" ? `<button class="btn btn-danger btn-sm" type="button" data-group-detail-delete="${escapeHtml(group.group_id)}">删除暂存组</button>` : ""}
         </div>
       </div>
     `;
+
     var taskRows = tasks.length ? tasks.map(function (t) {
       var cls = statusClass(t.status);
       var tNotes = String(t.notes || "").trim();
+      var deps = Array.isArray(t.depends_on) && t.depends_on.length ? t.depends_on.join(", ") : "无前置（波次起点）";
+      var b = badges[t.task_id] || {};
+      var alerts = [];
+      if (b.open_issues > 0) { alerts.push(`<span class="issue-alert">⚠ ${b.open_issues} 问题</span>`); }
+      if (b.open_questions > 0) { alerts.push(`<span class="issue-alert">❓ ${b.open_questions} 提问</span>`); }
+      if (t.reject_count > 0 || t.rework_count > 0) { alerts.push(`<span class="counters">打回 ${t.reject_count} · 返工 ${t.rework_count}</span>`); }
       return `<button type="button" class="group-task-link" data-jump-task="${escapeHtml(t.task_id)}">
         <span class="task-id">${escapeHtml(t.task_id)}</span>
         <span class="group-task-link-body">
           <strong>${escapeHtml(t.title || t.task_id)}</strong>
-          ${tNotes ? `<small class="muted">📝 ${escapeHtml(tNotes)}</small>` : ""}
+          <span class="group-task-meta">
+            <span>前置：${escapeHtml(deps)}</span>
+            ${t.merge_commit ? `<span>合入：<code>${escapeHtml(t.merge_commit)}</code></span>` : ""}
+            ${tNotes ? `<span>📝 ${escapeHtml(tNotes)}</span>` : ""}
+          </span>
         </span>
-        <span class="status-badge status-${cls}">${escapeHtml(statusLabel(t.status))}</span>
+        <span class="group-task-right">
+          ${alerts.join("")}
+          <span class="status-badge status-${cls}">${escapeHtml(statusLabel(t.status))}</span>
+        </span>
       </button>`;
     }).join("") : `<p class="muted">该任务组暂无子任务。</p>`;
-    byId("group-detail-tasks").innerHTML = `<h3>组内子任务（${tasks.length} 个 · 点击进入子任务详情）</h3><div class="group-task-list">${taskRows}</div>`;
-    byId("group-detail-manifest").innerHTML = renderPreview(manifest, "暂无 MANIFEST.md");
+    byId("group-page-tasks").innerHTML = `
+      <div class="card-head">
+        <div>
+          <h3>组内子任务执行清单（${tasks.length} 个）</h3>
+          <p class="muted">点击任意子任务进入独立的子任务详情页（支持查看原始总需求、上下游因果链与交付报告）</p>
+        </div>
+      </div>
+      <div class="group-task-list">${taskRows}</div>
+    `;
+
+    if (!state.groupDocTab) {
+      state.groupDocTab = (designDoc && designDoc.exists) ? "design" : ((manifest && manifest.exists) ? "manifest" : "design");
+    }
+    renderGroupDocsHub(detail);
+  }
+
+  function renderGroupDocsHub(detail) {
+    var box = byId("group-page-docs");
+    if (!box || !detail) { return; }
+    var designDoc = detail.design_doc || null;
+    var manifest = detail.manifest || null;
+    var gitSummary = detail.git_summary || null;
+    var timeline = Array.isArray(detail.timeline) ? detail.timeline : [];
+    var active = state.groupDocTab || "design";
+    var tabs = [
+      { id: "design", label: "📐 原始总需求与设计文档 (DESIGN.md)", badge: designDoc && designDoc.exists ? "原始需求" : "未生成", missing: !(designDoc && designDoc.exists) },
+      { id: "manifest", label: "📋 架构师交接单 (MANIFEST.md)", badge: manifest && manifest.exists ? "已就绪" : "无", missing: !(manifest && manifest.exists) },
+      { id: "git", label: "🧬 代码变更与 Git 脉络", badge: gitSummary && gitSummary.available ? (gitSummary.commit_count + " commits") : "无", missing: !(gitSummary && gitSummary.available) },
+      { id: "timeline", label: "🕒 全组事件时间线", badge: String(timeline.length), missing: !timeline.length }
+    ];
+    var contentHtml = "";
+    if (active === "design") {
+      contentHtml = renderRichDoc(designDoc, "该任务组尚未落盘总需求设计文档（DESIGN.md）。后续经 /taskhub 拆包时会自动生成并展示在这里。", "group-design");
+    } else if (active === "manifest") {
+      contentHtml = renderRichDoc(manifest, "暂无 MANIFEST.md 架构师交接单。", "group-manifest");
+    } else if (active === "git") {
+      contentHtml = renderGitGroupPanel(gitSummary);
+    } else {
+      contentHtml = renderTimeline(timeline);
+    }
+    box.innerHTML = `
+      <div class="doc-hub-head">
+        <div>
+          <h3>原始需求、交接单与代码演进</h3>
+          <p class="muted">从最初定稿的原始需求，到架构拆包交接单、真实 Git 提交与完整事件流</p>
+        </div>
+        <div class="doc-tabs" role="tablist">
+          ${tabs.map(function (tab) {
+            return `<button type="button" class="doc-tab-btn${tab.id === active ? " active" : ""}" data-group-doc-tab="${tab.id}">
+              <span>${escapeHtml(tab.label)}</span>
+              <span class="doc-tab-badge${tab.missing ? " missing" : ""}">${escapeHtml(tab.badge)}</span>
+            </button>`;
+          }).join("")}
+        </div>
+      </div>
+      <div class="doc-hub-body">${contentHtml}</div>
+    `;
   }
 
   async function saveGroupDetailNotes(groupId, button) {
@@ -972,12 +1319,12 @@
   }
 
   function renderDrawer(task, detail, runtimeState, questions) {
-    var group = state.groups.find(function (item) { return item.group_id === task.group_id; }) || {};
+    var group = (detail && detail.group) || state.groups.find(function (item) { return item.group_id === task.group_id; }) || {};
     state.drawerTask = task;
     state.drawerGroup = group;
+    state.taskDetailBundle = { task: task, group: group, detail: detail };
     var runtime = runtimeState || detail.runtime_state || null;
     var questionList = Array.isArray(questions) ? questions : (Array.isArray(detail.questions) ? detail.questions : []);
-    byId("drawer-title").textContent = (task.task_id || "任务") + " · " + (task.title || "");
     var observers = state.observers.filter(function (obs) { return obs.task_id === task.task_id; });
     var online = observers.some(function (obs) { return !!obs.online; });
     var depList = Array.isArray(task.depends_on) && task.depends_on.length ? task.depends_on.map(function (dep) { return escapeHtml(dep); }).join("、") : "无";
@@ -987,41 +1334,141 @@
     var mergeValue = String(task.merge_commit || detail.merge_commit || "").trim();
     var issueCount = openIssues(detail.issues).length;
     var overview = detail.overview || {};
-    var taskNotes = String(task.notes || "");
+    var groupOverview = detail.group_overview || {};
+    var upstream = Array.isArray(detail.upstream_tasks) ? detail.upstream_tasks : [];
+    var downstream = Array.isArray(detail.downstream_tasks) ? detail.downstream_tasks : [];
+
+    byId("task-page-crumb").textContent = (task.task_id || "任务") + " · " + (task.title || "");
+    var groupCrumb = byId("task-page-group-crumb");
+    var groupSep = byId("task-page-group-sep");
+    if (task.group_id) {
+      groupCrumb.textContent = "任务组 " + task.group_id;
+      groupCrumb.setAttribute("data-open-group-from-task", task.group_id);
+      groupCrumb.classList.remove("hidden");
+      groupSep.classList.remove("hidden");
+    } else {
+      groupCrumb.classList.add("hidden");
+      groupSep.classList.add("hidden");
+    }
+    byId("task-page-actions").innerHTML = task.group_id
+      ? `<button class="btn btn-sm" type="button" data-open-group-from-task="${escapeHtml(task.group_id)}">查看所属任务组详情</button>`
+      : "";
+
+    byId("task-page-hero").innerHTML = `
+      <div class="hero-top">
+        <div>
+          <div class="hero-title-row">
+            <span class="task-id">${escapeHtml(task.task_id)}</span>
+            <h2 class="hero-title">${escapeHtml(task.title || task.task_id)}</h2>
+            <span class="status-badge status-${statusClass(task.status)}">${escapeHtml(statusLabel(task.status))}</span>
+            ${runtimeBadgeHtml(runtime, task.status)}
+          </div>
+          <div class="hero-meta-row">
+            <span>任务名锁定不可修改</span>
+            <span>所属任务组 <code>${escapeHtml(task.group_id || "—")}</code>（${escapeHtml(group.title || "—")}）</span>
+            <span>工作区 <code>${escapeHtml(group.repo_path || "—")}</code></span>
+            <span>创建 <code>${escapeHtml(formatTime(task.created_at))}</code></span>
+            <span>更新 <code>${escapeHtml(formatTime(task.updated_at))}</code></span>
+          </div>
+        </div>
+      </div>
+      ${task.escalation_reason ? `<div class="escalation-reason">⚠ 升级原因：${escapeHtml(task.escalation_reason)}</div>` : ""}
+    `;
+
+    var upHtml = upstream.length ? upstream.map(function (u) {
+      return `<button type="button" class="chain-link" data-jump-task="${escapeHtml(u.task_id)}">
+        <span class="chain-link-top">
+          <span class="task-id">${escapeHtml(u.task_id)}</span>
+          <span class="status-badge status-${statusClass(u.status)}">${escapeHtml(statusLabel(u.status))}</span>
+        </span>
+        <span class="chain-link-title">${escapeHtml(u.title || u.task_id)}</span>
+        ${u.merge_commit ? `<small class="muted">合入：<code>${escapeHtml(u.merge_commit)}</code></small>` : ""}
+      </button>`;
+    }).join("") : `<p class="muted">无前置依赖（本任务为波次起点，直接从任务组基线启动）。</p>`;
+
+    var downHtml = downstream.length ? downstream.map(function (d) {
+      return `<button type="button" class="chain-link" data-jump-task="${escapeHtml(d.task_id)}">
+        <span class="chain-link-top">
+          <span class="task-id">${escapeHtml(d.task_id)}</span>
+          <span class="status-badge status-${statusClass(d.status)}">${escapeHtml(statusLabel(d.status))}</span>
+        </span>
+        <span class="chain-link-title">${escapeHtml(d.title || d.task_id)}</span>
+      </button>`;
+    }).join("") : `<p class="muted">无下游依赖任务（末端收尾节点）。</p>`;
+
+    byId("task-page-causality").innerHTML = `
+      <div class="card-head">
+        <div>
+          <h3>前因后果链路（上游依赖 → 当前节点 → 下游影响）</h3>
+          <p class="muted">理清本任务从哪里来、落在哪条代码基线上、完成后会解锁哪些后续任务</p>
+        </div>
+      </div>
+      <div class="causality-grid">
+        <div class="causality-col">
+          <h3>⬅️ 前置依赖（前因 · ${upstream.length}）</h3>
+          ${upHtml}
+        </div>
+        <div class="causality-col causality-current">
+          <h3>📍 当前任务节点与代码血缘</h3>
+          <div class="chain-meta-list">
+            <div>开工基线（Effective Base）：<code>${escapeHtml(baseValue)}</code></div>
+            <div>合入提交（Merge Commit）：<code>${escapeHtml(mergeValue || "尚未合入")}</code></div>
+            <div>开发集成枝：<code>${escapeHtml(group.integration_branch || "—")}</code></div>
+            <div>计划审次 / 交付轮次：Plan Rev ${escapeHtml(Number(task.plan_rev) || 0)} · Report Rev ${escapeHtml(Number(task.report_rev) || 0)}</div>
+            <div>打回 / 返工：${Number(task.reject_count) || 0}/${maxReject} · ${Number(task.rework_count) || 0}/${maxRework}</div>
+            <div>未处理问题 / 待答提问：${issueCount} / ${questionList.filter(function (q) { return q.status === "pending"; }).length}</div>
+          </div>
+        </div>
+        <div class="causality-col">
+          <h3>➡️ 下游解锁（后果 · ${downstream.length}）</h3>
+          ${downHtml}
+        </div>
+      </div>
+    `;
+
+    var taskNotesFocused = document.activeElement && document.activeElement.id === "task-detail-notes-input";
+    var preservedTaskNotes = taskNotesFocused ? document.activeElement.value : String(task.notes || "");
     byId("detail-overview").innerHTML = `
       <div class="overview-header">
         <div>
-          <div class="overview-name-row">
-            <span class="task-id">${escapeHtml(task.task_id)}</span>
-            <h3 class="overview-name">${escapeHtml(task.title || task.task_id)}</h3>
-            <span class="status-badge status-${statusClass(task.status)}">${escapeHtml(statusLabel(task.status))}</span>
-          </div>
-          <p class="hint">任务名锁定不可修改 · 所属组 <code>${escapeHtml(task.group_id || "—")}</code></p>
+          <h3 class="overview-name">任务目的、目标、影响面与人类备注</h3>
+          <p class="hint">任务名称锁定不可修改，人类备注可随时在此直接更新</p>
         </div>
-        ${task.group_id ? `<button class="btn btn-ghost btn-sm" type="button" data-open-group-from-task="${escapeHtml(task.group_id)}">查看任务组详情</button>` : ""}
       </div>
       <div class="overview-fields">
         <div class="overview-field">
-          <span class="overview-label">🎯 具体目的</span>
+          <span class="overview-label">🎯 具体目的（为什么做这个子任务）</span>
           <div class="overview-value">${escapeHtml(overview.purpose || task.title || "（暂无）")}</div>
         </div>
         <div class="overview-field">
-          <span class="overview-label">🏁 要达成的目标</span>
+          <span class="overview-label">🏁 要达成的目标（交付什么、怎么算完成）</span>
           <div class="overview-value">${escapeHtml(overview.goal || task.title || "（暂无）")}</div>
         </div>
-        <div class="overview-field">
-          <span class="overview-label">🌊 影响面有多大</span>
+        <div class="overview-field span-2">
+          <span class="overview-label">🌊 影响面有多大（涉及文件、模块与风险边界）</span>
           <div class="overview-value">${escapeHtml(overview.impact_scope || "（暂无）")}</div>
         </div>
       </div>
+      ${group.group_id ? `<div class="parent-context-strip">
+        <strong>所属总需求背景（${escapeHtml(group.group_id)} · ${escapeHtml(group.title || "")}）：</strong>
+        ${escapeHtml(groupOverview.purpose || groupOverview.goal || group.title || "")}
+        ${group.notes ? `<br><span>📝 任务组备注：${escapeHtml(group.notes)}</span>` : ""}
+      </div>` : ""}
       <div class="overview-notes-box">
-        <label class="overview-label" for="task-detail-notes-input">📝 任务备注（可在此直接修改）</label>
-        <textarea id="task-detail-notes-input" class="notes-textarea" rows="2" placeholder="记录给人类查看的备注（留空保存可清空；任务名不可改）">${escapeHtml(taskNotes)}</textarea>
+        <label class="overview-label" for="task-detail-notes-input">📝 任务备注（可在此直接修改保存）</label>
+        <textarea id="task-detail-notes-input" class="notes-textarea" rows="2" placeholder="记录给人类查看的备注（留空保存可清空；任务名不可改）">${escapeHtml(preservedTaskNotes)}</textarea>
         <div class="form-actions">
           <button id="task-detail-notes-save" class="btn btn-primary btn-sm" type="button" data-task-notes-save="${escapeHtml(task.task_id)}">保存任务备注</button>
         </div>
       </div>
     `;
+
+    if (!state.taskDocTab) {
+      var hasDesign = !!(detail.design_doc && detail.design_doc.exists);
+      state.taskDocTab = hasDesign ? "design" : "task_md";
+    }
+    renderTaskDocsHub(detail);
+
     byId("detail-summary").innerHTML = `
       <div class="detail-grid">
         ${renderDetailItem("Task ID", `<code>${escapeHtml(task.task_id)}</code>`)}
@@ -1037,8 +1484,7 @@
         ${renderDetailItem("实时运行态", runtime ? runtimeBadgeHtml(runtime, task.status) + (isTerminalTask(task.status) ? "" : " " + runtimeNudgeHtml(runtime)) : runtimeBadgeHtml(null, task.status))}
         ${renderDetailItem("打回 / 返工", `<span class="counters">打回 ${Number(task.reject_count) || 0}/${maxReject} · 返工 ${Number(task.rework_count) || 0}/${maxRework}</span>`)}
         ${renderDetailItem("depends_on 前置", depList)}
-      </div>
-      ${task.escalation_reason ? `<div class="escalation-reason">⚠ 升级原因：${escapeHtml(task.escalation_reason)}</div>` : ""}`;
+      </div>`;
     renderDrawerActions(task, group);
     renderMessagePanel(task);
     renderIssueSection(task, detail.issues);
@@ -1046,9 +1492,58 @@
     renderQuestionsSection(task, questionList);
     byId("detail-timeline").innerHTML = renderTimeline(detail.events);
     byId("detail-approvals").innerHTML = renderApprovals(detail.approvals);
-    byId("detail-task-md").innerHTML = renderPreview(detail.task_md, "暂无 TASK.md");
-    byId("detail-patch").innerHTML = renderPreview(detail.patch, "暂无 PATCH.md");
-    byId("detail-report").innerHTML = renderPreview(detail.delivery_report, "暂无 delivery_report.md");
+  }
+
+  function renderTaskDocsHub(detail) {
+    var box = byId("task-page-docs");
+    if (!box || !detail) { return; }
+    var active = state.taskDocTab || "design";
+    var designDoc = detail.design_doc || null;
+    var taskMd = detail.task_md || null;
+    var report = detail.delivery_report || null;
+    var patch = detail.patch || null;
+    var manifest = detail.manifest || null;
+    var gitDiff = detail.git_diff || null;
+    var tabs = [
+      { id: "design", label: "📐 原始总需求设计 (DESIGN.md)", badge: designDoc && designDoc.exists ? "原始需求" : "未生成", missing: !(designDoc && designDoc.exists) },
+      { id: "task_md", label: "📄 本任务规格书 (TASK.md)", badge: taskMd && taskMd.exists ? "规格" : "无", missing: !(taskMd && taskMd.exists) },
+      { id: "report", label: "📦 交付报告 (delivery_report.md)", badge: report && report.exists ? "已交付" : "待交付", missing: !(report && report.exists) },
+      { id: "git_diff", label: "🧬 实际代码改动", badge: gitDiff && gitDiff.available ? (gitDiff.files_changed + " 文件") : "无", missing: !(gitDiff && gitDiff.available) },
+      { id: "patch", label: "🔧 返工补丁 (PATCH.md)", badge: patch && patch.exists ? "有返工" : "无", missing: !(patch && patch.exists), warn: !!(patch && patch.exists) },
+      { id: "manifest", label: "📋 任务组交接单 (MANIFEST.md)", badge: manifest && manifest.exists ? "交接单" : "无", missing: !(manifest && manifest.exists) }
+    ];
+    var bodyHtml = "";
+    if (active === "design") {
+      bodyHtml = renderRichDoc(designDoc, "所属任务组尚未落盘原始总需求设计文档（DESIGN.md）。后续经 /taskhub 拆包时会自动生成并同步展示在每个子任务详情页中。", "task-design");
+    } else if (active === "task_md") {
+      bodyHtml = renderRichDoc(taskMd, "暂无 TASK.md", "task-md");
+    } else if (active === "report") {
+      bodyHtml = renderRichDoc(report, "暂无 delivery_report.md（任务交付后会显示在这里）", "task-report");
+    } else if (active === "git_diff") {
+      bodyHtml = renderGitTaskDiffPanel(gitDiff);
+    } else if (active === "patch") {
+      bodyHtml = renderRichDoc(patch, "暂无 PATCH.md（未触发返工）", "task-patch");
+    } else {
+      bodyHtml = renderRichDoc(manifest, "暂无 MANIFEST.md", "task-manifest");
+    }
+    box.innerHTML = `
+      <div class="doc-hub-head">
+        <div>
+          <h3>原始总需求、施工规格与实际成果</h3>
+          <p class="muted">直接在此对照最初定稿的原始需求文档、本任务契约、执行器交付报告与真实代码改动</p>
+        </div>
+        <div class="doc-tabs" role="tablist">
+          ${tabs.map(function (tab) {
+            var badgeCls = tab.warn ? " warn" : (tab.missing ? " missing" : "");
+            return `<button type="button" class="doc-tab-btn${tab.id === active ? " active" : ""}" data-task-doc-tab="${tab.id}">
+              <span>${escapeHtml(tab.label)}</span>
+              <span class="doc-tab-badge${badgeCls}">${escapeHtml(tab.badge)}</span>
+            </button>`;
+          }).join("")}
+        </div>
+      </div>
+      <div class="doc-hub-body">${bodyHtml}</div>
+    `;
   }
 
   function renderMessagePanel(task) {
@@ -1840,17 +2335,19 @@
     }
   }
 
-  function activateTab(name) {
+  function activateTab(name, pushHash) {
+    state.selectedTaskId = null;
+    state.selectedGroupId = null;
+    state.drawerTask = null;
+    state.drawerGroup = null;
     state.activeTab = name;
-    document.querySelectorAll(".tab-btn").forEach(function (button) {
-      var active = button.getAttribute("data-tab") === name;
-      button.classList.toggle("active", active);
-      button.setAttribute("aria-selected", active ? "true" : "false");
-    });
-    ["board", "notify", "disaster"].forEach(function (key) {
-      var panel = byId("tab-" + key);
-      if (panel) { panel.classList.toggle("active", key === name); }
-    });
+    if (pushHash !== false) {
+      var targetHash = name === "board" ? "#/board" : "#/" + name;
+      if (window.location.hash !== targetHash) {
+        window.location.hash = targetHash;
+      }
+    }
+    showMainView(name);
     if (name === "notify") {
       void loadNotifiers();
       void loadDeliveries();
@@ -1861,11 +2358,46 @@
     }
   }
 
+  function applyRouteFromHash() {
+    var raw = String(window.location.hash || "").replace(/^#\/?/, "");
+    if (!raw || raw === "board") {
+      activateTab("board", false);
+      return;
+    }
+    if (raw === "notify" || raw === "disaster") {
+      activateTab(raw, false);
+      return;
+    }
+    if (raw.indexOf("group/") === 0) {
+      var gid = decodeURIComponent(raw.slice("group/".length)).trim();
+      if (gid) {
+        openGroupPage(gid, false);
+        return;
+      }
+    }
+    if (raw.indexOf("task/") === 0) {
+      var tid = decodeURIComponent(raw.slice("task/".length)).trim();
+      if (tid) {
+        openTaskPage(tid, false);
+        return;
+      }
+    }
+    activateTab("board", false);
+  }
+
   function bindEvents() {
     document.querySelectorAll(".tab-btn").forEach(function (button) {
       button.addEventListener("click", function () {
-        activateTab(button.getAttribute("data-tab"));
+        activateTab(button.getAttribute("data-tab"), true);
       });
+    });
+    document.querySelectorAll("[data-nav-board]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        activateTab("board", true);
+      });
+    });
+    window.addEventListener("hashchange", function () {
+      applyRouteFromHash();
     });
     byId("global-refresh").addEventListener("click", function () {
       if (state.activeTab === "notify") {
@@ -1873,6 +2405,10 @@
         void loadDeliveries();
       } else if (state.activeTab === "disaster") {
         void loadHealth();
+      } else if (state.activeTab === "group-detail" && state.selectedGroupId) {
+        void refreshGroupDrawer(state.selectedGroupId, false);
+      } else if (state.activeTab === "task-detail" && state.selectedTaskId) {
+        void refreshDrawer(state.selectedTaskId, false);
       }
       void loadBoard();
     });
@@ -1962,44 +2498,29 @@
       }
       var openGroupBtn = event.target.closest("[data-open-group]");
       if (openGroupBtn) {
-        openGroupDrawer(openGroupBtn.getAttribute("data-open-group"));
+        openGroupPage(openGroupBtn.getAttribute("data-open-group"), true);
         return;
       }
       var card = event.target.closest(".task-card");
-      if (card) { openDrawer(card.getAttribute("data-task-id")); }
+      if (card) { openTaskPage(card.getAttribute("data-task-id"), true); }
     });
     byId("groups").addEventListener("keydown", function (event) {
       if (event.key !== "Enter" && event.key !== " ") { return; }
       var card = event.target.closest(".task-card");
       if (card) {
         event.preventDefault();
-        openDrawer(card.getAttribute("data-task-id"));
+        openTaskPage(card.getAttribute("data-task-id"), true);
       }
     });
-    byId("drawer-close").addEventListener("click", function () { closeDrawer(false); });
-    byId("group-drawer-close").addEventListener("click", function () { closeGroupDrawer(false); });
-    byId("drawer-backdrop").addEventListener("click", function () {
-      closeDrawer(false);
-      closeGroupDrawer(false);
-    });
-    document.addEventListener("keydown", function (event) {
-      if (event.key === "Escape") {
-        if (state.selectedTaskId) { closeDrawer(false); }
-        if (state.selectedGroupId) { closeGroupDrawer(false); }
-      }
-    });
-    byId("detail-overview").addEventListener("click", function (event) {
-      var saveBtn = event.target.closest("button[data-task-notes-save]");
-      if (saveBtn) {
-        void saveTaskDetailNotes(saveBtn.getAttribute("data-task-notes-save"), saveBtn);
+    byId("page-group-detail").addEventListener("click", function (event) {
+      var dispatchBtn = event.target.closest("button[data-group-page-dispatch]");
+      if (dispatchBtn) {
+        var dgid = dispatchBtn.getAttribute("data-group-page-dispatch");
+        void dispatchGroup(dgid, dispatchBtn).then(function () {
+          if (state.selectedGroupId === dgid) { void refreshGroupDrawer(dgid, true); }
+        });
         return;
       }
-      var jumpGroupBtn = event.target.closest("button[data-open-group-from-task]");
-      if (jumpGroupBtn) {
-        openGroupDrawer(jumpGroupBtn.getAttribute("data-open-group-from-task"));
-      }
-    });
-    byId("group-drawer-content").addEventListener("click", function (event) {
       var saveBtn = event.target.closest("button[data-group-notes-save]");
       if (saveBtn) {
         void saveGroupDetailNotes(saveBtn.getAttribute("data-group-notes-save"), saveBtn);
@@ -2010,14 +2531,61 @@
         var gid = delBtn.getAttribute("data-group-detail-delete");
         void deleteStagedGroup(gid, delBtn).then(function () {
           if (!state.groups.some(function (g) { return g.group_id === gid; })) {
-            closeGroupDrawer(false);
+            activateTab("board", true);
           }
         });
         return;
       }
       var jumpTaskBtn = event.target.closest("button[data-jump-task]");
       if (jumpTaskBtn) {
-        openDrawer(jumpTaskBtn.getAttribute("data-jump-task"));
+        openTaskPage(jumpTaskBtn.getAttribute("data-jump-task"), true);
+        return;
+      }
+      var tabBtn = event.target.closest("button[data-group-doc-tab]");
+      if (tabBtn) {
+        state.groupDocTab = tabBtn.getAttribute("data-group-doc-tab") || "design";
+        if (state.groupDetailData) { renderGroupDocsHub(state.groupDetailData); }
+        return;
+      }
+      var rawBtn = event.target.closest("button[data-doc-raw-toggle]");
+      if (rawBtn) {
+        var docKey = rawBtn.getAttribute("data-doc-raw-toggle");
+        state.docRawMode[docKey] = !state.docRawMode[docKey];
+        if (state.groupDetailData) { renderGroupDocsHub(state.groupDetailData); }
+      }
+    });
+    byId("page-task-detail").addEventListener("click", function (event) {
+      var jumpGroupBtn = event.target.closest("[data-open-group-from-task]");
+      if (jumpGroupBtn) {
+        var targetGid = jumpGroupBtn.getAttribute("data-open-group-from-task");
+        if (targetGid) { openGroupPage(targetGid, true); }
+        return;
+      }
+      var jumpTaskBtn = event.target.closest("button[data-jump-task]");
+      if (jumpTaskBtn) {
+        openTaskPage(jumpTaskBtn.getAttribute("data-jump-task"), true);
+        return;
+      }
+      var saveBtn = event.target.closest("button[data-task-notes-save]");
+      if (saveBtn) {
+        void saveTaskDetailNotes(saveBtn.getAttribute("data-task-notes-save"), saveBtn);
+        return;
+      }
+      var tabBtn = event.target.closest("button[data-task-doc-tab]");
+      if (tabBtn) {
+        state.taskDocTab = tabBtn.getAttribute("data-task-doc-tab") || "design";
+        if (state.taskDetailBundle && state.taskDetailBundle.detail) {
+          renderTaskDocsHub(state.taskDetailBundle.detail);
+        }
+        return;
+      }
+      var rawBtn = event.target.closest("button[data-doc-raw-toggle]");
+      if (rawBtn) {
+        var docKey = rawBtn.getAttribute("data-doc-raw-toggle");
+        state.docRawMode[docKey] = !state.docRawMode[docKey];
+        if (state.taskDetailBundle && state.taskDetailBundle.detail) {
+          renderTaskDocsHub(state.taskDetailBundle.detail);
+        }
       }
     });
     byId("detail-actions").addEventListener("click", async function (event) {
@@ -2105,6 +2673,7 @@
     void loadNotifiers();
     void loadDeliveries();
     void loadHealth();
+    applyRouteFromHash();
   }
 
   if (document.readyState === "loading") {
