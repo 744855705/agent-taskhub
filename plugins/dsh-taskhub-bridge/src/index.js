@@ -48,7 +48,7 @@ const TERMINAL_TASK_STATUSES = new Set(['done', 'cancelled']);
  * @param {object} [patch] plugin config supplied by the cordis patch entry
  */
 export async function apply(ctx, patch) {
-  const config = normalizeConfig(ctx, patch);
+  const config = normalizeConfig(patch);
   if (config.enabled === false) return;
 
   const log = createLogger(ctx);
@@ -935,10 +935,9 @@ export function resolveTokenPath(rawPath, env = process.env) {
   return path.resolve(raw);
 }
 
-function normalizeConfig(ctx, patch) {
+function normalizeConfig(patch) {
   const merged = {
     ...DEFAULT_CONFIG,
-    ...readConfigObject(ctx?.config),
     ...readConfigObject(patch),
   };
   const preset = typeof merged.permissionPreset === 'string' && merged.permissionPreset.trim()

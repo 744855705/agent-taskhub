@@ -925,3 +925,45 @@ test('v1.2 workspace anchor: launch reuses the existing main-repo workspace and 
   assert.equal(fallbackHost.state.workspaceCreates.length, 1);
   assert.equal(fallbackHost.state.workspaceCreates[0], '/tmp/new-repo', 'unmatched workspace must create at repo_path, not worktree_path');
 });
+
+test('cordis strict proxy: apply() never reads undeclared properties like ctx.config', async (t) => {
+  const dir = tempTokenDir(t);
+  const tokenPath = writeToken(dir);
+  const live = new Set();
+  const server = await createServer((req, res) => {
+    if (req.url.startsWith('/api/v1/events/launcher')) {
+      writeSseHead(res);
+      live.add(res);
+      req.on('close', () => live.delete(res));
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/api/v1/tasks') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, tasks: [] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end('{}');
+  });
+  t.after(() => server.close());
+
+  const host = createMockHost();
+  const allowedProps = new Set(['logger', 'get', 'on', 'effect', 'dispose', 'then']);
+  const strictProxy = new Proxy(host.ctx, {
+    get(target, prop, receiver) {
+      if (typeof prop === 'symbol' || allowedProps.has(prop)) {
+        return Reflect.get(target, prop, receiver);
+      }
+      throw new Error(`cannot get property "${String(prop)}" without inject`);
+    },
+  });
+
+  await mountBridge(t, strictProxy, {
+    enabled: true,
+    serverUrl: server.baseUrl,
+    tokenPath,
+    reconnectBaseMs: 10,
+    reconnectMaxMs: 20,
+  });
+  assert.ok(await waitFor(() => live.size === 1, { timeout: 3000 }), 'bridge must mount and subscribe under strict Cordis Proxy');
+});
