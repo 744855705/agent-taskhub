@@ -15,8 +15,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { createBridgeRuntime, resolveTokenPath } from '../../../packages/taskhub-executor-sdk/src/index.js';
+import { DSHHelperExecutor, createDSHHelperExecutor } from './helper-executor.js';
 
 export { resolveTokenPath };
+export { DSHHelperExecutor, createDSHHelperExecutor };
 
 /** Plugin id registered in the host. */
 export const name = 'taskhub-bridge';
@@ -74,6 +76,12 @@ export async function apply(ctx, patch) {
     getRuntime: () => runtime,
   });
 
+  const helperExecutor = createDSHHelperExecutor({
+    ctx,
+    executorId: config.executorId,
+    lifetimeSignal: lifetime.signal,
+  });
+
   runtime = createBridgeRuntime(adapter, {
     serverUrl: config.serverUrl,
     tokenPath: config.tokenPath,
@@ -83,13 +91,18 @@ export async function apply(ctx, patch) {
     questionPollMs: config.questionPollMs,
     questionTimeoutMs: config.questionTimeoutMs,
     logger: log,
+    helperExecutor,
   });
 
   async function handleApprovalRequest(approvalRequest, next) {
     const passThrough = () => (typeof next === 'function' ? next() : undefined);
     const sessionId = extractSessionId(approvalRequest?.agent)
       ?? readString(approvalRequest?.sessionId)
-      ?? readString(approvalRequest?.session_id);
+      ?? readString(approvalRequest?.session_id)
+      ?? extractSessionId(approvalRequest);
+    if (sessionId && helperExecutor.isHelperSession(sessionId)) {
+      return helperExecutor.handleApprovalRequest(approvalRequest);
+    }
     const taskId = sessionId ? managedSessions.get(sessionId) : undefined;
     // Red line: never touch approvals of ordinary hand-driven sessions.
     if (!taskId || config.permissionPreset === 'danger-full-access') return passThrough();
@@ -110,6 +123,13 @@ export async function apply(ctx, patch) {
   }
 
   function handleQuestionRequest(questionRequest, next) {
+    const sessionId = extractSessionId(questionRequest?.agent)
+      ?? readString(questionRequest?.sessionId)
+      ?? readString(questionRequest?.session_id)
+      ?? extractSessionId(questionRequest);
+    if (sessionId && helperExecutor.isHelperSession(sessionId)) {
+      return helperExecutor.handleQuestionRequest(questionRequest);
+    }
     if (typeof adapter.handleQuestion === 'function') {
       return adapter.handleQuestion(questionRequest, next);
     }
@@ -458,7 +478,7 @@ class DSHExecutorAdapter {
 /**
  * Soft host-service lookup: headless compositions and mocked hosts may lack any service.
  */
-function softService(ctx, serviceName, log) {
+export function softService(ctx, serviceName, log) {
   if (!ctx || typeof ctx.get !== 'function') return undefined;
   try {
     return ctx.get(serviceName) ?? undefined;
@@ -486,7 +506,7 @@ function settle(value, label, log) {
   return value;
 }
 
-function resolveSessionHandle(ctx, sessionId, log) {
+export function resolveSessionHandle(ctx, sessionId, log) {
   const sessions = softService(ctx, 'sessions', log);
   if (typeof sessions?.get === 'function') {
     const found = softCall('sessions.get', () => sessions.get(sessionId), log);
@@ -500,7 +520,7 @@ function resolveSessionHandle(ctx, sessionId, log) {
   return { id: sessionId };
 }
 
-function setPermissionPreset(ctx, session, preset, log) {
+export function setPermissionPreset(ctx, session, preset, log) {
   const permissionPresets = softService(ctx, 'permissionPresets', log);
   if (typeof permissionPresets?.set !== 'function') {
     log.warn('[taskhub-bridge] permissionPresets unavailable, host default sandbox policy applies');
@@ -524,7 +544,7 @@ function renameSession(ctx, session, title, log) {
 }
 
 /** Mirrors the three host shapes of a session handle: agent id, session id, or session header id. */
-function extractSessionId(agent) {
+export function extractSessionId(agent) {
   const candidates = [agent?.id, agent?.session?.id, agent?.session?.header?.id];
   for (const candidate of candidates) {
     const value = readString(candidate);
@@ -534,27 +554,27 @@ function extractSessionId(agent) {
 }
 
 /** Untrusted-input guard: only non-empty strings survive. */
-function readString(value) {
+export function readString(value) {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   return trimmed ? trimmed : undefined;
 }
 
-function describeError(err) {
+export function describeError(err) {
   const code = err?.code ?? err?.name ?? 'Error';
   const message = typeof err?.message === 'string' ? err.message : '';
   return message ? `${code}: ${message}` : String(code);
 }
 
 /** Keep at most `max` UTF-16 chars, optionally keeping the tail (assistant excerpt). */
-function truncateText(value, max, fromTail = false) {
+export function truncateText(value, max, fromTail = false) {
   const text = typeof value === 'string' ? value : '';
   if (text.length <= max) return text;
   return fromTail ? text.slice(-max) : text.slice(0, max);
 }
 
 /** Flatten host error values into one bounded human-readable line. */
-function summarizeError(value) {
+export function summarizeError(value) {
   if (typeof value === 'string') return value.trim();
   if (value && typeof value === 'object') {
     const parts = [
@@ -619,7 +639,7 @@ function workspacePathMatches(left, right, platform = process.platform) {
  * Reuse an existing host workspace anchored to the main repository; only create a new one
  * when no matching anchor exists (or the host has no workspaceRegistry.list).
  */
-async function resolveLaunchWorkspace(registry, targetPath, log) {
+export async function resolveLaunchWorkspace(registry, targetPath, log) {
   if (registry && typeof registry.list === 'function') {
     let listed;
     try {
@@ -683,7 +703,7 @@ function normalizeServerUrl(raw) {
   return trimmed;
 }
 
-function createLogger(ctx) {
+export function createLogger(ctx) {
   const logger = ctx?.logger;
   const emit = (level, message) => {
     try {
@@ -705,7 +725,7 @@ function createLogger(ctx) {
  * Apply a model selection strictly to this one managed session without ever calling
  * `sessionController.selectModel()` (which mutates the user's global `agentDefaultModel`).
  */
-async function applySessionLocalModel(ctx, sessionController, session, sessionId, selection, log) {
+export async function applySessionLocalModel(ctx, sessionController, session, sessionId, selection, log) {
   const llm = softService(ctx, 'llm', log);
   if (llm && typeof llm.resolveCallConfig === 'function' && selection.provider && selection.model) {
     await llm.resolveCallConfig(selection);
