@@ -55,3 +55,14 @@
 - **只合入开发集成枝**（`taskhub/<GroupID>` 或自定义 `integration_branch`）；整组 `done` 后提示用户实测，仅在用户明确下令后合回主分支。
 - **动态 `Effective Base Commit` 优先**：后置任务以任务实时下发的基线为准。
 - **绝不自动回滚/绝不改判状态**；`done` 只能由 `approve-delivery` 触发。
+
+## 5. Helper 辅助与整组统一回归（按需调用）
+
+Helper 经 TaskHub Core（唯一 Broker）路由到执行器侧独立配置的三元组，只读或只测不改，全量留痕落盘 `<repo>/.tasks/_helper/runs/<run_id>/`，主模型只收到紧凑结论。调用 `helper_inspect` / `helper_review` / `helper_test` / `helper_triage` 返回 `helper_not_configured` 时，先按三步独立问题框请用户选定执行器（仅在线且 `capabilities.helper == true`）→ 模型 → 推理强度，再 `helper_configure` 写入路由；严禁静默选默认或混用正式任务三元组。
+
+- **`pending_approval`**：长计划/大范围改动可用 `helper_review` 初筛、`helper_inspect` 核查影响面与代码事实；审批裁决由主模型对照 `TASK.md` 与 `latest_plan` 亲自完成。
+- **`executor_question`**：可用 `helper_inspect` 查证代码事实/Git 历史/第三方源码，用 `helper_review` 核对跨端一致性；答复前主模型必须复核，禁止把 Helper 推测当事实。
+- **`session_stalled`**：长日志与卡死根因可用 `helper_triage`（必要时允许复现）定位、`helper_inspect` 查现状；插话/强停仍由主模型依据 `session-state` 决定。
+- **`pending_verify`**：大 diff/跨端一致性用 `helper_review` 辅助、回归失败用 `helper_triage` 分析日志、也可用 `helper_test` 只测不改地复跑回归；但不得以 Helper 自述替代架构师亲自复跑与审读。
+- **整组收尾**：全部子任务合入开发集成枝后、向用户汇报交付前，对涉及功能联动或非平凡改动的任务组调用 `helper_test` 针对整组 `DESIGN.md` / `MANIFEST.md` 跑统一回归与需求级集成测试，核查 `workspace_mutated == false` 与测试退出码后再交付；失败先定位修复并复跑。
+- **边界**：需求拆解、撰写 `DESIGN.md` / `TASK.md` / 验收裁判脚本、最终审批与终验裁决禁止外包；护栏 diff、`git status` 等确定性命令优先直接执行。Helper 输出仅作**未验证证据**，最终裁决与独立复验归架构师主模型。

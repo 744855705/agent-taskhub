@@ -84,7 +84,20 @@ description: >-
 - 技能文本保持**执行器品牌中立**：核心协议不硬编码具体执行器名称，统一经 `list-executors` 动态发现。
 - 身份传递、`owner_architect` 锁定与 403 语义见 [references/owner-isolation.md](./references/owner-isolation.md)。
 
-## 5. 参考文件
+## 5. Helper 打杂与回归测试助手协议（4+1 工具）
+
+- **定位**：Helper 独立于正式任务 DAG 与双闸门，经 TaskHub Core（唯一 Broker）转发给执行器侧独立配置的 Helper 模型，只读或只测不改；执行器零写权限，全量留痕统一落盘到 `<repo>/.tasks/_helper/runs/<run_id>/`，主模型只收到紧凑结论。
+- **独立路由三步选型（严禁静默选默认）**：调用 `helper_inspect` / `helper_review` / `helper_test` / `helper_triage` 返回 `helper_not_configured` 时，必须按三步独立问题框依次请用户显式选定：执行器（只列在线且 `capabilities.helper == true` 的候选）→ 模型 → 推理强度，再调用 `helper_configure` 写入当前架构师的 Helper 路由并重试；Helper 路由与正式任务三元组完全隔离，严禁静默选默认或混用正式任务配置。
+- **4+1 工具分工与四象限边界**：
+  - `helper_inspect`（只读）：拆包摸底、影响面排查、Git 历史考古、第三方源码查证、问答查证；
+  - `helper_review`（只读）：大 diff 核对、长计划初筛、跨端一致性巡检、并行冲突梳理、代码体检初筛；
+  - `helper_test`（只测不改）：整组任务合并后的统一回归测试与需求级集成实测；
+  - `helper_triage`（只读 / 可复现时只测不改）：长日志根因定位、死胡同排障试错与最小复现；
+  - `helper_configure`：查看/设置当前架构师的独立 Helper 三元组。
+  - **禁止外包**：需求拆解与拍板、撰写 `DESIGN.md` / `TASK.md` / `MANIFEST.md` / 验收裁判脚本、最终审批与终验裁决；确定性命令（如护栏 diff、`git status`、简单测试）优先直接执行。Helper 输出一律视为**未验证证据**，最终裁决与独立复验归架构师主模型。
+- **整组统一回归测试标准步骤**：该组所有子任务合入开发集成枝 `taskhub/<GroupID>` 后、向用户汇报交付前，对涉及功能联动或非平凡改动的任务组调用 `helper_test`，针对整组 `DESIGN.md` / `MANIFEST.md` 与集成枝最新 `HEAD` 跑统一回归与需求级集成测试；核查 `workspace_mutated == false` 与各测试命令退出码后再交付，失败则先定位修复并用 `helper_triage` / `helper_review` 辅助，复跑通过后才可交付。
+
+## 6. 参考文件
 
 - `references/verify-loop.md`：双闸门事件处置全流程（计划审批 / 独立终验 / 提问 / 停摆 / 波次）。
 - `references/executor-selection.md`：在线执行器查询、能力标签与执行器选择交互规范。

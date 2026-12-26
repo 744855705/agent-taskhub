@@ -144,6 +144,35 @@ description: >-
 
 ---
 
+## Helper 打杂与回归测试助手协议（4+1 工具）
+
+> Helper 独立于正式任务 DAG 与双闸门：由 TaskHub Core 作为唯一 Broker 转发给执行器侧独立配置的 Helper 模型，只读或只测不改；执行器零写权限，全量留痕由 Broker 统一落盘到 `<repo>/.tasks/_helper/runs/<run_id>/`，只把紧凑结论返回主模型。
+
+### 独立路由三步选型（严禁静默选默认）
+- 调用 `helper_inspect` / `helper_review` / `helper_test` / `helper_triage` 若返回 `helper_not_configured`，必须按**三步独立问题框**依次请用户显式选定：**执行器**（只列出在线且 `capabilities.helper == true` 的候选）→ **模型** → **推理强度**，选定后调用 `helper_configure` 写入当前架构师的 Helper 路由，再重试刚才的调用；
+- Helper 路由与正式任务路由**完全隔离**：严禁静默选默认，严禁复用或混用正式任务的执行器/模型/推理强度三元组；用户未明确选定前不得自动配置。
+
+### 4+1 工具分工与四象限边界
+| 工具 | 模式 | 适用场景（可外包） |
+|---|---|---|
+| `helper_inspect` | 只读 | 拆包摸底、影响面排查、Git 历史考古、第三方源码查证、问答查证（`include_git_history` 按需开启） |
+| `helper_review` | 只读 | 大 diff 核对、长计划初筛、跨端一致性巡检、并行冲突梳理、代码体检初筛（可传 `base_ref` / `spec_paths`） |
+| `helper_test` | 只测不改 | 整组任务合并后的统一回归测试与需求级集成实测（可传 `spec_paths` / `test_commands`） |
+| `helper_triage` | 只读 / 可复现时只测不改 | 长日志根因定位、死胡同排障与最小复现（默认 `allow_repro=true`） |
+| `helper_configure` | 配置 | 查看/设置当前架构师的独立 Helper 三元组 |
+
+- **禁止外包给 Helper**：需求拆解与拍板、撰写 `DESIGN.md` / `TASK.md` / `MANIFEST.md` / 验收裁判脚本、最终审批与终验裁决。最终裁决与独立复验始终归架构师主模型，Helper 输出仅视为**未验证证据**。
+- **确定性命令优先直接执行**：护栏 diff、`git status`、简单测试等确定性、低成本、低上下文消耗的命令由架构师直接执行，不要为琐碎步骤浪费 Helper 往返。
+- 需要语义理解、长上下文检索或大日志分析（过程数据容易污染主模型上下文）时才按四象限调用 Helper；收到紧凑结论后按需用 `taskhub helper show <run_id>` 或 Web「Helper 助手」复核全量留痕。
+
+### 整组统一回归测试标准步骤
+1. 待该组**所有子任务**均通过双闸门并合入开发集成枝 `taskhub/<GroupID>` 后、向用户汇报交付前执行；
+2. 对涉及功能联动或非平凡改动的任务组，调用 `helper_test` 针对整组 `DESIGN.md` / `MANIFEST.md` 与集成枝最新 `HEAD`（`repo_path` / `worktree_path`）跑**统一回归与需求级集成测试**；
+3. 核查返回的 `workspace_mutated == false`（测试期间工作区未被污染）与各测试命令退出码 / 结果，确认全部通过后再交付；若失败或发现污染，先定位修复，必要时用 `helper_triage` 分析长日志、用 `helper_review` 核对修复 diff，再复跑；
+4. 独立终验、合并决策与最终交付裁决仍由架构师按双闸门完成，Helper 结果只作辅助证据。
+
+---
+
 ## 备注与暂存管理纪律
 - **标题不可改，备注可改**：任何时候严禁修改任务组或子任务的 `title`；人类备注可通过 `taskhub group-notes <GroupID> --notes "..."` 或 Web 控制台的任务组/子任务详情页随时更新。
 - **暂存清理**：仅允许通过 `taskhub delete-group <GroupID>` 删除尚未启动的 `staged` 组，绝不删除运行中或已完成的历史组。

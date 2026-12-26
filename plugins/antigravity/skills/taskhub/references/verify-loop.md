@@ -79,6 +79,17 @@ taskhub watch-group <GroupID> --role architect
 
 > 托管事件处理与下面的独立终验步骤共享同一套证据标准；`watch-group` 超时或无事件时保持现状，不回滚已有成果。
 
+### Helper 辅助与整组统一回归（按需调用）
+
+Helper 由 TaskHub Core 作为 Broker 路由到执行器侧独立三元组（与正式任务路由隔离），只读或只测不改，全量留痕落盘 `.tasks/_helper/runs/<run_id>/`，主模型只收到紧凑结论。调用任一 Helper 工具返回 `helper_not_configured` 时，先按三步独立问题框请用户选定执行器（仅在线且 `capabilities.helper == true`）→ 模型 → 推理强度，再 `helper_configure` 写入路由；严禁静默选默认或混用正式任务三元组。
+
+- **`pending_approval`（计划审批）**：长计划或大范围改动可先用 `helper_review` 初筛，必要时用 `helper_inspect` 核查影响面与代码事实；是否放行仍由主模型对照 `TASK.md` 与完整 `latest_plan` 亲自裁决。
+- **`executor_question`（托管提问）**：可用 `helper_inspect` 查证代码事实、Git 历史、第三方源码或问答上下文，用 `helper_review` 核对跨端一致性；答复前由主模型复核结论，禁止把 Helper 推测当作既定事实。
+- **`session_stalled`（停摆/死锁）**：排查长日志或卡死原因可用 `helper_triage`（必要时允许复现）定位根因、用 `helper_inspect` 查现状；是否插话/强停仍由主模型依据 `session-state` 拍板。
+- **`pending_verify`（独立终验）**：大 diff 或跨端一致性可用 `helper_review` 辅助核对，回归失败可用 `helper_triage` 分析日志，也可用 `helper_test` 只测不改地复跑回归与集成测试；但不得以 Helper 自述替代架构师亲自复跑与审读。
+- **整组收尾（统一回归测试）**：所有子任务合入开发集成枝 `taskhub/<GroupID>` 后、向用户汇报交付前，对涉及功能联动或非平凡改动的任务组调用 `helper_test`，针对整组 `DESIGN.md` / `MANIFEST.md` 与集成枝最新 `HEAD` 跑统一回归与需求级集成测试，核查 `workspace_mutated == false` 与各测试命令退出码；任一失败先定位修复并复跑，通过后才交付。
+- **边界**：需求拆解、撰写 `DESIGN.md` / `TASK.md` / 验收裁判脚本、最终审批与终验裁决禁止外包给 Helper；护栏 diff、`git status` 等确定性命令优先主模型直接执行。Helper 输出一律只是**未验证证据**，最终裁决与独立复验始终归架构师主模型。
+
 ## 支持入口（验收与倒查通用）
 - 用户可直接给 **`Task ID`**（如 `G001-T02`）、**`Group ID`**（如 `G001`，验收或倒查整组）、**`Base Commit`** 或目录路径；
 - 第一步先查 `.tasks/INDEX.md` 解析出精确任务目录、`Group ID`、`Task ID` 与锚定的 `Base Commit`；
