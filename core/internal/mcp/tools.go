@@ -38,6 +38,11 @@ func (s *Server) architectTools() []tool {
 		s.answerQuestionTool(),
 		s.listExecutorsTool(),
 		s.pendingActionsTool(),
+		s.helperInspectTool(),
+		s.helperReviewTool(),
+		s.helperTestTool(),
+		s.helperTriageTool(),
+		s.helperConfigureTool(),
 	}
 }
 

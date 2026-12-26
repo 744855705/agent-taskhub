@@ -76,8 +76,18 @@ const usage = `taskhub — 本地多智能体任务分发控制面
   notify-test                           发送一条纯单向测试推送
   list-executors [--online]             列出已注册执行器（可只看在线；供选型查询）
   register-executor --id <id> [--name <name>] [--kind <kind>] [--capabilities <csv>]
-                                        注册/续活执行器（能力：auto_session,steer,interrupt,question_modal）
+                                        注册/续活执行器（能力：auto_session,steer,interrupt,question_modal,helper）
   pending-actions [--architect <id>]    按架构师作用域聚合未闭环待办
+
+Helper 打杂助手（架构师专属）:
+  helper inspect|review|test|triage --repo <path> --prompt <text> [选项]
+                                        同步执行一次 Helper 调用（可选 --worktree/--focus-paths/--group/--task/--timeout）
+  helper configure --executor <id> --model <id> [--provider <p>] --effort <level>
+                                        校验并保存 Helper 路由
+  helper route                         查询当前架构师的 Helper 路由
+  helper list [--repo <path>] [--kind inspect|review|test|triage] [--group <gid>] [--limit 20]
+                                        列出 Helper 运行记录
+  helper show <run_id>                 查看单次 Helper 运行记录
 
 监听与 MCP:
   watch <task_id> --since-seq <N> [--timeout 3600] [--reconnect-grace 60]
@@ -198,6 +208,8 @@ func run(args []string) int {
 		return cmdRegisterExecutor(rest)
 	case "pending-actions":
 		return cmdPendingActions(rest)
+	case "helper":
+		return cmdHelper(rest)
 	case "watch":
 		return cmdWatch(rest)
 	case "watch-group":
