@@ -145,6 +145,53 @@ class CodexExecutorAdapter {
     };
   }
 
+  async listModels() {
+    let client;
+    try {
+      client = await this._ensureClient();
+    } catch (err) {
+      this._log.debug(`[codex-taskhub-bridge] listModels skipped (${describeError(err)})`);
+      return [];
+    }
+    let timeoutTimer = null;
+    try {
+      const result = await Promise.race([
+        client.request('model/list', {}),
+        new Promise((_, reject) => {
+          timeoutTimer = setTimeout(() => reject(new Error('model/list timeout')), Math.min(this._config.requestTimeoutMs, 1500));
+          if (typeof timeoutTimer.unref === 'function') timeoutTimer.unref();
+        }),
+      ]);
+      const list = Array.isArray(result?.data) ? result.data : (Array.isArray(result?.models) ? result.models : []);
+      const models = [];
+      for (const item of list) {
+        if (!item || typeof item !== 'object' || item.hidden === true) continue;
+        const id = readString(item.model) ?? readString(item.id);
+        if (!id) continue;
+        const rawEfforts = Array.isArray(item.supportedReasoningEfforts)
+          ? item.supportedReasoningEfforts
+          : (Array.isArray(item.reasoningEfforts) ? item.reasoningEfforts : []);
+        const efforts = rawEfforts
+          .map((e) => (typeof e === 'string' ? readString(e) : readString(e?.reasoningEffort ?? e?.id)))
+          .filter(Boolean);
+        models.push({
+          id,
+          provider: readString(item.modelProvider ?? item.provider) ?? '',
+          display_name: readString(item.displayName) ?? id,
+          reasoning_efforts: efforts,
+          default_effort: readString(item.defaultReasoningEffort ?? item.defaultEffort) ?? '',
+          is_default: Boolean(item.isDefault),
+        });
+      }
+      return models;
+    } catch (err) {
+      this._log.debug(`[codex-taskhub-bridge] model/list failed (${describeError(err)})`);
+      return [];
+    } finally {
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+    }
+  }
+
   async createSession(req) {
     const worktreePath = readString(req?.worktreePath);
     const repoPath = readString(req?.repoPath);
@@ -155,16 +202,22 @@ class CodexExecutorAdapter {
     const cwd = repoPath ?? worktreePath;
     if (!cwd) throw new Error('codex-taskhub-bridge: worktreePath or repoPath is required');
     const prompt = typeof req?.prompt === 'string' ? req.prompt : '';
+    const model = readString(req?.model);
+    const modelProvider = readString(req?.modelProvider);
+    const reasoningEffort = readString(req?.reasoningEffort);
     const client = await this._ensureClient();
     const threadStartParams = {
       cwd,
       approvalPolicy: this._config.approvalPolicy,
     };
     if (this._config.sandbox) threadStartParams.sandbox = this._config.sandbox;
+    if (model) threadStartParams.model = model;
+    if (modelProvider) threadStartParams.modelProvider = modelProvider;
     const result = await client.request('thread/start', threadStartParams);
     const threadId = extractThreadIdFromResult(result);
     if (!threadId) throw new Error('codex-taskhub-bridge: thread/start returned no thread id');
     const state = createSessionState(threadId);
+    state.reasoningEffort = reasoningEffort ?? null;
     this._sessions.set(threadId, state);
     try {
       if (prompt) await this._startTurn(client, state, prompt);
@@ -378,10 +431,15 @@ class CodexExecutorAdapter {
 
   async _startTurn(client, state, message) {
     resetAssistantState(state);
-    const result = await client.request('turn/start', {
+    const params = {
       threadId: state.threadId,
       input: [{ type: 'text', text: message }],
-    });
+    };
+    const effort = readString(state.reasoningEffort);
+    if (effort && effort !== 'default' && effort !== 'none') {
+      params.effort = effort;
+    }
+    const result = await client.request('turn/start', params);
     const turnId = extractTurnIdFromResponse(result);
     if (turnId) {
       state.activeTurnId = turnId;
@@ -554,6 +612,7 @@ function createSessionState(threadId) {
     threadId,
     activeTurnId: null,
     lastTurnId: null,
+    reasoningEffort: null,
     excerpt: '',
     assistantParts: new Map(),
     assistantOrder: [],

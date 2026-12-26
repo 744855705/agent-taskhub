@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/744855705/agent-taskhub/core/internal/procutil"
 )
 
 // gitCommitBrief 是只读 Git 脉络卡片展示的单条提交摘要。
@@ -50,6 +52,7 @@ func runGitReadOnly(ctx context.Context, dir string, args ...string) (string, bo
 	tctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 	defer cancel()
 	cmd := exec.CommandContext(tctx, "git", args...)
+	procutil.HideWindow(cmd)
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {

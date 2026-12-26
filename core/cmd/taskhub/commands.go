@@ -16,6 +16,9 @@ func cmdCreateGroup(args []string) int {
 	fs := newCommand("create-group")
 	file := fs.String("file", "", "任务组 JSON 文件路径")
 	executor := fs.String("executor", "", "可选：覆盖 JSON 内 default_executor")
+	modelName := fs.String("model", "", "可选：覆盖 JSON 内 default_model")
+	provider := fs.String("provider", "", "可选：覆盖 JSON 内 default_model_provider")
+	effort := fs.String("effort", "", "可选：覆盖 JSON 内 default_reasoning_effort")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return fail(err)
@@ -38,6 +41,15 @@ func cmdCreateGroup(args []string) int {
 	if trimmed := strings.TrimSpace(*executor); trimmed != "" {
 		payload["default_executor"] = trimmed
 	}
+	if trimmed := strings.TrimSpace(*modelName); trimmed != "" {
+		payload["default_model"] = trimmed
+	}
+	if trimmed := strings.TrimSpace(*provider); trimmed != "" {
+		payload["default_model_provider"] = trimmed
+	}
+	if trimmed := strings.TrimSpace(*effort); trimmed != "" {
+		payload["default_reasoning_effort"] = trimmed
+	}
 	if trimmed := strings.TrimSpace(architectOverride); trimmed != "" {
 		// 显式 --architect 覆盖 JSON 中的缺省归属；仅在未提供 flag 时保留 JSON 并由服务端校验一致性。
 		payload["owner_architect"] = trimmed
@@ -45,20 +57,40 @@ func cmdCreateGroup(args []string) int {
 	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/groups", payload)
 }
 
-// cmdStartGroup 启动任务组：支持 --base-commit 刷新暂存基线，为初始 ready 任务开 worktree 并广播 launch_session。
+// cmdStartGroup 启动任务组：支持 --base-commit 与 --executor/--model/--provider/--effort 落定执行三元组。
 func cmdStartGroup(args []string) int {
 	fs := newCommand("start-group")
 	baseCommit := fs.String("base-commit", "", "可选：刷新 staged 任务组的基线提交 SHA（如当前主干最新 HEAD）")
+	executor := fs.String("executor", "", "必选（若建组未填）：目标执行器 ID")
+	modelName := fs.String("model", "", "必选（若建组未填）：目标模型 ID")
+	provider := fs.String("provider", "", "可选：目标模型提供方 ID（DSH 多 provider 场景）")
+	effort := fs.String("effort", "", "必选（若建组未填）：目标推理强度档位")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return fail(err)
 	}
-	if err := requirePositional(pos, 1, "taskhub start-group <group_id> [--base-commit <sha>]"); err != nil {
+	if err := requirePositional(pos, 1, "taskhub start-group <group_id> [--base-commit <sha>] --executor <id> --model <id> [--provider <p>] --effort <level>"); err != nil {
 		return fail(err)
 	}
-	var payload any
+	body := map[string]any{}
 	if trimmed := strings.TrimSpace(*baseCommit); trimmed != "" {
-		payload = map[string]any{"base_commit": trimmed}
+		body["base_commit"] = trimmed
+	}
+	if trimmed := strings.TrimSpace(*executor); trimmed != "" {
+		body["executor"] = trimmed
+	}
+	if trimmed := strings.TrimSpace(*modelName); trimmed != "" {
+		body["model"] = trimmed
+	}
+	if trimmed := strings.TrimSpace(*provider); trimmed != "" {
+		body["model_provider"] = trimmed
+	}
+	if trimmed := strings.TrimSpace(*effort); trimmed != "" {
+		body["reasoning_effort"] = trimmed
+	}
+	var payload any
+	if len(body) > 0 {
+		payload = body
 	}
 	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/groups/"+escapePath(pos[0])+"/start", payload)
 }

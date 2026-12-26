@@ -595,3 +595,36 @@ test('dispose is idempotent, unsubscribes adapter events and stops reconnecting'
   assert.equal(mock.state.registerAttempts, attemptsAfterDispose, 'disposed runtime must never register again');
   assert.equal(mock.state.launcherUrls.length, launcherAfterDispose, 'disposed runtime must never reconnect');
 });
+
+test('listModels catalog is reported on register and launch_session forwards model/provider/reasoningEffort', async (t) => {
+  const dir = tempTokenDir(t);
+  const tokenPath = writeToken(dir);
+  const mock = await createTaskHubMock(t);
+  const { adapter, calls } = makeAdapter();
+  adapter.listModels = async () => [
+    { id: 'deepseek-r1', provider: 'deepseek', display_name: 'DeepSeek R1', reasoning_efforts: ['low', 'high'], default_effort: 'high', is_default: true },
+  ];
+  mountRuntime(t, adapter, { serverUrl: mock.baseUrl, tokenPath });
+  assert.ok(await waitFor(() => mock.state.registrations.length >= 1 && mock.state.live.size === 1));
+  assert.deepEqual(mock.state.registrations[0].models, [
+    { id: 'deepseek-r1', provider: 'deepseek', display_name: 'DeepSeek R1', reasoning_efforts: ['low', 'high'], default_effort: 'high', is_default: true },
+  ]);
+
+  for (const res of mock.state.live) {
+    writeSseEvent(res, 'launch_session', {
+      task_id: 'T-MODEL',
+      group_id: 'G-MODEL',
+      title: 'Model Test',
+      repo_path: '/tmp/repo',
+      worktree_path: '/tmp/repo/.wt/T-MODEL',
+      target_model: 'deepseek-r1',
+      target_model_provider: 'deepseek',
+      target_reasoning_effort: 'high',
+      prompt: 'go',
+    });
+  }
+  assert.ok(await waitFor(() => calls.create.length === 1));
+  assert.equal(calls.create[0].model, 'deepseek-r1');
+  assert.equal(calls.create[0].modelProvider, 'deepseek');
+  assert.equal(calls.create[0].reasoningEffort, 'high');
+});

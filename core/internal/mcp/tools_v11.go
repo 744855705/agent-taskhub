@@ -21,19 +21,27 @@ func (s *Server) addTaskTool() tool {
 			"task_id":     strProp("任务 ID，例如 G002-T03"),
 			"title":       strProp("任务标题"),
 			"task_dir":    strProp("主仓内的任务目录，例如 .tasks/G002-x/G002-T03"),
-			"depends_on":  arrayProp("前置任务 ID 列表"),
-			"max_rejects": numProp("可选：计划打回上限，0 用默认值"),
-			"max_reworks": numProp("可选：返工上限，0 用默认值"),
+			"depends_on":              arrayProp("前置任务 ID 列表"),
+			"target_executor":         strProp("可选：任务定向目标执行器 ID"),
+			"target_model":            strProp("可选：任务定向目标模型 ID"),
+			"target_model_provider":   strProp("可选：任务定向模型提供方 ID"),
+			"target_reasoning_effort": strProp("可选：任务定向推理强度档位"),
+			"max_rejects":             numProp("可选：计划打回上限，0 用默认值"),
+			"max_reworks":             numProp("可选：返工上限，0 用默认值"),
 		}, "group_id", "task_id"),
 		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
 			var in struct {
-				GroupID    string   `json:"group_id"`
-				TaskID     string   `json:"task_id"`
-				Title      string   `json:"title"`
-				TaskDir    string   `json:"task_dir"`
-				DependsOn  []string `json:"depends_on"`
-				MaxRejects int      `json:"max_rejects"`
-				MaxReworks int      `json:"max_reworks"`
+				GroupID               string   `json:"group_id"`
+				TaskID                string   `json:"task_id"`
+				Title                 string   `json:"title"`
+				TaskDir               string   `json:"task_dir"`
+				TargetExecutor        string   `json:"target_executor"`
+				TargetModel           string   `json:"target_model"`
+				TargetModelProvider   string   `json:"target_model_provider"`
+				TargetReasoningEffort string   `json:"target_reasoning_effort"`
+				DependsOn             []string `json:"depends_on"`
+				MaxRejects            int      `json:"max_rejects"`
+				MaxReworks            int      `json:"max_reworks"`
 			}
 			if err := decodeArgs(args, &in); err != nil {
 				return nil, err
@@ -45,12 +53,16 @@ func (s *Server) addTaskTool() tool {
 				return nil, err
 			}
 			return s.call(ctx, "POST", "/api/v1/groups/"+pathEscape(in.GroupID)+"/tasks", map[string]any{
-				"task_id":     in.TaskID,
-				"title":       in.Title,
-				"task_dir":    in.TaskDir,
-				"depends_on":  in.DependsOn,
-				"max_rejects": in.MaxRejects,
-				"max_reworks": in.MaxReworks,
+				"task_id":                 in.TaskID,
+				"title":                   in.Title,
+				"task_dir":                in.TaskDir,
+				"target_executor":         in.TargetExecutor,
+				"target_model":            in.TargetModel,
+				"target_model_provider":   in.TargetModelProvider,
+				"target_reasoning_effort": in.TargetReasoningEffort,
+				"depends_on":              in.DependsOn,
+				"max_rejects":             in.MaxRejects,
+				"max_reworks":             in.MaxReworks,
 			})
 		},
 	}
@@ -59,15 +71,23 @@ func (s *Server) addTaskTool() tool {
 func (s *Server) dispatchTasksTool() tool {
 	return tool{
 		Name:        "dispatch_tasks",
-		Description: "【Architect 特权】门控派发：按集成枝最新 HEAD 为 ready 任务开 worktree 并推执行端。",
+		Description: "【Architect 特权】门控派发：按集成枝最新 HEAD 为 ready 任务开 worktree 并推执行端（严格要求三元组 executor/model/reasoning_effort 非空）。",
 		InputSchema: jsonObject(map[string]any{
-			"group_id": strProp("任务组 ID"),
-			"task_ids": arrayProp("可选：只派发这些任务；为空则派发全组 ready 且未绑定会话的任务"),
+			"group_id":         strProp("任务组 ID"),
+			"task_ids":         arrayProp("可选：只派发这些任务；为空则派发全组 ready 且未绑定会话的任务"),
+			"executor":         strProp("可选：覆盖目标执行器 ID"),
+			"model":            strProp("可选：覆盖目标模型 ID"),
+			"model_provider":   strProp("可选：覆盖目标模型提供方 ID"),
+			"reasoning_effort": strProp("可选：覆盖目标推理强度档位"),
 		}, "group_id"),
 		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
 			var in struct {
-				GroupID string   `json:"group_id"`
-				TaskIDs []string `json:"task_ids"`
+				GroupID         string   `json:"group_id"`
+				TaskIDs         []string `json:"task_ids"`
+				Executor        string   `json:"executor"`
+				Model           string   `json:"model"`
+				ModelProvider   string   `json:"model_provider"`
+				ReasoningEffort string   `json:"reasoning_effort"`
 			}
 			if err := decodeArgs(args, &in); err != nil {
 				return nil, err
@@ -76,7 +96,11 @@ func (s *Server) dispatchTasksTool() tool {
 				return nil, err
 			}
 			return s.call(ctx, "POST", "/api/v1/groups/"+pathEscape(in.GroupID)+"/dispatch", map[string]any{
-				"task_ids": in.TaskIDs,
+				"task_ids":         in.TaskIDs,
+				"executor":         in.Executor,
+				"model":            in.Model,
+				"model_provider":   in.ModelProvider,
+				"reasoning_effort": in.ReasoningEffort,
 			})
 		},
 	}

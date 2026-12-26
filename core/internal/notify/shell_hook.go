@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/agent-taskhub/core/internal/procutil"
 )
 
 // shellHookEnvKeys 是注入给 shell_hook 脚本的环境变量名。
@@ -47,6 +48,7 @@ func (e *Engine) runShellHook(ctx context.Context, hook ShellHookConfig, ev Noti
 
 	name, args := shellProgram(command)
 	cmd := exec.CommandContext(cmdCtx, name, args...)
+	procutil.HideWindow(cmd)
 	cmd.Env = append(os.Environ(),
 		envEvent+"="+ev.EventType,
 		envGroupID+"="+ev.GroupID,

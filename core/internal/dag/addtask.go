@@ -67,19 +67,34 @@ func (e *Engine) AddTask(ctx context.Context, groupID string, in CreateTaskInput
 		if targetExecutor == "" {
 			targetExecutor = strings.TrimSpace(g.DefaultExecutor)
 		}
+		targetModel := strings.TrimSpace(in.TargetModel)
+		if targetModel == "" {
+			targetModel = strings.TrimSpace(g.DefaultModel)
+		}
+		targetModelProvider := strings.TrimSpace(in.TargetModelProvider)
+		if targetModelProvider == "" {
+			targetModelProvider = strings.TrimSpace(g.DefaultModelProvider)
+		}
+		targetReasoningEffort := strings.TrimSpace(in.TargetReasoningEffort)
+		if targetReasoningEffort == "" {
+			targetReasoningEffort = strings.TrimSpace(g.DefaultReasoningEffort)
+		}
 		task = &model.Task{
-			TaskID:           taskID,
-			GroupID:          groupID,
-			Title:            in.Title,
-			Notes:            in.Notes,
-			Purpose:          in.Purpose,
-			Goal:             in.Goal,
-			ImpactScope:      in.ImpactScope,
-			ManualHold:       in.ManualHold,
-			ManualHoldReason: strings.TrimSpace(in.ManualHoldReason),
-			TaskDir:          in.TaskDir,
-			TargetExecutor:   targetExecutor,
-			Status:           status,
+			TaskID:                taskID,
+			GroupID:               groupID,
+			Title:                 in.Title,
+			Notes:                 in.Notes,
+			Purpose:               in.Purpose,
+			Goal:                  in.Goal,
+			ImpactScope:           in.ImpactScope,
+			ManualHold:            in.ManualHold,
+			ManualHoldReason:      strings.TrimSpace(in.ManualHoldReason),
+			TaskDir:               in.TaskDir,
+			TargetExecutor:        targetExecutor,
+			TargetModel:           targetModel,
+			TargetModelProvider:   targetModelProvider,
+			TargetReasoningEffort: targetReasoningEffort,
+			Status:                status,
 			DependsOn:        deps,
 			MaxRejects:       defaultIfNotPositive(in.MaxRejects, defaultMaxRejects),
 			MaxReworks:       defaultIfNotPositive(in.MaxReworks, defaultMaxReworks),

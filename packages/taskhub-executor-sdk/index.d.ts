@@ -5,6 +5,15 @@ export interface ExecutorCapabilities {
   questionModal: boolean;
 }
 
+export interface ExecutorModelInfo {
+  id: string;
+  provider?: string;
+  display_name?: string;
+  reasoning_efforts?: string[];
+  default_effort?: string;
+  is_default?: boolean;
+}
+
 export interface CreateSessionRequest {
   taskId: string;
   groupId: string;
@@ -12,6 +21,9 @@ export interface CreateSessionRequest {
   repoPath: string;
   worktreePath: string;
   prompt: string;
+  model?: string;
+  modelProvider?: string;
+  reasoningEffort?: string;
 }
 
 export interface SendMessageRequest {
@@ -34,6 +46,7 @@ export interface ExecutorAdapter {
   cancelTurn(req: CancelTurnRequest): Promise<boolean | void>;
   disposeSession?(req: CancelTurnRequest): Promise<void>;
   subscribeEvents(emit: (event: AdapterEvent) => void): () => void;
+  listModels?(): Promise<ExecutorModelInfo[]> | ExecutorModelInfo[];
   handleQuestion?(request: unknown, next?: () => unknown): Promise<unknown>;
   onManagedSessionChange?(sessionId: string, taskId: string | null): void | Promise<void>;
 }

@@ -25,8 +25,12 @@ type Group struct {
 	// OwnerArchitect 是建组时锁定的发布架构师身份；建组后严格不可修改，也不提供接盘/转移入口。
 	OwnerArchitect string `json:"owner_architect"`
 	// DefaultExecutor 是组级默认目标执行器 ID；任务未显式指定 target_executor 时自动继承。
-	DefaultExecutor string      `json:"default_executor"`
-	Status          GroupStatus `json:"status"`
+	DefaultExecutor string `json:"default_executor"`
+	// DefaultModel / DefaultModelProvider / DefaultReasoningEffort 是组级默认模型与推理强度。
+	DefaultModel           string      `json:"default_model"`
+	DefaultModelProvider   string      `json:"default_model_provider"`
+	DefaultReasoningEffort string      `json:"default_reasoning_effort"`
+	Status                 GroupStatus `json:"status"`
 	// DispatchMode 取值见 DispatchGated/DispatchAuto；旧库迁移后为 "gated"。
 	DispatchMode string `json:"dispatch_mode"`
 	CreatedAt    string `json:"created_at"`
@@ -56,9 +60,13 @@ type Task struct {
 	WorktreePath     string   `json:"worktree_path"`
 	BranchName       string   `json:"branch_name"`
 	Executor         string   `json:"executor"`
-	// TargetExecutor 是任务定向路由目标执行器 ID；为空时表示历史兼容的未指定/广播任务。
-	TargetExecutor     string `json:"target_executor"`
-	SessionID          string `json:"session_id"`
+	// TargetExecutor 是任务定向路由目标执行器 ID；执行前必须显式选定。
+	TargetExecutor string `json:"target_executor"`
+	// TargetModel / TargetModelProvider / TargetReasoningEffort 是任务级目标模型与推理强度。
+	TargetModel           string `json:"target_model"`
+	TargetModelProvider   string `json:"target_model_provider"`
+	TargetReasoningEffort string `json:"target_reasoning_effort"`
+	SessionID             string `json:"session_id"`
 	PlanRev            int    `json:"plan_rev"`
 	ApprovalID         string `json:"approval_id"`
 	ApprovedScopeJSON  string `json:"approved_scope_json"`

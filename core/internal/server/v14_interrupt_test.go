@@ -59,7 +59,7 @@ func readSSEEventUntil(t *testing.T, scanner *bufio.Scanner, wantName string, ti
 
 func openLauncherStream(t *testing.T, h *harness) *http.Response {
 	t.Helper()
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, h.http.URL+"/api/v1/events/launcher", nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, h.http.URL+"/api/v1/events/launcher?executor_id=dsh", nil)
 	if err != nil {
 		t.Fatalf("new launcher req: %v", err)
 	}
@@ -85,10 +85,13 @@ func openLauncherStream(t *testing.T, h *harness) *http.Response {
 func TestInterruptVsSteerAndCancelSession(t *testing.T) {
 	h := newHarness(t)
 	h.mustDo(http.MethodPost, "/api/v1/groups", testArchitectToken, map[string]any{
-		"group_id":    "G261226-001",
-		"repo_path":   h.repo,
-		"base_commit": h.base,
-		"title":       "Interrupt And Cancel",
+		"group_id":                 "G261226-001",
+		"repo_path":                h.repo,
+		"base_commit":              h.base,
+		"title":                    "Interrupt And Cancel",
+		"default_executor":         "dsh",
+		"default_model":            "test-model",
+		"default_reasoning_effort": "medium",
 		"tasks": []map[string]any{
 			{"task_id": "G261226-001-T01", "title": "Deadlock Recovery", "task_dir": ".tasks/G261226-001/T01"},
 		},

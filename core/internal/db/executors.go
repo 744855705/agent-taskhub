@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -15,6 +16,7 @@ import (
 // 活跃任务口径由 v2.0 契约锁定：非终态且任务定向到该执行器，或已被该执行器认领。
 const executorSelectColumns = `e.executor_id, e.display_name, e.kind,
 	e.auto_session, e.steer, e.interrupt, e.question_modal,
+	e.models_json,
 	e.status, e.last_seen_at, e.created_at, e.updated_at,
 	(SELECT COUNT(*) FROM tasks t
 	  WHERE (t.target_executor = e.executor_id OR t.executor = e.executor_id)
@@ -28,14 +30,15 @@ type executorScanner interface {
 // scanExecutor 按 executorSelectColumns 的顺序解出一行执行器快照。
 func scanExecutor(sc executorScanner) (*model.ExecutorRecord, error) {
 	var (
-		rec       model.ExecutorRecord
-		auto      int
-		steer     int
-		interrupt int
-		modal     int
+		rec        model.ExecutorRecord
+		auto       int
+		steer      int
+		interrupt  int
+		modal      int
+		modelsJSON string
 	)
 	if err := sc.Scan(&rec.ExecutorID, &rec.DisplayName, &rec.Kind,
-		&auto, &steer, &interrupt, &modal,
+		&auto, &steer, &interrupt, &modal, &modelsJSON,
 		&rec.Status, &rec.LastSeenAt, &rec.CreatedAt, &rec.UpdatedAt,
 		&rec.ActiveTasks); err != nil {
 		return nil, err
@@ -45,6 +48,13 @@ func scanExecutor(sc executorScanner) (*model.ExecutorRecord, error) {
 		Steer:         steer != 0,
 		Interrupt:     interrupt != 0,
 		QuestionModal: modal != 0,
+	}
+	rec.Models = []model.ExecutorModelInfo{}
+	if strings.TrimSpace(modelsJSON) != "" {
+		var parsed []model.ExecutorModelInfo
+		if err := json.Unmarshal([]byte(modelsJSON), &parsed); err == nil && parsed != nil {
+			rec.Models = parsed
+		}
 	}
 	return &rec, nil
 }
@@ -75,11 +85,17 @@ func (s *Store) UpsertExecutor(ctx context.Context, rec model.ExecutorRecord) (*
 	if lastSeenAt == "" {
 		lastSeenAt = updatedAt
 	}
+	modelsJSON := "[]"
+	if len(rec.Models) > 0 {
+		if encoded, err := json.Marshal(rec.Models); err == nil {
+			modelsJSON = string(encoded)
+		}
+	}
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO executors (executor_id, display_name, kind,
-		   auto_session, steer, interrupt, question_modal,
+		   auto_session, steer, interrupt, question_modal, models_json,
 		   status, last_seen_at, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(executor_id) DO UPDATE SET
 		   display_name   = excluded.display_name,
 		   kind           = excluded.kind,
@@ -87,13 +103,14 @@ func (s *Store) UpsertExecutor(ctx context.Context, rec model.ExecutorRecord) (*
 		   steer          = excluded.steer,
 		   interrupt      = excluded.interrupt,
 		   question_modal = excluded.question_modal,
+		   models_json    = excluded.models_json,
 		   status         = excluded.status,
 		   last_seen_at   = excluded.last_seen_at,
 		   updated_at     = excluded.updated_at`,
 		executorID, rec.DisplayName, rec.Kind,
 		boolInt(rec.Capabilities.AutoSession), boolInt(rec.Capabilities.Steer),
 		boolInt(rec.Capabilities.Interrupt), boolInt(rec.Capabilities.QuestionModal),
-		status, lastSeenAt, createdAt, updatedAt)
+		modelsJSON, status, lastSeenAt, createdAt, updatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("db: upsert executor %s: %w", executorID, err)
 	}

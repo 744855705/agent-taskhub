@@ -42,12 +42,11 @@ description: >-
 - 检查用户是否已明确提供目标项目的**主工作区绝对路径（`repo_path`）**；
 - 如果当前对话未指定主工作区，或当前打开的目录与讨论的目标项目不一致，**必须先向用户确认目标主工作区绝对路径**，严禁猜测。
 
-### A1.5 执行器选型与归属锁定（发布前必做）
+### A1.5 归属锁定与两条唯一路线说明
 - **身份**：本对话的发布架构师身份固定为 `antigravity`（可在会话开头 `export TASKHUB_ARCHITECT_ID=antigravity`，或每条命令追加 `--architect antigravity`）。`create-group` 会把归属写入 `owner_architect`，**建组后永久锁定不可修改**；本协议**不提供、不调用任何跨架构师接盘/归属转移接口**，遇到 `403 architect_mismatch` 立即停止并如实告知用户。
-- **用户未指定执行器时禁止自行默认**：先运行 `taskhub list-executors --online`，读取在线执行器列表（`executor_id`、`display_name`、`capabilities` 能力标签 `auto_session`/`steer`/`interrupt`/`question_modal`、`active_tasks`、`last_seen_at`），把清单与能力标签展示给用户，用 `ask_question` 让用户选择执行器；
-- 若 `--online` 列表为空：如实告知当前没有在线执行器，给出「暂存为 `staged` 等执行器上线后再启动」或「稍后重试」选项，**绝不猜一个执行器名填上**；
-- 用户选定后：组级默认写入 `group.json` 的 `default_executor`（或 `taskhub create-group --file <group.json> --executor <executor_id>` 覆盖）；任务级定向写入该任务 JSON 的 `target_executor`（留空则继承组级默认）；
-- 用户已指定执行器 ID 时仍建议查询确认其在线；离线时提醒用户并请其选择等待或改用其它在线执行器。
+- **两条唯一路线（严禁静默选默认）**：
+  - **暂存路线**：若用户选「暂时存储（暂存）」，**不询问执行器、不询问模型、不询问推理强度**，直接保留 `staged` 并终止。
+  - **执行路线**：只要用户选「立即开始执行」或启动已有暂存组，**必须依次弹出三个独立 `ask_question` 问题框**：`选执行器` → `选模型` → `选推理强度`，全部由用户显式选定并提交后，才能执行 `start-group` / `dispatch`（服务端对缺任意一项的启动/派发直接 HTTP 400 拒绝，绝无静默默认）。
 
 ### A2. 实查基线并生成零上下文自包含任务包
 进入目标主工作区只读实查（`git rev-parse --short HEAD`、`git status --porcelain`、已有 `.tasks/INDEX.md` 与源码/测试结构），按以下规范落盘（模板见 [references/design-template.md](./references/design-template.md)、[references/manifest-template.md](./references/manifest-template.md)、[references/task-template.md](./references/task-template.md)、[references/index-template.md](./references/index-template.md)）：
@@ -68,7 +67,7 @@ description: >-
    - 对所有新写裁判脚本做语法检查与基线试跑（确认当前 `Base Commit` 下按预期失败，且既有兼容测试通过）；
    - 更新主仓 `.tasks/INDEX.md`（只追加/原地更新状态，严禁删历史行）。
 5. **生成 `group.json` 并注册为 `staged`（持久化到 TaskHub）**：
-   - `group.json` 必须填写 `group_id`、`repo_path`、`base_commit`、`dispatch_mode`（默认 `"gated"`）、`integration_branch`（默认 `"taskhub/<GroupID>"`）、`title`（**建组后锁定不可修改**）、`notes`（面向人类阅读的可选备注，后续可随时在详情页/CLI 改）、`purpose`（**具体目的**）、`goal`（**要达成的目标**）、`impact_scope`（**影响面有多大**）、`design_doc_path`（**原始总需求设计文档相对路径**，如 `.tasks/<GroupID>-<slug>/DESIGN.md`）、`manifest_path`（相对主仓路径如 `.tasks/<GroupID>-<slug>/MANIFEST.md`）、`owner_architect`（固定 `"antigravity"`，建组后锁定不可转移）、`default_executor`（= 用户选定的执行器 `executor_id`，**不得留空**）与 `tasks` 列表；每个任务可另填 `target_executor` 做任务级定向（留空继承组级 `default_executor`）；
+   - `group.json` 必须填写 `group_id`、`repo_path`、`base_commit`、`dispatch_mode`（默认 `"gated"`）、`integration_branch`（默认 `"taskhub/<GroupID>"`）、`title`（**建组后锁定不可修改**）、`notes`（面向人类阅读的可选备注，后续可随时在详情页/CLI 改）、`purpose`（**具体目的**）、`goal`（**要达成的目标**）、`impact_scope`（**影响面有多大**）、`design_doc_path`（**原始总需求设计文档相对路径**，如 `.tasks/<GroupID>-<slug>/DESIGN.md`）、`manifest_path`（相对主仓路径如 `.tasks/<GroupID>-<slug>/MANIFEST.md`）、`owner_architect`（固定 `"antigravity"`，建组后锁定不可转移）与 `tasks` 列表；`default_executor` / `default_model` / `default_model_provider` / `default_reasoning_effort` 在暂存建组时留空，等用户选择进入执行路线后再通过三步交互框显式选定并写入；
    - `tasks` 中的每个子任务同样必须填写 `task_id`、`title`（锁定不可改）、`purpose`（具体目的）、`goal`（要达成的目标）、`impact_scope`（影响面有多大）、可选 `notes`（人类备注）、`task_dir`、`depends_on`，确保 Web 控制台任务组详情页与子任务详情页开箱即用；
    - **人工前置闸门（可选）**：若某个子任务需要**人类手动确认/准备外部条件（如下载模型、人工核检）后才能放行**（即使没有任何代码前置 `depends_on`），直接在该任务里声明 `"manual_hold": true` 与 `"manual_hold_reason": "<明确写清需人类做什么>"`。建组时 TaskHub 会自动发单向提醒推送，且未放行前绝不自动开工。
    - 执行（未 `export TASKHUB_ARCHITECT_ID=antigravity` 时，所有架构师命令追加 `--architect antigravity`）：
@@ -81,8 +80,8 @@ description: >-
 
 ### A3. 问答拍板：立即开始执行 vs 暂时存储
 建组成功后，**必须调用 `ask_question`** 展示组号、标题、子任务数与波次摘要，并询问用户：
-- **立即开始执行** → 进入下方「启动与全自动托管流程」；
-- **暂时存储（暂存）** → 保持 `staged` 留在 TaskHub（Web 看板「已暂存」立即可见，随时可在任意新对话通过 `/taskhub` 启动），本轮干净结束、不挂任何后台进程。
+- **立即开始执行** → 进入下方「启动前必选三步链与全自动托管流程」（依次选执行器 → 选模型 → 选推理强度）；
+- **暂时存储（暂存）** → **不问执行器、不问模型、不问推理强度**，保持 `staged` 留在 TaskHub（Web 看板「已暂存」立即可见，随时可在任意新对话通过 `/taskhub` 启动），本轮干净结束、不挂任何后台进程。
 
 ---
 
@@ -102,9 +101,9 @@ description: >-
 
 ---
 
-## 启动前防呆检查 & 全自动托管闭环
+## 启动前防呆检查、强制三步选型 & 全自动托管闭环
 
-无论从路径 A 还是路径 B 进入「准备启动某个 `staged` 组 `<GroupID>`」，必须按序执行以下两项检查：
+无论从路径 A 还是路径 B 进入「准备启动某个 `staged` 组 `<GroupID>`」，必须按序执行以下检查与强制三步选型：
 
 1. **同工作区正在执行冲突三选一（必查！）**：
    - 检查 `taskhub list-groups --status running --repo "<repo_path>"`；
@@ -115,11 +114,20 @@ description: >-
 2. **主分支基线漂移检查**：
    - 运行 `git -C "<repo_path>" rev-parse --short HEAD` 对照暂存组的 `base_commit`；
    - 若主分支 `HEAD` 已前进，简明告知差异并确认是否传入 `--base-commit <最新HEAD>` 刷新基线后再启动（默认推荐刷新到最新 `HEAD`）。
-3. **Architect 主动发车 + 后台全自动托管**：
-   - 执行（身份沿用 `TASKHUB_ARCHITECT_ID=antigravity`，或追加 `--architect antigravity`）：
+3. **执行前必选三步链（无静默默认，必须分三个独立 `ask_question` 问题框依次确认！）**：
+   - 先执行 `taskhub list-executors --online` 获取全部在线执行器及其上报的 `models[]`（含 `id`、`provider`、`display_name`、`reasoning_efforts[]`、`default_effort`）；若在线列表为空，如实告知并保持暂存，绝不盲猜。
+   - **第 1 个问题框 — 选择执行器（必选）**：调用 `ask_question` 列出在线执行器（ID、展示名、能力标签、可用模型数、当前负载），由用户选择执行器。
+   - **第 2 个问题框 — 选择模型（必选）**：拿到用户所选执行器后，再次调用 `ask_question` 列出该执行器上报的可用模型清单，由用户选择模型（若模型目录为空则请用户确认具体模型 ID 或先重启执行器桥接）。
+   - **第 3 个问题框 — 选择推理强度（必选）**：拿到用户所选模型后，**弹出下一个 `ask_question` 问题框**，列出该模型支持的 `reasoning_efforts[]` 档位（如 `low`/`medium`/`high`/`xhigh`/`max`/`ultra`，标注该模型 `default_effort` 供参考；若该模型无档位调节，则显式给出唯一确认项 `default`），等用户选择提交后才允许启动执行！
+4. **Architect 主动发车 + 后台全自动托管**：
+   - 执行（身份沿用 `TASKHUB_ARCHITECT_ID=antigravity`，或追加 `--architect antigravity`，必须携带用户刚刚确认的三元组）：
      ```bash
      export TASKHUB_ARCHITECT_ID=antigravity
-     taskhub start-group <GroupID> [--base-commit <sha>]
+     taskhub start-group <GroupID> [--base-commit <sha>] \
+       --executor <executor_id> \
+       --model <model_id> \
+       [--provider <provider>] \
+       --effort <reasoning_effort>
      ```
    - 立即后台挂起架构师监听循环（不要前台阻塞）：
      ```bash

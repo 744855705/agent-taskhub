@@ -137,6 +137,25 @@ function createCodexMock(options = {}) {
       return;
     }
     if (message.method === 'initialized') return;
+    if (message.method === 'model/list') {
+      send({
+        id: message.id,
+        result: {
+          data: [
+            {
+              id: 'gpt-5.3-codex',
+              model: 'gpt-5.3-codex',
+              displayName: 'GPT-5.3 Codex',
+              hidden: false,
+              supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }],
+              defaultReasoningEffort: 'high',
+              isDefault: true,
+            },
+          ],
+        },
+      });
+      return;
+    }
     if (message.method === 'thread/start') {
       send({ id: message.id, result: { thread: { id: state.threadId } } });
       return;
@@ -232,6 +251,12 @@ async function createTaskHubMock(t) {
       state.registrations.push(await readBody(req));
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.method === 'GET' && req.url.startsWith('/api/v1/executors')) {
+      const list = state.registrations.map((r) => ({ ...r, status: 'online' }));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, executors: list }));
       return;
     }
     if (req.method === 'GET' && req.url === '/api/v1/tasks') {
@@ -703,6 +728,7 @@ test('CLI daemon: up -> status -> down passes preflight and manages detached pro
     "  if (!line.trim()) return;",
     "  const msg = JSON.parse(line);",
     "  if (msg.method === 'initialize') process.stdout.write(JSON.stringify({ id: msg.id, result: { userAgent: 'fake-codex/0.180.0' } }) + '\\n');",
+    "  else if (msg.method === 'model/list') process.stdout.write(JSON.stringify({ id: msg.id, result: { data: [{ id: 'gpt-5.3-codex', model: 'gpt-5.3-codex', displayName: 'GPT-5.3 Codex', supportedReasoningEfforts: [{ reasoningEffort: 'high' }], defaultReasoningEffort: 'high', isDefault: true }] } }) + '\\n');",
     '});',
   ].join('\n'), { mode: 0o755 });
   const server = await createTaskHubMock(t);
@@ -744,4 +770,29 @@ test('CLI daemon: up -> status -> down passes preflight and manages detached pro
   assert.equal(downData.ok, true);
   assert.equal(downData.stopped, true);
   assert.equal(downData.running, false);
+});
+
+test('adapter: listModels maps model/list and createSession forwards model + reasoningEffort', async (t) => {
+  const mock = createCodexMock();
+  const adapter = createCodexAdapter({ transport: mock.transport });
+  t.after(() => adapter.dispose());
+  const models = await adapter.listModels();
+  assert.equal(models.length, 1);
+  assert.equal(models[0].id, 'gpt-5.3-codex');
+  assert.deepEqual(models[0].reasoning_efforts, ['low', 'high']);
+  assert.equal(models[0].default_effort, 'high');
+
+  await adapter.createSession({
+    repoPath: '/tmp/repo',
+    worktreePath: '/tmp/repo/.wt/T1',
+    model: 'gpt-5.3-codex',
+    modelProvider: 'openai',
+    reasoningEffort: 'high',
+    prompt: 'implement',
+  });
+  const ts = mock.received.find((m) => m.method === 'thread/start');
+  assert.equal(ts.params.model, 'gpt-5.3-codex');
+  assert.equal(ts.params.modelProvider, 'openai');
+  const turn = mock.received.find((m) => m.method === 'turn/start');
+  assert.equal(turn.params.effort, 'high');
 });

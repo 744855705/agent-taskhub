@@ -10,7 +10,7 @@ import (
 
 const (
 	createNewProcessGroup = 0x00000200
-	detachedProcess       = 0x00000008
+	createNoWindow        = 0x08000000
 	stillActive           = 259
 	processQueryLimited   = 0x1000
 )
@@ -21,9 +21,13 @@ var (
 	procCloseHandle        = kernel32DLL.NewProc("CloseHandle")
 )
 
-// detachSysProcAttr 用 DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP 让守护进程独立于父进程组。
+// detachSysProcAttr 用 CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP + HideWindow
+// 让守护进程在 Windows 下静默脱离父控制台且不闪黑框。
 func detachSysProcAttr() *syscall.SysProcAttr {
-	return &syscall.SysProcAttr{CreationFlags: detachedProcess | createNewProcessGroup}
+	return &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: createNoWindow | createNewProcessGroup,
+	}
 }
 
 // terminateProcess 只对已核验过的 PID 终止进程。

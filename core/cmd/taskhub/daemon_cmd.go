@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/744855705/agent-taskhub/core/internal/daemon"
+	"github.com/744855705/agent-taskhub/core/internal/procutil"
 	"github.com/744855705/agent-taskhub/core/internal/server"
 )
 
@@ -241,6 +242,7 @@ func openURL(target string) error {
 		cmd = exec.Command("open", target)
 	case "windows":
 		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", target)
+		procutil.HideWindow(cmd)
 	default:
 		cmd = exec.Command("xdg-open", target)
 	}

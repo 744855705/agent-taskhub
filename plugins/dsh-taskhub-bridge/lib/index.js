@@ -463,7 +463,29 @@ const __taskhubSdk = (() => {
     }
 
     async function registerExecutor() {
-      const result = await request('POST', '/api/v1/executors/register', {
+      let models = [];
+      if (typeof adapter.listModels === 'function') {
+        try {
+          const raw = await adapter.listModels();
+          if (Array.isArray(raw)) {
+            models = raw
+              .filter((item) => item && typeof item === 'object' && readString(item.id))
+              .map((item) => ({
+                id: readString(item.id),
+                provider: readString(item.provider) ?? '',
+                display_name: readString(item.display_name ?? item.displayName) ?? readString(item.id),
+                reasoning_efforts: Array.isArray(item.reasoning_efforts ?? item.reasoningEfforts)
+                  ? (item.reasoning_efforts ?? item.reasoningEfforts).map((e) => readString(e)).filter(Boolean)
+                  : [],
+                default_effort: readString(item.default_effort ?? item.defaultEffort) ?? '',
+                is_default: Boolean(item.is_default ?? item.isDefault),
+              }));
+          }
+        } catch (err) {
+          log.debug(`[taskhub-bridge] adapter.listModels failed (${describeError(err)})`);
+        }
+      }
+      const regPayload = {
         executor_id: adapter.id,
         display_name: adapter.displayName,
         kind: adapter.kind,
@@ -473,7 +495,11 @@ const __taskhubSdk = (() => {
           interrupt: adapter.capabilities.interrupt,
           question_modal: adapter.capabilities.questionModal,
         },
-      });
+      };
+      if (models.length > 0) {
+        regPayload.models = models;
+      }
+      const result = await request('POST', '/api/v1/executors/register', regPayload);
       if (result.status === 404) return;
       if (!result.ok && result.status !== 0) {
         log.debug(`[taskhub-bridge] executor registration failed with status ${result.status}`);
@@ -504,14 +530,21 @@ const __taskhubSdk = (() => {
 
       let created;
       try {
-        created = await adapter.createSession({
+        const createReq = {
           taskId,
           groupId: readString(payload?.group_id) ?? '',
           title,
           repoPath: readString(payload?.repo_path) ?? worktreePath,
           worktreePath,
           prompt,
-        });
+        };
+        const targetModel = readString(payload?.target_model);
+        const targetProvider = readString(payload?.target_model_provider);
+        const targetEffort = readString(payload?.target_reasoning_effort);
+        if (targetModel) createReq.model = targetModel;
+        if (targetProvider) createReq.modelProvider = targetProvider;
+        if (targetEffort) createReq.reasoningEffort = targetEffort;
+        created = await adapter.createSession(createReq);
       } catch (err) {
         log.warn(`[taskhub-bridge] adapter.createSession for ${taskId} failed (${describeError(err)}), sibling conversation not opened`);
         return;
@@ -1151,6 +1184,55 @@ class DSHExecutorAdapter {
     return typeof next === 'function' ? next() : undefined;
   }
 
+  async listModels() {
+    const llm = softService(this._ctx, 'llm', this._log);
+    if (!llm || typeof llm.listProviders !== 'function' || typeof llm.listModels !== 'function') {
+      return [];
+    }
+    let defaultSel = null;
+    try {
+      const defaults = softService(this._ctx, 'agentDefaultModel', this._log);
+      if (typeof defaults?.currentSelection === 'function') defaultSel = defaults.currentSelection();
+    } catch { /* ignore */ }
+    const models = [];
+    let providers = [];
+    try {
+      const rawProviders = llm.listProviders();
+      providers = Array.isArray(rawProviders) ? rawProviders : [];
+    } catch {
+      return [];
+    }
+    for (const provider of providers) {
+      const providerId = readString(provider?.id);
+      if (!providerId) continue;
+      let entries = [];
+      try {
+        const listed = await llm.listModels(providerId);
+        entries = Array.isArray(listed) ? listed : [];
+      } catch (err) {
+        this._log.debug(`[taskhub-bridge] llm.listModels(${providerId}) failed (${describeError(err)})`);
+        continue;
+      }
+      for (const item of entries) {
+        const modelId = readString(item?.id ?? item?.model);
+        if (!modelId) continue;
+        const rawEfforts = Array.isArray(item?.reasoning?.efforts) ? item.reasoning.efforts : [];
+        const efforts = rawEfforts.map((e) => readString(e?.id ?? e)).filter(Boolean);
+        const defaultEffort = readString(item?.reasoning?.defaultEffort) ?? '';
+        const isDefault = Boolean(defaultSel && defaultSel.provider === providerId && defaultSel.model === modelId);
+        models.push({
+          id: modelId,
+          provider: providerId,
+          display_name: readString(item?.displayName ?? item?.name) ?? `${providerId}/${modelId}`,
+          reasoning_efforts: efforts,
+          default_effort: defaultEffort,
+          is_default: isDefault,
+        });
+      }
+    }
+    return models;
+  }
+
   async createSession(req) {
     const workspaceRegistry = softService(this._ctx, 'workspaceRegistry', this._log);
     const sessionController = softService(this._ctx, 'sessionController', this._log);
@@ -1181,6 +1263,33 @@ class DSHExecutorAdapter {
     const session = resolveSessionHandle(this._ctx, sessionId, this._log);
     setPermissionPreset(this._ctx, session, this._config.permissionPreset, this._log);
     renameSession(this._ctx, session, `[${req?.taskId ?? ''}] ${req?.title ?? ''}`, this._log);
+
+    const requestedModel = readString(req?.model);
+    if (requestedModel) {
+      if (typeof sessionController.selectModel !== 'function') {
+        throw new Error(`taskhub-bridge: host sessionController.selectModel unavailable for requested model ${requestedModel}`);
+      }
+      let provider = readString(req?.modelProvider);
+      let model = requestedModel;
+      if (!provider) {
+        const catalog = await this.listModels();
+        const exact = catalog.find((m) => m.id === requestedModel || `${m.provider}/${m.id}` === requestedModel);
+        if (exact) {
+          provider = exact.provider;
+          model = exact.id;
+        } else if (requestedModel.includes('/')) {
+          const idx = requestedModel.indexOf('/');
+          provider = requestedModel.slice(0, idx);
+          model = requestedModel.slice(idx + 1);
+        }
+      }
+      const effort = readString(req?.reasoningEffort);
+      const selection = { sessionId, model };
+      if (provider) selection.provider = provider;
+      if (effort && effort !== 'default' && effort !== 'none') selection.reasoningEffort = effort;
+      await sessionController.selectModel(selection);
+    }
+
     this._pendingPrompts.set(sessionId, typeof req?.prompt === 'string' ? req.prompt : '');
     return { sessionId };
   }

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/744855705/agent-taskhub/core/internal/model"
 )
 
 // doWithHeaders 发起带自定义请求头的 HTTP 请求，用于跨架构师隔离测试。
@@ -355,12 +357,13 @@ func TestV20TargetedLauncherRoutingAndEmptyTargetCompat(t *testing.T) {
 	h := newHarness(t)
 	groupID := "GSSE"
 	payload := map[string]any{
-		"group_id":    groupID,
-		"repo_path":   h.repo,
-		"base_commit": h.base,
-		"title":       "Targeted Routing",
+		"group_id":                 groupID,
+		"repo_path":                h.repo,
+		"base_commit":              h.base,
+		"title":                    "Targeted Routing",
+		"default_model":            "test-model",
+		"default_reasoning_effort": "high",
 		"tasks": []map[string]any{
-			{"task_id": groupID + "-T01", "title": "Compat", "task_dir": ".tasks/" + groupID + "/T01"},
 			{"task_id": groupID + "-T02", "title": "On ExecAlpha", "task_dir": ".tasks/" + groupID + "/T02", "target_executor": "exec-alpha"},
 			{"task_id": groupID + "-T03", "title": "On ExecBeta", "task_dir": ".tasks/" + groupID + "/T03", "target_executor": "exec-beta"},
 		},
@@ -372,6 +375,9 @@ func TestV20TargetedLauncherRoutingAndEmptyTargetCompat(t *testing.T) {
 	betaCollector := h.openLauncherCollector(t, "/api/v1/events/launcher?executor_id=exec-beta")
 
 	h.mustDo(http.MethodPost, "/api/v1/groups/"+groupID+"/start", testArchitectToken, map[string]any{}, http.StatusOK)
+
+	// 兼容检查：DefaultLauncherRouter 对底层空 target_executor 仍支持广播。
+	h.server.launcher.RouteLaunch(context.Background(), &model.Task{TaskID: groupID + "-T01"}, []byte(`{"task_id":"`+groupID+`-T01"}`))
 
 	defaultEvents := readLauncherEvents(t, defaultCollector, 1, 250*time.Millisecond)
 	requireLauncherSet(t, defaultEvents, "launch_session", []string{groupID + "-T01"})
@@ -418,7 +424,11 @@ func TestV20PendingActionsAggregatesAllActionTypes(t *testing.T) {
 		map[string]any{"task_id": groupID + "-T06", "title": "Held", "task_dir": ".tasks/" + groupID + "/T06", "manual_hold": true, "manual_hold_reason": "wait upstream"},
 	)
 	h.createOwnedGroup(groupID, owner, tasks)
-	h.mustDo(http.MethodPost, "/api/v1/groups/"+groupID+"/start", testArchitectToken, map[string]any{}, http.StatusOK)
+	h.mustDo(http.MethodPost, "/api/v1/groups/"+groupID+"/start", testArchitectToken, map[string]any{
+		"executor":         "exec-alpha",
+		"model":            "test-model",
+		"reasoning_effort": "medium",
+	}, http.StatusOK)
 
 	plan := map[string]any{
 		"files": []string{"README.md"}, "commands": []string{"true"},

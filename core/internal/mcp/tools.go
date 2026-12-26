@@ -69,15 +69,23 @@ func (s *Server) executorTools() []tool {
 func (s *Server) startGroupTool() tool {
 	return tool{
 		Name:        "start_group",
-		Description: "启动一个 staged 任务组：支持可选 base_commit 刷新基线，无前置依赖的任务转 ready 并自动开 worktree。",
+		Description: "启动一个 staged 任务组：执行前必须确保每项任务均已选定执行器、模型与推理强度（无静默默认值），支持通过参数一次落定。",
 		InputSchema: jsonObject(map[string]any{
-			"group_id":    strProp("任务组 ID，例如 G261225-001"),
-			"base_commit": strProp("可选：启动时刷新暂存组的基线提交 SHA"),
+			"group_id":         strProp("任务组 ID，例如 G261225-001"),
+			"base_commit":      strProp("可选：启动时刷新暂存组的基线提交 SHA"),
+			"executor":         strProp("必选（若建组未填）：目标执行器 ID（来自 list_executors）"),
+			"model":            strProp("必选（若建组未填）：目标模型 ID（来自所选执行器的 models 列表）"),
+			"model_provider":   strProp("可选：目标模型提供方 ID（DSH 多 provider 场景）"),
+			"reasoning_effort": strProp("必选（若建组未填）：目标推理强度档位（如 low/medium/high/xhigh/max/ultra 或 default）"),
 		}, "group_id"),
 		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
 			var in struct {
-				GroupID    string `json:"group_id"`
-				BaseCommit string `json:"base_commit"`
+				GroupID         string `json:"group_id"`
+				BaseCommit      string `json:"base_commit"`
+				Executor        string `json:"executor"`
+				Model           string `json:"model"`
+				ModelProvider   string `json:"model_provider"`
+				ReasoningEffort string `json:"reasoning_effort"`
 			}
 			if err := decodeArgs(args, &in); err != nil {
 				return nil, err
@@ -85,11 +93,27 @@ func (s *Server) startGroupTool() tool {
 			if err := s.requiredString("group_id", in.GroupID); err != nil {
 				return nil, err
 			}
-			var body any
+			body := map[string]any{}
 			if trimmed := strings.TrimSpace(in.BaseCommit); trimmed != "" {
-				body = map[string]any{"base_commit": trimmed}
+				body["base_commit"] = trimmed
 			}
-			return s.call(ctx, "POST", "/api/v1/groups/"+pathEscape(in.GroupID)+"/start", body)
+			if trimmed := strings.TrimSpace(in.Executor); trimmed != "" {
+				body["executor"] = trimmed
+			}
+			if trimmed := strings.TrimSpace(in.Model); trimmed != "" {
+				body["model"] = trimmed
+			}
+			if trimmed := strings.TrimSpace(in.ModelProvider); trimmed != "" {
+				body["model_provider"] = trimmed
+			}
+			if trimmed := strings.TrimSpace(in.ReasoningEffort); trimmed != "" {
+				body["reasoning_effort"] = trimmed
+			}
+			var payload any
+			if len(body) > 0 {
+				payload = body
+			}
+			return s.call(ctx, "POST", "/api/v1/groups/"+pathEscape(in.GroupID)+"/start", payload)
 		},
 	}
 }
@@ -261,19 +285,25 @@ func (s *Server) createGroupTool() tool {
 			"repo_path":          strProp("仓库绝对路径"),
 			"base_commit":        strProp("基准提交（短哈希或分支名）"),
 			"title":              strProp("任务组标题"),
-			"integration_branch": strProp("可选：集成枝名，默认 taskhub/<GroupID>"),
-			"default_executor":   strProp("可选：组级默认目标执行器 ID"),
+			"integration_branch":       strProp("可选：集成枝名，默认 taskhub/<GroupID>"),
+			"default_executor":         strProp("可选：组级默认目标执行器 ID（仅暂存时留空）"),
+			"default_model":            strProp("可选：组级默认目标模型 ID（仅暂存时留空）"),
+			"default_model_provider":   strProp("可选：组级默认模型提供方 ID"),
+			"default_reasoning_effort": strProp("可选：组级默认推理强度档位（仅暂存时留空）"),
 			"tasks": map[string]any{
 				"type":        "array",
 				"description": "任务数组，每项含 task_id / title / task_dir / depends_on",
 				"items": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"task_id":         strProp("任务 ID"),
-						"title":           strProp("任务标题"),
-						"task_dir":        strProp("主仓内的任务目录，例如 .tasks/G001-x/G001-T01"),
-						"target_executor": strProp("可选：任务定向目标执行器 ID"),
-						"depends_on":      arrayProp("前置任务 ID 列表"),
+						"task_id":                 strProp("任务 ID"),
+						"title":                   strProp("任务标题"),
+						"task_dir":                strProp("主仓内的任务目录，例如 .tasks/G001-x/G001-T01"),
+						"target_executor":         strProp("可选：任务定向目标执行器 ID"),
+						"target_model":            strProp("可选：任务定向目标模型 ID"),
+						"target_model_provider":   strProp("可选：任务定向模型提供方 ID"),
+						"target_reasoning_effort": strProp("可选：任务定向推理强度档位"),
+						"depends_on":              arrayProp("前置任务 ID 列表"),
 					},
 					"required": []string{"task_id"},
 				},
@@ -281,18 +311,24 @@ func (s *Server) createGroupTool() tool {
 		}, "repo_path", "tasks"),
 		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
 			var in struct {
-				GroupID           string `json:"group_id"`
-				RepoPath          string `json:"repo_path"`
-				BaseCommit        string `json:"base_commit"`
-				Title             string `json:"title"`
-				IntegrationBranch string `json:"integration_branch"`
-				DefaultExecutor   string `json:"default_executor"`
-				Tasks             []struct {
-					TaskID         string   `json:"task_id"`
-					Title          string   `json:"title"`
-					TaskDir        string   `json:"task_dir"`
-					TargetExecutor string   `json:"target_executor"`
-					DependsOn      []string `json:"depends_on"`
+				GroupID                string `json:"group_id"`
+				RepoPath               string `json:"repo_path"`
+				BaseCommit             string `json:"base_commit"`
+				Title                  string `json:"title"`
+				IntegrationBranch      string `json:"integration_branch"`
+				DefaultExecutor        string `json:"default_executor"`
+				DefaultModel           string `json:"default_model"`
+				DefaultModelProvider   string `json:"default_model_provider"`
+				DefaultReasoningEffort string `json:"default_reasoning_effort"`
+				Tasks                  []struct {
+					TaskID                string   `json:"task_id"`
+					Title                 string   `json:"title"`
+					TaskDir               string   `json:"task_dir"`
+					TargetExecutor        string   `json:"target_executor"`
+					TargetModel           string   `json:"target_model"`
+					TargetModelProvider   string   `json:"target_model_provider"`
+					TargetReasoningEffort string   `json:"target_reasoning_effort"`
+					DependsOn             []string `json:"depends_on"`
 				} `json:"tasks"`
 			}
 			if err := decodeArgs(args, &in); err != nil {

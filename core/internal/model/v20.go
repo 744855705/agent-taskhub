@@ -18,12 +18,23 @@ type ExecutorCapabilities struct {
 	QuestionModal bool `json:"question_modal"`
 }
 
+// ExecutorModelInfo 描述执行器上报的单个可用模型及其支持的推理强度档位。
+type ExecutorModelInfo struct {
+	ID               string   `json:"id"`
+	Provider         string   `json:"provider,omitempty"`
+	DisplayName      string   `json:"display_name,omitempty"`
+	ReasoningEfforts []string `json:"reasoning_efforts,omitempty"`
+	DefaultEffort    string   `json:"default_effort,omitempty"`
+	IsDefault        bool     `json:"is_default,omitempty"`
+}
+
 // ExecutorRecord 是执行器注册中心中的一条快照。
 type ExecutorRecord struct {
 	ExecutorID   string               `json:"executor_id"`
 	DisplayName  string               `json:"display_name"`
 	Kind         string               `json:"kind"`
 	Capabilities ExecutorCapabilities `json:"capabilities"`
+	Models       []ExecutorModelInfo  `json:"models"`
 	Status       string               `json:"status"` // "online" | "offline"
 	ActiveTasks  int                  `json:"active_tasks"`
 	LastSeenAt   string               `json:"last_seen_at"`

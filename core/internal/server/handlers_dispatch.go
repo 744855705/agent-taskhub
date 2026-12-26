@@ -36,19 +36,22 @@ func (s *Server) handleAddTask(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	groupID := strings.TrimSpace(r.PathValue("id"))
 	task, seq, err := s.engine.AddTask(ctx, groupID, dag.CreateTaskInput{
-		TaskID:           strings.TrimSpace(req.TaskID),
-		Title:            req.Title,
-		Notes:            req.Notes,
-		Purpose:          req.Purpose,
-		Goal:             req.Goal,
-		ImpactScope:      req.ImpactScope,
-		ManualHold:       req.ManualHold,
-		ManualHoldReason: req.ManualHoldReason,
-		TaskDir:          req.TaskDir,
-		TargetExecutor:   req.TargetExecutor,
-		DependsOn:        req.DependsOn,
-		MaxRejects:       req.MaxRejects,
-		MaxReworks:       req.MaxReworks,
+		TaskID:                strings.TrimSpace(req.TaskID),
+		Title:                 req.Title,
+		Notes:                 req.Notes,
+		Purpose:               req.Purpose,
+		Goal:                  req.Goal,
+		ImpactScope:           req.ImpactScope,
+		ManualHold:            req.ManualHold,
+		ManualHoldReason:      req.ManualHoldReason,
+		TaskDir:               req.TaskDir,
+		TargetExecutor:        req.TargetExecutor,
+		TargetModel:           req.TargetModel,
+		TargetModelProvider:   req.TargetModelProvider,
+		TargetReasoningEffort: req.TargetReasoningEffort,
+		DependsOn:             req.DependsOn,
+		MaxRejects:            req.MaxRejects,
+		MaxReworks:            req.MaxReworks,
 	})
 	if err != nil {
 		s.writeErr(w, err)
@@ -67,12 +70,31 @@ func (s *Server) handleAddTask(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// validateExecutionTriple 强制校验执行前的三元组（执行器 -> 模型 -> 推理强度），无静默默认回退。
+func validateExecutionTriple(taskID, executor, modelName, effort string) (string, string) {
+	if strings.TrimSpace(executor) == "" {
+		return "missing_executor", "task " + taskID + " requires selecting an executor (target_executor) before execution"
+	}
+	if strings.TrimSpace(modelName) == "" {
+		return "missing_model", "task " + taskID + " requires selecting a model (target_model) after selecting an executor"
+	}
+	if strings.TrimSpace(effort) == "" {
+		return "missing_reasoning_effort", "task " + taskID + " requires selecting a reasoning effort (target_reasoning_effort) after selecting a model"
+	}
+	return "", ""
+}
+
 // handleDispatchGroup 组级门控派发：把 ready 且未绑定会话的任务按集成枝当前 HEAD 开门。
 //
-// 请求体可选 {"task_ids": [...]}；为空时自动选取组内所有 ready 且 session_id 为空的任务。
+// 请求体可选 {"task_ids": [...], "executor": "...", "model": "...", "model_provider": "...", "reasoning_effort": "..."}；
+// 派发前严格校验每个目标任务的三元组均非空。
 func (s *Server) handleDispatchGroup(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TaskIDs []string `json:"task_ids"`
+		TaskIDs         []string `json:"task_ids"`
+		Executor        string   `json:"executor"`
+		Model           string   `json:"model"`
+		ModelProvider   string   `json:"model_provider"`
+		ReasoningEffort string   `json:"reasoning_effort"`
 	}
 	if !s.readBody(w, r, &req) {
 		return
@@ -107,11 +129,23 @@ func (s *Server) handleDispatchGroup(w http.ResponseWriter, r *http.Request) {
 			targets = append(targets, task.TaskID)
 		}
 	}
+	if !s.validateAndApplyDispatchTargets(ctx, w, group, targets, req.Executor, req.Model, req.ModelProvider, req.ReasoningEffort) {
+		return
+	}
 	s.dispatchTasks(ctx, w, group, targets)
 }
 
-// handleDispatchTask 单任务门控派发：任务必须当前为 ready，否则 409。
+// handleDispatchTask 单任务门控派发：任务必须当前为 ready 且三元组完整，否则 400/409。
 func (s *Server) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Executor        string `json:"executor"`
+		Model           string `json:"model"`
+		ModelProvider   string `json:"model_provider"`
+		ReasoningEffort string `json:"reasoning_effort"`
+	}
+	if !s.readBody(w, r, &req) {
+		return
+	}
 	ctx := r.Context()
 	taskID := strings.TrimSpace(r.PathValue("id"))
 	task, err := s.engine.GetTask(ctx, taskID)
@@ -134,7 +168,48 @@ func (s *Server) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, err)
 		return
 	}
+	if !s.validateAndApplyDispatchTargets(ctx, w, group, []string{taskID}, req.Executor, req.Model, req.ModelProvider, req.ReasoningEffort) {
+		return
+	}
 	s.dispatchTasks(ctx, w, group, []string{taskID})
+}
+
+// validateAndApplyDispatchTargets 校验目标任务三元组完整，并在请求携带显式覆盖时落库。
+func (s *Server) validateAndApplyDispatchTargets(ctx context.Context, w http.ResponseWriter, group *model.Group, targets []string, ovExec, ovModel, ovProvider, ovEffort string) bool {
+	resolved := make([]struct {
+		id, exec, mod, prov, eff string
+		changed                  bool
+	}, 0, len(targets))
+	for _, taskID := range targets {
+		t, err := s.engine.GetTask(ctx, taskID)
+		if err != nil {
+			s.writeErr(w, err)
+			return false
+		}
+		execVal := firstNonEmpty(strings.TrimSpace(ovExec), strings.TrimSpace(t.TargetExecutor), strings.TrimSpace(group.DefaultExecutor))
+		modVal := firstNonEmpty(strings.TrimSpace(ovModel), strings.TrimSpace(t.TargetModel), strings.TrimSpace(group.DefaultModel))
+		provVal := firstNonEmpty(strings.TrimSpace(ovProvider), strings.TrimSpace(t.TargetModelProvider), strings.TrimSpace(group.DefaultModelProvider))
+		effVal := firstNonEmpty(strings.TrimSpace(ovEffort), strings.TrimSpace(t.TargetReasoningEffort), strings.TrimSpace(group.DefaultReasoningEffort))
+		if code, msg := validateExecutionTriple(taskID, execVal, modVal, effVal); code != "" {
+			writeError(w, http.StatusBadRequest, code, msg)
+			return false
+		}
+		changed := execVal != t.TargetExecutor || modVal != t.TargetModel || provVal != t.TargetModelProvider || effVal != t.TargetReasoningEffort
+		resolved = append(resolved, struct {
+			id, exec, mod, prov, eff string
+			changed                  bool
+		}{taskID, execVal, modVal, provVal, effVal, changed})
+	}
+	for _, item := range resolved {
+		if !item.changed {
+			continue
+		}
+		if _, err := s.engine.UpdateTaskExecutionTarget(ctx, item.id, item.exec, item.mod, item.prov, item.eff); err != nil {
+			s.writeErr(w, err)
+			return false
+		}
+	}
+	return true
 }
 
 // dispatchTasks 是组级/单任务派发共用的执行体：逐任务开树并在成功时广播 launch_session。

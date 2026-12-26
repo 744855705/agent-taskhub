@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/744855705/agent-taskhub/core/internal/model"
+	"github.com/744855705/agent-taskhub/core/internal/procutil"
 )
 
 const systemNotifyTimeout = 10 * time.Second
@@ -45,6 +46,7 @@ func (e *Engine) sendSystem(ctx context.Context, ev NotificationEvent) model.Not
 	}
 
 	cmd := exec.CommandContext(cmdCtx, name, args...)
+	procutil.HideWindow(cmd)
 	if err := cmd.Run(); err != nil {
 		if cmdCtx.Err() != nil {
 			return failedDelivery(channel, name, "timeout", fmt.Sprintf("系统通知超时（%s）", systemNotifyTimeout))

@@ -610,6 +610,14 @@
       var displayName = String(record.display_name || "").trim() || executorId || "未命名执行器";
       var online = String(record.status || "") === "online";
       var activeTasks = Number(record.active_tasks) || 0;
+      var models = Array.isArray(record.models) ? record.models : [];
+      var modelsSummary = models.length
+        ? models.slice(0, 4).map(function (m) {
+            var label = String(m.display_name || m.id || "").trim();
+            var effs = Array.isArray(m.reasoning_efforts) && m.reasoning_efforts.length ? " (" + m.reasoning_efforts.join("/") + ")" : "";
+            return `<span class="cap-tag">${escapeHtml(label + effs)}</span>`;
+          }).join("") + (models.length > 4 ? `<span class="cap-tag">+${models.length - 4} 更多</span>` : "")
+        : `<span class="muted">暂无上报模型</span>`;
       return `<article class="executor-card ${online ? "executor-online" : "executor-offline"}" data-executor-id="${escapeHtml(executorId)}">
         <div class="executor-head">
           <div class="executor-name">
@@ -620,9 +628,11 @@
         </div>
         <div class="executor-meta">
           <span>运行中 <strong>${escapeHtml(activeTasks)}</strong></span>
+          <span>可用模型 <strong>${escapeHtml(models.length)}</strong></span>
           <span>最近心跳 <code>${escapeHtml(formatTime(record.last_seen_at))}</code></span>
         </div>
         <div class="executor-caps">${capabilityBadges(record.capabilities)}</div>
+        <div class="executor-caps" title="可用模型与推理强度">${modelsSummary}</div>
       </article>`;
     }).join("") + `</div>` : `<div class="empty executor-empty">暂无已注册执行器。执行器完成注册或心跳后，会在这里展示在线状态、能力标签与当前负载。</div>`;
     box.innerHTML = headHtml + errorHtml + bodyHtml;
@@ -895,7 +905,7 @@
             <span>工作区 <code>${escapeHtml(group.repo_path || "—")}</code></span>
             <span>Base <code>${escapeHtml(group.base_commit || "—")}</code></span>
             <span>发布架构师 <code>${escapeHtml(String(group.owner_architect || "").trim() || "未标记")}</code></span>
-            <span>默认执行器 <code>${escapeHtml(String(group.default_executor || "").trim() || "默认路由")}</code></span>
+            <span>执行配置 <code>${escapeHtml([group.default_executor, group.default_model, group.default_reasoning_effort].map(function (v) { return String(v || "").trim(); }).filter(Boolean).join(" · ") || "暂存待选")}</code></span>
             <span>集成枝 <code>${escapeHtml(group.integration_branch || "—")}</code></span>
             ${group.manifest_path ? `<span>交接单 <code>${escapeHtml(group.manifest_path)}</code></span>` : ""}
           </p>
@@ -1311,7 +1321,7 @@
             <span>工作区 <code>${escapeHtml(group.repo_path || "—")}</code></span>
             <span>起点基线 <code>${escapeHtml(group.base_commit || "—")}</code></span>
             <span>发布架构师 <code>${escapeHtml(String(group.owner_architect || "").trim() || "未标记")}</code></span>
-            <span>默认执行器 <code>${escapeHtml(String(group.default_executor || "").trim() || "默认路由")}</code></span>
+            <span>执行配置 <code>${escapeHtml([group.default_executor, group.default_model, group.default_reasoning_effort].map(function (v) { return String(v || "").trim(); }).filter(Boolean).join(" · ") || "暂存待选")}</code></span>
             <span>开发集成枝 <code>${escapeHtml(group.integration_branch || "—")}</code></span>
             <span>创建 <code>${escapeHtml(formatTime(group.created_at))}</code></span>
             <span>更新 <code>${escapeHtml(formatTime(group.updated_at))}</code></span>

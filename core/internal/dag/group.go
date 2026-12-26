@@ -73,9 +73,12 @@ func (e *Engine) CreateGroup(ctx context.Context, in CreateGroupInput) (*model.G
 			ImpactScope:       in.ImpactScope,
 			DesignDocPath:     strings.TrimSpace(in.DesignDocPath),
 			ManifestPath:      strings.TrimSpace(in.ManifestPath),
-			OwnerArchitect:    strings.TrimSpace(in.OwnerArchitect),
-			DefaultExecutor:   strings.TrimSpace(in.DefaultExecutor),
-			Status:            model.GroupStaged,
+			OwnerArchitect:         strings.TrimSpace(in.OwnerArchitect),
+			DefaultExecutor:        strings.TrimSpace(in.DefaultExecutor),
+			DefaultModel:           strings.TrimSpace(in.DefaultModel),
+			DefaultModelProvider:   strings.TrimSpace(in.DefaultModelProvider),
+			DefaultReasoningEffort: strings.TrimSpace(in.DefaultReasoningEffort),
+			Status:                 model.GroupStaged,
 			DispatchMode:      dispatchMode,
 			CreatedAt:         now,
 			UpdatedAt:         now,
@@ -90,19 +93,34 @@ func (e *Engine) CreateGroup(ctx context.Context, in CreateGroupInput) (*model.G
 			if targetExecutor == "" {
 				targetExecutor = group.DefaultExecutor
 			}
+			targetModel := strings.TrimSpace(t.TargetModel)
+			if targetModel == "" {
+				targetModel = group.DefaultModel
+			}
+			targetModelProvider := strings.TrimSpace(t.TargetModelProvider)
+			if targetModelProvider == "" {
+				targetModelProvider = group.DefaultModelProvider
+			}
+			targetReasoningEffort := strings.TrimSpace(t.TargetReasoningEffort)
+			if targetReasoningEffort == "" {
+				targetReasoningEffort = group.DefaultReasoningEffort
+			}
 			task := model.Task{
-				TaskID:           t.TaskID,
-				GroupID:          groupID,
-				Title:            t.Title,
-				Notes:            t.Notes,
-				Purpose:          t.Purpose,
-				Goal:             t.Goal,
-				ImpactScope:      t.ImpactScope,
-				ManualHold:       t.ManualHold,
-				ManualHoldReason: strings.TrimSpace(t.ManualHoldReason),
-				TaskDir:          t.TaskDir,
-				TargetExecutor:   targetExecutor,
-				Status:           model.StatusStaged,
+				TaskID:                t.TaskID,
+				GroupID:               groupID,
+				Title:                 t.Title,
+				Notes:                 t.Notes,
+				Purpose:               t.Purpose,
+				Goal:                  t.Goal,
+				ImpactScope:           t.ImpactScope,
+				ManualHold:            t.ManualHold,
+				ManualHoldReason:      strings.TrimSpace(t.ManualHoldReason),
+				TaskDir:               t.TaskDir,
+				TargetExecutor:        targetExecutor,
+				TargetModel:           targetModel,
+				TargetModelProvider:   targetModelProvider,
+				TargetReasoningEffort: targetReasoningEffort,
+				Status:                model.StatusStaged,
 				DependsOn:        dedupeDeps(t.DependsOn),
 				MaxRejects:       defaultIfNotPositive(t.MaxRejects, defaultMaxRejects),
 				MaxReworks:       defaultIfNotPositive(t.MaxReworks, defaultMaxReworks),
@@ -142,6 +160,11 @@ func (e *Engine) StartGroup(ctx context.Context, groupID string) ([]model.Task, 
 
 // StartGroupWithBase 启动 staged 组，允许在启动瞬间刷新 base_commit（例如暂存后主干已有新提交）。
 func (e *Engine) StartGroupWithBase(ctx context.Context, groupID, baseCommitOverride string) ([]model.Task, error) {
+	return e.StartGroupWithOptions(ctx, groupID, StartGroupOptions{BaseCommit: baseCommitOverride})
+}
+
+// StartGroupWithOptions 启动 staged 组，并允许在启动瞬间刷新 base_commit 与组级执行器/模型/推理强度。
+func (e *Engine) StartGroupWithOptions(ctx context.Context, groupID string, opts StartGroupOptions) ([]model.Task, error) {
 	if err := e.ready(); err != nil {
 		return nil, err
 	}
@@ -154,8 +177,20 @@ func (e *Engine) StartGroupWithBase(ctx context.Context, groupID, baseCommitOver
 		if g.Status != model.GroupStaged {
 			return fmt.Errorf("%w: group %s is %s, only staged can start", model.ErrInvalidTransition, groupID, g.Status)
 		}
-		if trimmed := strings.TrimSpace(baseCommitOverride); trimmed != "" {
+		if trimmed := strings.TrimSpace(opts.BaseCommit); trimmed != "" {
 			g.BaseCommit = trimmed
+		}
+		if trimmed := strings.TrimSpace(opts.DefaultExecutor); trimmed != "" {
+			g.DefaultExecutor = trimmed
+		}
+		if trimmed := strings.TrimSpace(opts.DefaultModel); trimmed != "" {
+			g.DefaultModel = trimmed
+		}
+		if trimmed := strings.TrimSpace(opts.DefaultModelProvider); trimmed != "" {
+			g.DefaultModelProvider = trimmed
+		}
+		if trimmed := strings.TrimSpace(opts.DefaultReasoningEffort); trimmed != "" {
+			g.DefaultReasoningEffort = trimmed
 		}
 		tasks, err := listTasksTx(ctx, tx, groupID, "")
 		if err != nil {
@@ -163,6 +198,18 @@ func (e *Engine) StartGroupWithBase(ctx context.Context, groupID, baseCommitOver
 		}
 		for i := range tasks {
 			t := &tasks[i]
+			if strings.TrimSpace(t.TargetExecutor) == "" && g.DefaultExecutor != "" {
+				t.TargetExecutor = g.DefaultExecutor
+			}
+			if strings.TrimSpace(t.TargetModel) == "" && g.DefaultModel != "" {
+				t.TargetModel = g.DefaultModel
+			}
+			if strings.TrimSpace(t.TargetModelProvider) == "" && g.DefaultModelProvider != "" {
+				t.TargetModelProvider = g.DefaultModelProvider
+			}
+			if strings.TrimSpace(t.TargetReasoningEffort) == "" && g.DefaultReasoningEffort != "" {
+				t.TargetReasoningEffort = g.DefaultReasoningEffort
+			}
 			if len(t.DependsOn) == 0 && !t.ManualHold {
 				t.Status = model.StatusReady
 			} else {
@@ -322,7 +369,7 @@ func (e *Engine) ListGroups(ctx context.Context, repoPath string) ([]model.Group
 	if err := e.ready(); err != nil {
 		return nil, err
 	}
-	const cols = `SELECT group_id, repo_path, base_commit, integration_branch, title, notes, purpose, goal, impact_scope, design_doc_path, manifest_path, owner_architect, default_executor, status, dispatch_mode, created_at, updated_at FROM groups`
+	const cols = `SELECT group_id, repo_path, base_commit, integration_branch, title, notes, purpose, goal, impact_scope, design_doc_path, manifest_path, owner_architect, default_executor, default_model, default_model_provider, default_reasoning_effort, status, dispatch_mode, created_at, updated_at FROM groups`
 	query := cols + ` ORDER BY created_at DESC, group_id DESC`
 	args := []any{}
 	if strings.TrimSpace(repoPath) != "" {
@@ -339,7 +386,8 @@ func (e *Engine) ListGroups(ctx context.Context, repoPath string) ([]model.Group
 		var g model.Group
 		if err := rows.Scan(&g.GroupID, &g.RepoPath, &g.BaseCommit, &g.IntegrationBranch,
 			&g.Title, &g.Notes, &g.Purpose, &g.Goal, &g.ImpactScope, &g.DesignDocPath, &g.ManifestPath,
-			&g.OwnerArchitect, &g.DefaultExecutor, &g.Status, &g.DispatchMode, &g.CreatedAt, &g.UpdatedAt); err != nil {
+			&g.OwnerArchitect, &g.DefaultExecutor, &g.DefaultModel, &g.DefaultModelProvider, &g.DefaultReasoningEffort,
+			&g.Status, &g.DispatchMode, &g.CreatedAt, &g.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("dag: scan group: %w", err)
 		}
 		// 旧库补列后理论上不会出现空值；仍兜底回退 gated，避免空串逃过上层判定。
@@ -357,10 +405,11 @@ func (e *Engine) ListGroups(ctx context.Context, repoPath string) ([]model.Group
 // insertGroupTx 写入任务组行。
 func insertGroupTx(ctx context.Context, tx *sql.Tx, g model.Group) error {
 	_, err := tx.ExecContext(ctx,
-		`INSERT INTO groups (group_id, repo_path, base_commit, integration_branch, title, notes, purpose, goal, impact_scope, design_doc_path, manifest_path, owner_architect, default_executor, status, dispatch_mode, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO groups (group_id, repo_path, base_commit, integration_branch, title, notes, purpose, goal, impact_scope, design_doc_path, manifest_path, owner_architect, default_executor, default_model, default_model_provider, default_reasoning_effort, status, dispatch_mode, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		g.GroupID, g.RepoPath, g.BaseCommit, g.IntegrationBranch, g.Title, g.Notes, g.Purpose, g.Goal, g.ImpactScope, g.DesignDocPath, g.ManifestPath,
-		g.OwnerArchitect, g.DefaultExecutor, string(g.Status), normalizeDispatchMode(g.DispatchMode), g.CreatedAt, g.UpdatedAt)
+		g.OwnerArchitect, g.DefaultExecutor, g.DefaultModel, g.DefaultModelProvider, g.DefaultReasoningEffort,
+		string(g.Status), normalizeDispatchMode(g.DispatchMode), g.CreatedAt, g.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("dag: insert group %s: %w", g.GroupID, err)
 	}
@@ -372,14 +421,50 @@ func updateGroupTx(ctx context.Context, tx *sql.Tx, g model.Group) error {
 	_, err := tx.ExecContext(ctx,
 		`UPDATE groups SET repo_path = ?, base_commit = ?, integration_branch = ?,
 		   notes = ?, purpose = ?, goal = ?, impact_scope = ?, design_doc_path = ?, manifest_path = ?,
-		   default_executor = ?, status = ?, dispatch_mode = ?, updated_at = ? WHERE group_id = ?`,
+		   default_executor = ?, default_model = ?, default_model_provider = ?, default_reasoning_effort = ?,
+		   status = ?, dispatch_mode = ?, updated_at = ? WHERE group_id = ?`,
 		g.RepoPath, g.BaseCommit, g.IntegrationBranch, g.Notes, g.Purpose, g.Goal, g.ImpactScope, g.DesignDocPath, g.ManifestPath,
-		g.DefaultExecutor, string(g.Status),
-		normalizeDispatchMode(g.DispatchMode), g.UpdatedAt, g.GroupID)
+		g.DefaultExecutor, g.DefaultModel, g.DefaultModelProvider, g.DefaultReasoningEffort,
+		string(g.Status), normalizeDispatchMode(g.DispatchMode), g.UpdatedAt, g.GroupID)
 	if err != nil {
 		return fmt.Errorf("dag: update group %s: %w", g.GroupID, err)
 	}
 	return nil
+}
+
+// UpdateTaskExecutionTarget 更新单个任务的执行器、模型与推理强度（仅允许派发前配置）。
+func (e *Engine) UpdateTaskExecutionTarget(ctx context.Context, taskID, executor, modelName, provider, effort string) (*model.Task, error) {
+	if err := e.ready(); err != nil {
+		return nil, err
+	}
+	var updated *model.Task
+	err := e.store.InTx(ctx, func(tx *sql.Tx) error {
+		t, err := getTaskTx(ctx, tx, taskID)
+		if err != nil {
+			return err
+		}
+		if v := strings.TrimSpace(executor); v != "" {
+			t.TargetExecutor = v
+		}
+		if v := strings.TrimSpace(modelName); v != "" {
+			t.TargetModel = v
+		}
+		if v := strings.TrimSpace(provider); v != "" {
+			t.TargetModelProvider = v
+		}
+		if v := strings.TrimSpace(effort); v != "" {
+			t.TargetReasoningEffort = v
+		}
+		if err := touchTask(ctx, tx, t); err != nil {
+			return err
+		}
+		updated = t
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return updated, nil
 }
 
 // listGroupIDsTx 取出全部组号，供自动分配下一组号使用。

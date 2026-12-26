@@ -77,9 +77,12 @@ type CreateTaskInput struct {
 	ManualHold       bool
 	ManualHoldReason string
 	TaskDir          string
-	// TargetExecutor 为空时自动继承所属组的 DefaultExecutor。
-	TargetExecutor string
-	DependsOn      []string
+	// TargetExecutor / TargetModel / TargetModelProvider / TargetReasoningEffort 为空时继承组默认值。
+	TargetExecutor        string
+	TargetModel           string
+	TargetModelProvider   string
+	TargetReasoningEffort string
+	DependsOn             []string
 	MaxRejects     int
 	MaxReworks     int
 }
@@ -99,10 +102,22 @@ type CreateGroupInput struct {
 	ManifestPath      string
 	// OwnerArchitect 建组后锁定不可改；为空时由 HTTP 层按调用方身份回填。
 	OwnerArchitect string
-	// DefaultExecutor 是组级默认目标执行器 ID，供未显式指定 target_executor 的任务继承。
-	DefaultExecutor string
+	// DefaultExecutor / DefaultModel / DefaultModelProvider / DefaultReasoningEffort 为组级默认执行配置。
+	DefaultExecutor        string
+	DefaultModel           string
+	DefaultModelProvider   string
+	DefaultReasoningEffort string
 	// DispatchMode 为空时按 model.DispatchGated 建组；非空且不是
 	// "gated"/"auto" 会被拒绝（见 CreateGroup）。
 	DispatchMode string
 	Tasks        []CreateTaskInput
+}
+
+// StartGroupOptions 描述启动任务组时可选的基线与执行配置覆盖。
+type StartGroupOptions struct {
+	BaseCommit             string
+	DefaultExecutor        string
+	DefaultModel           string
+	DefaultModelProvider   string
+	DefaultReasoningEffort string
 }

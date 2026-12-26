@@ -28,8 +28,11 @@ type createGroupRequest struct {
 	ImpactScope       string `json:"impact_scope"`
 	DesignDocPath     string `json:"design_doc_path"`
 	ManifestPath      string `json:"manifest_path"`
-	OwnerArchitect    string `json:"owner_architect"`
-	DefaultExecutor   string `json:"default_executor"`
+	OwnerArchitect         string `json:"owner_architect"`
+	DefaultExecutor        string `json:"default_executor"`
+	DefaultModel           string `json:"default_model"`
+	DefaultModelProvider   string `json:"default_model_provider"`
+	DefaultReasoningEffort string `json:"default_reasoning_effort"`
 	// DispatchMode 为空时由引擎按 model.DispatchGated 建组。
 	DispatchMode string              `json:"dispatch_mode"`
 	Tasks        []createTaskRequest `json:"tasks"`
@@ -37,19 +40,22 @@ type createGroupRequest struct {
 
 // createTaskRequest 是建组时的单个任务描述。
 type createTaskRequest struct {
-	TaskID           string   `json:"task_id"`
-	Title            string   `json:"title"`
-	Notes            string   `json:"notes"`
-	Purpose          string   `json:"purpose"`
-	Goal             string   `json:"goal"`
-	ImpactScope      string   `json:"impact_scope"`
-	ManualHold       bool     `json:"manual_hold"`
-	ManualHoldReason string   `json:"manual_hold_reason"`
-	TaskDir          string   `json:"task_dir"`
-	TargetExecutor   string   `json:"target_executor"`
-	DependsOn        []string `json:"depends_on"`
-	MaxRejects       int      `json:"max_rejects"`
-	MaxReworks       int      `json:"max_reworks"`
+	TaskID                string   `json:"task_id"`
+	Title                 string   `json:"title"`
+	Notes                 string   `json:"notes"`
+	Purpose               string   `json:"purpose"`
+	Goal                  string   `json:"goal"`
+	ImpactScope           string   `json:"impact_scope"`
+	ManualHold            bool     `json:"manual_hold"`
+	ManualHoldReason      string   `json:"manual_hold_reason"`
+	TaskDir               string   `json:"task_dir"`
+	TargetExecutor        string   `json:"target_executor"`
+	TargetModel           string   `json:"target_model"`
+	TargetModelProvider   string   `json:"target_model_provider"`
+	TargetReasoningEffort string   `json:"target_reasoning_effort"`
+	DependsOn             []string `json:"depends_on"`
+	MaxRejects            int      `json:"max_rejects"`
+	MaxReworks            int      `json:"max_reworks"`
 }
 
 // decodeJSON 读取并解析请求体；空体视为零值。
@@ -124,26 +130,32 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		ImpactScope:       req.ImpactScope,
 		DesignDocPath:     strings.TrimSpace(req.DesignDocPath),
 		ManifestPath:      strings.TrimSpace(req.ManifestPath),
-		OwnerArchitect:    ownerArchitect,
-		DefaultExecutor:   strings.TrimSpace(req.DefaultExecutor),
-		DispatchMode:      strings.TrimSpace(req.DispatchMode),
-		Tasks:             make([]dag.CreateTaskInput, 0, len(req.Tasks)),
+		OwnerArchitect:         ownerArchitect,
+		DefaultExecutor:        strings.TrimSpace(req.DefaultExecutor),
+		DefaultModel:           strings.TrimSpace(req.DefaultModel),
+		DefaultModelProvider:   strings.TrimSpace(req.DefaultModelProvider),
+		DefaultReasoningEffort: strings.TrimSpace(req.DefaultReasoningEffort),
+		DispatchMode:           strings.TrimSpace(req.DispatchMode),
+		Tasks:                  make([]dag.CreateTaskInput, 0, len(req.Tasks)),
 	}
 	for _, task := range req.Tasks {
 		input.Tasks = append(input.Tasks, dag.CreateTaskInput{
-			TaskID:           strings.TrimSpace(task.TaskID),
-			Title:            task.Title,
-			Notes:            task.Notes,
-			Purpose:          task.Purpose,
-			Goal:             task.Goal,
-			ImpactScope:      task.ImpactScope,
-			ManualHold:       task.ManualHold,
-			ManualHoldReason: task.ManualHoldReason,
-			TaskDir:          task.TaskDir,
-			TargetExecutor:   task.TargetExecutor,
-			DependsOn:        task.DependsOn,
-			MaxRejects:       task.MaxRejects,
-			MaxReworks:       task.MaxReworks,
+			TaskID:                strings.TrimSpace(task.TaskID),
+			Title:                 task.Title,
+			Notes:                 task.Notes,
+			Purpose:               task.Purpose,
+			Goal:                  task.Goal,
+			ImpactScope:           task.ImpactScope,
+			ManualHold:            task.ManualHold,
+			ManualHoldReason:      task.ManualHoldReason,
+			TaskDir:               task.TaskDir,
+			TargetExecutor:        task.TargetExecutor,
+			TargetModel:           task.TargetModel,
+			TargetModelProvider:   task.TargetModelProvider,
+			TargetReasoningEffort: task.TargetReasoningEffort,
+			DependsOn:             task.DependsOn,
+			MaxRejects:            task.MaxRejects,
+			MaxReworks:            task.MaxReworks,
 		})
 	}
 	group, tasks, err := s.engine.CreateGroup(ctx, input)
@@ -409,27 +421,56 @@ func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleStartGroup 启动任务组：支持可选 base_commit 刷新暂存组基线，ready 任务开 worktree 并广播 launch_session。
+// handleStartGroup 启动任务组：支持可选 base_commit 与执行器/模型/推理强度覆盖，
+// 并严格校验每项任务的三元组（target_executor / target_model / target_reasoning_effort）均已选定，无静默回退。
 func (s *Server) handleStartGroup(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		BaseCommit string `json:"base_commit"`
+		BaseCommit             string `json:"base_commit"`
+		Executor               string `json:"executor"`
+		DefaultExecutor        string `json:"default_executor"`
+		Model                  string `json:"model"`
+		DefaultModel           string `json:"default_model"`
+		ModelProvider          string `json:"model_provider"`
+		DefaultModelProvider   string `json:"default_model_provider"`
+		ReasoningEffort        string `json:"reasoning_effort"`
+		DefaultReasoningEffort string `json:"default_reasoning_effort"`
 	}
 	if !s.readBody(w, r, &req) {
 		return
 	}
 	ctx := r.Context()
 	groupID := strings.TrimSpace(r.PathValue("id"))
+	pre, err := s.engine.GetGroup(ctx, groupID)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
+	if pre.Status != model.GroupStaged {
+		s.writeErr(w, model.ErrInvalidTransition)
+		return
+	}
+	startExecutor := firstNonEmpty(strings.TrimSpace(req.Executor), strings.TrimSpace(req.DefaultExecutor), strings.TrimSpace(pre.DefaultExecutor))
+	startModel := firstNonEmpty(strings.TrimSpace(req.Model), strings.TrimSpace(req.DefaultModel), strings.TrimSpace(pre.DefaultModel))
+	startProvider := firstNonEmpty(strings.TrimSpace(req.ModelProvider), strings.TrimSpace(req.DefaultModelProvider), strings.TrimSpace(pre.DefaultModelProvider))
+	startEffort := firstNonEmpty(strings.TrimSpace(req.ReasoningEffort), strings.TrimSpace(req.DefaultReasoningEffort), strings.TrimSpace(pre.DefaultReasoningEffort))
+
+	stagedTasks, listErr := s.engine.ListTasks(ctx, groupID, "")
+	if listErr != nil {
+		s.writeErr(w, listErr)
+		return
+	}
+	for _, t := range stagedTasks {
+		effExec := firstNonEmpty(strings.TrimSpace(t.TargetExecutor), startExecutor)
+		effModel := firstNonEmpty(strings.TrimSpace(t.TargetModel), startModel)
+		effEffort := firstNonEmpty(strings.TrimSpace(t.TargetReasoningEffort), startEffort)
+		if code, msg := validateExecutionTriple(t.TaskID, effExec, effModel, effEffort); code != "" {
+			writeError(w, http.StatusBadRequest, code, msg)
+			return
+		}
+	}
+
 	baseOverride := strings.TrimSpace(req.BaseCommit)
 	if baseOverride != "" {
-		pre, err := s.engine.GetGroup(ctx, groupID)
-		if err != nil {
-			s.writeErr(w, err)
-			return
-		}
-		if pre.Status != model.GroupStaged {
-			s.writeErr(w, model.ErrInvalidTransition)
-			return
-		}
 		if pre.RepoPath != "" && pre.IntegrationBranch != "" {
 			resolved, resetErr := s.git.ResetIntegrationBranch(ctx, pre.RepoPath, pre.IntegrationBranch, baseOverride)
 			if resetErr != nil {
@@ -439,7 +480,13 @@ func (s *Server) handleStartGroup(w http.ResponseWriter, r *http.Request) {
 			baseOverride = resolved
 		}
 	}
-	ready, err := s.engine.StartGroupWithBase(ctx, groupID, baseOverride)
+	ready, err := s.engine.StartGroupWithOptions(ctx, groupID, dag.StartGroupOptions{
+		BaseCommit:             baseOverride,
+		DefaultExecutor:        startExecutor,
+		DefaultModel:           startModel,
+		DefaultModelProvider:   startProvider,
+		DefaultReasoningEffort: startEffort,
+	})
 	if err != nil {
 		s.writeErr(w, err)
 		return

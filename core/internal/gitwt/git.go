@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/744855705/agent-taskhub/core/internal/procutil"
 )
 
 var (
@@ -57,6 +59,7 @@ func execGit(ctx context.Context, dir string, args ...string) gitResult {
 		ctx = context.Background()
 	}
 	cmd := exec.CommandContext(ctx, "git", args...)
+	procutil.HideWindow(cmd)
 	cmd.Dir = dir
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout

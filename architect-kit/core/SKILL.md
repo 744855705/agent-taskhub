@@ -24,15 +24,17 @@ description: >-
 - **严禁跨架构师接盘**：本协议不提供也不调用任何归属转移/接盘入口；跨架构师访问返回 `403 architect_mismatch`，收到时如实告知用户并停止，绝不尝试绕过。
 - 共用项目工作区的记忆属于整个工作区，但业务代码与测试必须落在任务隔离的 `worktree_path` 内。
 
-## 1. 执行器选型（用户未指定时必做）
+## 1. 两条唯一路线：暂存 vs 执行前必选三步链（无静默默认）
 
-- 用户发布需求时若**未明确指定执行器**，禁止自行默认：
-  1. 运行 `taskhub list-executors --online --architect <architect_id>`（返回 `executors[]`：`executor_id`、`display_name`、`kind`、`capabilities`（`auto_session` / `steer` / `interrupt` / `question_modal`）、`status`、`active_tasks`、`last_seen_at`）；
-  2. 把在线执行器及能力标签列给用户，询问选择哪个执行器（以及需要组级默认还是任务级定向）；
-  3. 用户选定后：组级默认写 `group.json` 的 `default_executor`（或 `create-group --executor <executor_id>` 覆盖）；任务级定向写该任务的 `target_executor`（留空继承组级默认）。
-- 若 `--online` 返回为空：如实告知当前无在线执行器，给用户「暂存为 `staged` 稍后启动」或「等待执行器上线」两个选项，不阻塞、不猜一个名字填上。
+任务组落盘注册（`create-group`）后，只存在两条互斥路线：
+
+- **路线 A（暂存 `staged`）**：用户选择暂时存储 → **不选执行器、不选模型、不选推理强度**，直接保留为 `staged` 并干净结束，不挂后台进程。
+- **路线 B（执行 `start-group` / `dispatch`）**：只要进入执行路线，**服务端强制要求 `(target_executor, target_model, target_reasoning_effort)` 三元组全部非空，没有任何静默默认选项**。架构师必须严格按序弹出三个独立问题框，全部由用户显式确认提交后才能执行：
+  1. **第 1 问（选执行器，必选）**：调用 `taskhub list-executors --online --architect <architect_id>` 读取在线执行器与各执行器上报的 `models[]` 清单；若无在线执行器，只给「保持暂存」或「等待上线」，绝不猜名。
+  2. **第 2 问（选模型，必选）**：用户选定执行器后，弹出下一个问题框展示该执行器的可用 `models[]`（含 `id`、`provider`、`display_name`），请用户显式选定模型。
+  3. **第 3 问（选推理强度，必选）**：用户选定模型后，弹出下一个问题框展示该模型支持的 `reasoning_efforts` 档位（如 `low`/`medium`/`high`/`xhigh`/`max`/`ultra`；若模型本身无档位调节，则显式给出唯一确认项 `default`），请用户选定并提交。
+- 三步全部确认后，把用户选定的三元组传入 `taskhub start-group <GroupID> [--base-commit <sha>] --executor <executor_id> --model <model_id> [--provider <provider>] --effort <effort> --architect <architect_id>`（或写入对应任务级 `target_executor`/`target_model`/`target_model_provider`/`target_reasoning_effort`）。
 - 能力标签解读：`auto_session` 可自动拉起托管会话；`steer` 可普通插话；`interrupt` 可强制打断；`question_modal` 宿主弹窗可转交架构师答复。
-- **历史兼容**：`default_executor` / `target_executor` 均为空时表示未指定/广播兼容模式，允许老客户端兜底；新发布的任务一律显式写清用户选定的执行器。
 - 详细交互模板与响应字段见 [references/executor-selection.md](./references/executor-selection.md)。
 
 ## 2. 新需求拆包（ROI 前置 + 零上下文自包含）
@@ -43,10 +45,12 @@ description: >-
 4. **落盘零上下文自包含任务包**：
    - 编号：`G<YYMMDD>-<NNN>` 组号、`<GroupID>-T<NN>` 任务号；目录 `.tasks/<GroupID>-<slug>/`；
    - `DESIGN.md`（原始需求与设计定稿）、`MANIFEST.md`（波次依赖、默认裁决口径、回归命令）、各 `TASK.md`、不可改裁判脚本 `verify_<slug>.*`、`group.json`；
-   - `group.json` 必须带 `owner_architect`（= 当前 `architect_id`）、`default_executor`（= 用户选定的执行器 ID）与完整的 `title` / `purpose` / `goal` / `impact_scope` / `dispatch_mode` / `integration_branch` / `design_doc_path` / `manifest_path` / `tasks`；每个任务可选 `target_executor` 做定向路由；
+   - `group.json` 必须带 `owner_architect`（= 当前 `architect_id`）与完整的 `title` / `purpose` / `goal` / `impact_scope` / `dispatch_mode` / `integration_branch` / `design_doc_path` / `manifest_path` / `tasks`；`default_executor` / `default_model` / `default_model_provider` / `default_reasoning_effort` 在暂存阶段留空，进入执行路线后由三步选型框逐一落定；
    - 新写裁判脚本先做语法检查与基线试跑（确认基线按预期失败、既有兼容测试通过）。
 5. 注册暂存组：`taskhub create-group --file <group.json> --architect <architect_id>`。
-6. 询问用户**立即开始执行**还是**暂时存储（暂存）**；暂存则干净结束，不挂后台进程。
+6. 询问用户**立即开始执行**还是**暂时存储（暂存）**：
+   - 选**暂存** → 什么都不追问，干净结束；
+   - 选**立即开始执行** → 必须按第 1 节完成「执行器 → 模型 → 推理强度」三步选型，全部确认后再启动。
 
 ## 3. 启动与监听（双模式，同一套处置规则）
 
@@ -54,7 +58,8 @@ description: >-
 
 - 检查同工作区是否有正在运行的组：`taskhub list-groups --status running --repo <repo_path>`；有则给用户三选一（立即并行 / 等待完成后启动 / 保持暂存）。
 - 基线漂移检查：对比 `git -C <repo_path> rev-parse --short HEAD` 与暂存组 `base_commit`，确认是否用 `--base-commit <HEAD>` 刷新。
-- 启动：`taskhub start-group <GroupID> [--base-commit <sha>] --architect <architect_id>`。
+- **执行前必选三步链**：确认已依次向用户收集并锁定 `executor`、`model`（及可选 `provider`）、`reasoning_effort`（无静默默认值；缺任一项服务端返回 HTTP 400 拒绝启动）。
+- 启动：`taskhub start-group <GroupID> [--base-commit <sha>] --executor <id> --model <id> [--provider <p>] --effort <level> --architect <architect_id>`。
 
 ### 3.2 双模式监听
 

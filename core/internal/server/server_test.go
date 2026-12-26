@@ -142,10 +142,13 @@ func (h *harness) createGroup(groupID string) string {
 	h.t.Helper()
 	taskID := groupID + "-T01"
 	payload := map[string]any{
-		"group_id":    groupID,
-		"repo_path":   h.repo,
-		"base_commit": h.base,
-		"title":       "Test Group",
+		"group_id":                 groupID,
+		"repo_path":                h.repo,
+		"base_commit":              h.base,
+		"title":                    "Test Group",
+		"default_executor":         "dsh",
+		"default_model":            "test-model",
+		"default_reasoning_effort": "medium",
 		"tasks": []map[string]any{{
 			"task_id":    taskID,
 			"title":      "One",
@@ -291,7 +294,7 @@ func TestWakeSessionWithoutObserver(t *testing.T) {
 	taskID := h.createGroup("G001")
 	h.claimAndPlan("G001", taskID, testWakeSessionID)
 
-	stream := h.openStream(t, "/api/v1/events/launcher", testExecutorToken)
+	stream := h.openStream(t, "/api/v1/events/launcher?executor_id=dsh", testExecutorToken)
 
 	// 没有 watch 观察者在场：approve-plan 必须触发兜底唤醒，把原会话叫起来。
 	h.approvePlan(taskID)

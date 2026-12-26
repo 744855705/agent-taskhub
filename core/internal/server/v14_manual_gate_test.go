@@ -50,10 +50,13 @@ func TestManualGateHoldReleaseAndPushNotifications(t *testing.T) {
 	// - T03: depends on T01 AND has preset manual_hold
 	// - T04: normal staged task (we will manually hold & release it)
 	h.mustDo(http.MethodPost, "/api/v1/groups", testArchitectToken, map[string]any{
-		"group_id":    "G261225-002",
-		"repo_path":   h.repo,
-		"base_commit": h.base,
-		"title":       "Manual Gate E2E",
+		"group_id":                 "G261225-002",
+		"repo_path":                h.repo,
+		"base_commit":              h.base,
+		"title":                    "Manual Gate E2E",
+		"default_executor":         "dsh",
+		"default_model":            "test-model",
+		"default_reasoning_effort": "medium",
 		"tasks": []map[string]any{
 			{"task_id": "G261225-002-T01", "title": "Upstream prep", "task_dir": ".tasks/G261225-002/T01"},
 			{
@@ -197,10 +200,13 @@ func TestTwoAgentPlanReviseVerifyReviseAndProgress(t *testing.T) {
 	h := newHarness(t)
 
 	h.mustDo(http.MethodPost, "/api/v1/groups", testArchitectToken, map[string]any{
-		"group_id":    "G261225-003",
-		"repo_path":   h.repo,
-		"base_commit": h.base,
-		"title":       "Two-Agent Smooth Handoff",
+		"group_id":                 "G261225-003",
+		"repo_path":                h.repo,
+		"base_commit":              h.base,
+		"title":                    "Two-Agent Smooth Handoff",
+		"default_executor":         "dsh",
+		"default_model":            "test-model",
+		"default_reasoning_effort": "medium",
 		"tasks": []map[string]any{
 			{"task_id": "G261225-003-T01", "title": "Build and verify", "task_dir": ".tasks/G261225-003/T01"},
 		},

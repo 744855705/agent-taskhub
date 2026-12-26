@@ -17,11 +17,14 @@ func (h *harness) createGroupWithMode(groupID, dispatchMode string) string {
 	h.t.Helper()
 	taskID := groupID + "-T01"
 	payload := map[string]any{
-		"group_id":      groupID,
-		"repo_path":     h.repo,
-		"base_commit":   h.base,
-		"title":         "Test Group",
-		"dispatch_mode": dispatchMode,
+		"group_id":                 groupID,
+		"repo_path":                h.repo,
+		"base_commit":              h.base,
+		"title":                    "Test Group",
+		"dispatch_mode":            dispatchMode,
+		"default_executor":         "dsh",
+		"default_model":            "test-model",
+		"default_reasoning_effort": "medium",
 		"tasks": []map[string]any{
 			{
 				"task_id":    taskID,
@@ -85,7 +88,7 @@ func TestGatedDispatchDefersDownstreamLaunch(t *testing.T) {
 	h.mustDo(http.MethodPost, "/api/v1/groups/G010/start", testArchitectToken, nil, http.StatusOK)
 	h.finishTask("G010", taskID, "sess-gated")
 
-	stream := h.openStream(t, "/api/v1/events/launcher", testExecutorToken)
+	stream := h.openStream(t, "/api/v1/events/launcher?executor_id=dsh", testExecutorToken)
 	result := h.mustDo(http.MethodPost, "/api/v1/tasks/"+taskID+"/approve-delivery", testArchitectToken, map[string]any{
 		"summary": "PASS",
 	}, http.StatusOK)
@@ -118,7 +121,7 @@ func TestGatedReplaySkipsUndispatchedReady(t *testing.T) {
 	}, http.StatusOK)
 
 	// 重连 launcher：T01 已 done、T02 未派发，补推里不应出现任何 launch_session。
-	stream := h.openStream(t, "/api/v1/events/launcher", testExecutorToken)
+	stream := h.openStream(t, "/api/v1/events/launcher?executor_id=dsh", testExecutorToken)
 	assertNoEventWithin(t, stream, "launch_session", 500*time.Millisecond)
 	snapshot := h.mustDo(http.MethodGet, "/api/v1/tasks/"+downstream, testExecutorToken, nil, http.StatusOK)
 	if path, _ := snapshot["worktree_path"].(string); path != "" {
@@ -200,7 +203,7 @@ func TestAddTaskLandingStatus(t *testing.T) {
 	taskID := h.createGroup("G015")
 	h.mustDo(http.MethodPost, "/api/v1/groups/G015/start", testArchitectToken, nil, http.StatusOK)
 
-	stream := h.openStream(t, "/api/v1/events/launcher", testExecutorToken)
+	stream := h.openStream(t, "/api/v1/events/launcher?executor_id=dsh", testExecutorToken)
 	created := h.mustDo(http.MethodPost, "/api/v1/groups/G015/tasks", testArchitectToken, map[string]any{
 		"task_id":    "G015-T02",
 		"title":      "appended",

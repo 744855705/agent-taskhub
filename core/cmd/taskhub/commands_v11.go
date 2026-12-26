@@ -22,6 +22,10 @@ func cmdAddTask(args []string) int {
 	title := fs.String("title", "", "任务标题")
 	taskDir := fs.String("task-dir", "", "主仓内的任务目录")
 	dependsOn := fs.String("depends-on", "", "前置任务 ID（逗号分隔）")
+	executor := fs.String("executor", "", "可选：目标执行器 ID（默认继承组）")
+	modelName := fs.String("model", "", "可选：目标模型 ID（默认继承组）")
+	provider := fs.String("provider", "", "可选：目标模型提供方 ID（默认继承组）")
+	effort := fs.String("effort", "", "可选：目标推理强度档位（默认继承组）")
 	maxRejects := fs.Int("max-rejects", 0, "计划打回上限（0 用默认值）")
 	maxReworks := fs.Int("max-reworks", 0, "返工上限（0 用默认值）")
 	pos, err := parseArgs(fs, args)
@@ -56,24 +60,53 @@ func cmdAddTask(args []string) int {
 		payload["title"] = *title
 		payload["task_dir"] = strings.TrimSpace(*taskDir)
 	}
+	if trimmed := strings.TrimSpace(*executor); trimmed != "" {
+		payload["target_executor"] = trimmed
+	}
+	if trimmed := strings.TrimSpace(*modelName); trimmed != "" {
+		payload["target_model"] = trimmed
+	}
+	if trimmed := strings.TrimSpace(*provider); trimmed != "" {
+		payload["target_model_provider"] = trimmed
+	}
+	if trimmed := strings.TrimSpace(*effort); trimmed != "" {
+		payload["target_reasoning_effort"] = trimmed
+	}
 	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/groups/"+escapePath(pos[0])+"/tasks", payload)
 }
 
-// cmdDispatch 门控派发：给 --task 走单任务接口，否则走组级批量派发。
+// cmdDispatch 门控派发：给 --task 走单任务接口，否则走组级批量派发（支持覆盖执行三元组）。
 func cmdDispatch(args []string) int {
 	fs := newCommand("dispatch")
 	task := fs.String("task", "", "可选：只派发该任务")
+	executor := fs.String("executor", "", "可选：覆盖目标执行器 ID")
+	modelName := fs.String("model", "", "可选：覆盖目标模型 ID")
+	provider := fs.String("provider", "", "可选：覆盖目标模型提供方 ID")
+	effort := fs.String("effort", "", "可选：覆盖目标推理强度档位")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return fail(err)
 	}
-	if err := requirePositional(pos, 1, "taskhub dispatch <group_id> [--task <task_id>]"); err != nil {
+	if err := requirePositional(pos, 1, "taskhub dispatch <group_id> [--task <task_id>] [--executor <id> --model <id> --effort <level>]"); err != nil {
 		return fail(err)
 	}
-	if trimmed := strings.TrimSpace(*task); trimmed != "" {
-		return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/tasks/"+escapePath(trimmed)+"/dispatch", nil)
+	body := map[string]any{}
+	if trimmed := strings.TrimSpace(*executor); trimmed != "" {
+		body["executor"] = trimmed
 	}
-	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/groups/"+escapePath(pos[0])+"/dispatch", map[string]any{})
+	if trimmed := strings.TrimSpace(*modelName); trimmed != "" {
+		body["model"] = trimmed
+	}
+	if trimmed := strings.TrimSpace(*provider); trimmed != "" {
+		body["model_provider"] = trimmed
+	}
+	if trimmed := strings.TrimSpace(*effort); trimmed != "" {
+		body["reasoning_effort"] = trimmed
+	}
+	if trimmed := strings.TrimSpace(*task); trimmed != "" {
+		return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/tasks/"+escapePath(trimmed)+"/dispatch", body)
+	}
+	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/groups/"+escapePath(pos[0])+"/dispatch", body)
 }
 
 // cmdSend 让架构师自由发消息给执行端（正文可用 --file 从 Markdown 读入）。

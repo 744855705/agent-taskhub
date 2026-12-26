@@ -9,13 +9,14 @@ import (
 	"github.com/744855705/agent-taskhub/core/internal/model"
 )
 
-// handleRegisterExecutor 注册或更新执行器元数据并置为 online。
+// handleRegisterExecutor 注册或更新执行器元数据（含可用模型目录）并置为 online。
 func (s *Server) handleRegisterExecutor(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ExecutorID   string                     `json:"executor_id"`
 		DisplayName  string                     `json:"display_name"`
 		Kind         string                     `json:"kind"`
 		Capabilities model.ExecutorCapabilities `json:"capabilities"`
+		Models       []model.ExecutorModelInfo  `json:"models"`
 	}
 	if !s.readBody(w, r, &req) {
 		return
@@ -25,11 +26,33 @@ func (s *Server) handleRegisterExecutor(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "bad_request", "executor_id is required")
 		return
 	}
+	models := make([]model.ExecutorModelInfo, 0, len(req.Models))
+	for _, m := range req.Models {
+		id := strings.TrimSpace(m.ID)
+		if id == "" {
+			continue
+		}
+		efforts := make([]string, 0, len(m.ReasoningEfforts))
+		for _, eff := range m.ReasoningEfforts {
+			if trimmed := strings.TrimSpace(eff); trimmed != "" {
+				efforts = append(efforts, trimmed)
+			}
+		}
+		models = append(models, model.ExecutorModelInfo{
+			ID:               id,
+			Provider:         strings.TrimSpace(m.Provider),
+			DisplayName:      strings.TrimSpace(m.DisplayName),
+			ReasoningEfforts: efforts,
+			DefaultEffort:    strings.TrimSpace(m.DefaultEffort),
+			IsDefault:        m.IsDefault,
+		})
+	}
 	record, err := s.executors.Register(r.Context(), model.ExecutorRecord{
 		ExecutorID:   executorID,
 		DisplayName:  strings.TrimSpace(req.DisplayName),
 		Kind:         strings.TrimSpace(req.Kind),
 		Capabilities: req.Capabilities,
+		Models:       models,
 	})
 	if err != nil {
 		s.writeErr(w, err)

@@ -450,7 +450,29 @@ export function createBridgeRuntime(adapter, config = {}) {
   }
 
   async function registerExecutor() {
-    const result = await request('POST', '/api/v1/executors/register', {
+    let models = [];
+    if (typeof adapter.listModels === 'function') {
+      try {
+        const raw = await adapter.listModels();
+        if (Array.isArray(raw)) {
+          models = raw
+            .filter((item) => item && typeof item === 'object' && readString(item.id))
+            .map((item) => ({
+              id: readString(item.id),
+              provider: readString(item.provider) ?? '',
+              display_name: readString(item.display_name ?? item.displayName) ?? readString(item.id),
+              reasoning_efforts: Array.isArray(item.reasoning_efforts ?? item.reasoningEfforts)
+                ? (item.reasoning_efforts ?? item.reasoningEfforts).map((e) => readString(e)).filter(Boolean)
+                : [],
+              default_effort: readString(item.default_effort ?? item.defaultEffort) ?? '',
+              is_default: Boolean(item.is_default ?? item.isDefault),
+            }));
+        }
+      } catch (err) {
+        log.debug(`[taskhub-bridge] adapter.listModels failed (${describeError(err)})`);
+      }
+    }
+    const regPayload = {
       executor_id: adapter.id,
       display_name: adapter.displayName,
       kind: adapter.kind,
@@ -460,7 +482,11 @@ export function createBridgeRuntime(adapter, config = {}) {
         interrupt: adapter.capabilities.interrupt,
         question_modal: adapter.capabilities.questionModal,
       },
-    });
+    };
+    if (models.length > 0) {
+      regPayload.models = models;
+    }
+    const result = await request('POST', '/api/v1/executors/register', regPayload);
     if (result.status === 404) return;
     if (!result.ok && result.status !== 0) {
       log.debug(`[taskhub-bridge] executor registration failed with status ${result.status}`);
@@ -491,14 +517,21 @@ export function createBridgeRuntime(adapter, config = {}) {
 
     let created;
     try {
-      created = await adapter.createSession({
+      const createReq = {
         taskId,
         groupId: readString(payload?.group_id) ?? '',
         title,
         repoPath: readString(payload?.repo_path) ?? worktreePath,
         worktreePath,
         prompt,
-      });
+      };
+      const targetModel = readString(payload?.target_model);
+      const targetProvider = readString(payload?.target_model_provider);
+      const targetEffort = readString(payload?.target_reasoning_effort);
+      if (targetModel) createReq.model = targetModel;
+      if (targetProvider) createReq.modelProvider = targetProvider;
+      if (targetEffort) createReq.reasoningEffort = targetEffort;
+      created = await adapter.createSession(createReq);
     } catch (err) {
       log.warn(`[taskhub-bridge] adapter.createSession for ${taskId} failed (${describeError(err)}), sibling conversation not opened`);
       return;

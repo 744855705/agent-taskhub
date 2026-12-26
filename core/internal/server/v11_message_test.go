@@ -29,7 +29,7 @@ func TestArchitectMessageSessionInjection(t *testing.T) {
 	h := newHarness(t)
 	taskID, _ := h.prepareMessageTask("G020", "sess-inject")
 
-	stream := h.openStream(t, "/api/v1/events/launcher", testExecutorToken)
+	stream := h.openStream(t, "/api/v1/events/launcher?executor_id=dsh", testExecutorToken)
 	result := h.mustDo(http.MethodPost, "/api/v1/tasks/"+taskID+"/message", testArchitectToken, map[string]any{
 		"message":   "请顺手处理 ISS-01 并更新报告",
 		"mode":      "session",
@@ -84,7 +84,7 @@ func TestArchitectMessageAutoFallsBackToSession(t *testing.T) {
 	h := newHarness(t)
 	taskID, _ := h.prepareMessageTask("G022", "sess-auto")
 
-	stream := h.openStream(t, "/api/v1/events/launcher", testExecutorToken)
+	stream := h.openStream(t, "/api/v1/events/launcher?executor_id=dsh", testExecutorToken)
 	result := h.mustDo(http.MethodPost, "/api/v1/tasks/"+taskID+"/message", testArchitectToken, map[string]any{
 		"message": "无观察者时直推会话",
 	}, http.StatusOK)
@@ -129,7 +129,7 @@ func TestArchitectMessageWatchOnly(t *testing.T) {
 	h := newHarness(t)
 	taskID, _ := h.prepareMessageTask("G025", "sess-watchonly")
 
-	launcher := h.openStream(t, "/api/v1/events/launcher", testExecutorToken)
+	launcher := h.openStream(t, "/api/v1/events/launcher?executor_id=dsh", testExecutorToken)
 	result := h.mustDo(http.MethodPost, "/api/v1/tasks/"+taskID+"/message", testArchitectToken, map[string]any{
 		"message": "仅事件通道",
 		"mode":    "watch",
