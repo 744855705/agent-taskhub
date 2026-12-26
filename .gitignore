@@ -28,3 +28,6 @@ Thumbs.db
 # Python bytecode
 __pycache__/
 *.py[cod]
+
+# External reference checkouts (local-only, never committed)
+/docs/refs/
