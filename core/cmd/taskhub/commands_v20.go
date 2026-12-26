@@ -29,7 +29,7 @@ func cmdRegisterExecutor(args []string) int {
 	id := fs.String("id", "", "执行器 ID")
 	name := fs.String("name", "", "显示名")
 	kind := fs.String("kind", "", "执行器类型标签（自定义字符串）")
-	capabilities := fs.String("capabilities", "", "能力 CSV：auto_session,steer,interrupt,question_modal")
+	capabilities := fs.String("capabilities", "", "能力 CSV：auto_session,steer,interrupt,question_modal,helper")
 	if _, err := parseArgs(fs, args); err != nil {
 		return fail(err)
 	}
@@ -55,6 +55,7 @@ func parseCapabilitiesCSV(raw string) (map[string]bool, error) {
 		"steer":          false,
 		"interrupt":      false,
 		"question_modal": false,
+		"helper":         false,
 	}
 	for _, token := range splitCSV(raw) {
 		switch strings.ToLower(strings.TrimSpace(token)) {
@@ -66,8 +67,10 @@ func parseCapabilitiesCSV(raw string) (map[string]bool, error) {
 			caps["interrupt"] = true
 		case "question_modal", "questionmodal":
 			caps["question_modal"] = true
+		case "helper":
+			caps["helper"] = true
 		default:
-			return nil, fmt.Errorf("unknown capability %q (want auto_session, steer, interrupt, question_modal)", token)
+			return nil, fmt.Errorf("unknown capability %q (want auto_session, steer, interrupt, question_modal, helper)", token)
 		}
 	}
 	return caps, nil

@@ -16,6 +16,7 @@ type ExecutorCapabilities struct {
 	Steer         bool `json:"steer"`
 	Interrupt     bool `json:"interrupt"`
 	QuestionModal bool `json:"question_modal"`
+	Helper        bool `json:"helper,omitempty"`
 }
 
 // ExecutorModelInfo 描述执行器上报的单个可用模型及其支持的推理强度档位。

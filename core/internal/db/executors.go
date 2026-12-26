@@ -15,7 +15,7 @@ import (
 //
 // 活跃任务口径由 v2.0 契约锁定：非终态且任务定向到该执行器，或已被该执行器认领。
 const executorSelectColumns = `e.executor_id, e.display_name, e.kind,
-	e.auto_session, e.steer, e.interrupt, e.question_modal,
+	e.auto_session, e.steer, e.interrupt, e.question_modal, e.helper,
 	e.models_json,
 	e.status, e.last_seen_at, e.created_at, e.updated_at,
 	(SELECT COUNT(*) FROM tasks t
@@ -35,10 +35,11 @@ func scanExecutor(sc executorScanner) (*model.ExecutorRecord, error) {
 		steer      int
 		interrupt  int
 		modal      int
+		helperCap  int
 		modelsJSON string
 	)
 	if err := sc.Scan(&rec.ExecutorID, &rec.DisplayName, &rec.Kind,
-		&auto, &steer, &interrupt, &modal, &modelsJSON,
+		&auto, &steer, &interrupt, &modal, &helperCap, &modelsJSON,
 		&rec.Status, &rec.LastSeenAt, &rec.CreatedAt, &rec.UpdatedAt,
 		&rec.ActiveTasks); err != nil {
 		return nil, err
@@ -48,6 +49,7 @@ func scanExecutor(sc executorScanner) (*model.ExecutorRecord, error) {
 		Steer:         steer != 0,
 		Interrupt:     interrupt != 0,
 		QuestionModal: modal != 0,
+		Helper:        helperCap != 0,
 	}
 	rec.Models = []model.ExecutorModelInfo{}
 	if strings.TrimSpace(modelsJSON) != "" {
@@ -93,9 +95,9 @@ func (s *Store) UpsertExecutor(ctx context.Context, rec model.ExecutorRecord) (*
 	}
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO executors (executor_id, display_name, kind,
-		   auto_session, steer, interrupt, question_modal, models_json,
+		   auto_session, steer, interrupt, question_modal, helper, models_json,
 		   status, last_seen_at, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(executor_id) DO UPDATE SET
 		   display_name   = excluded.display_name,
 		   kind           = excluded.kind,
@@ -103,6 +105,7 @@ func (s *Store) UpsertExecutor(ctx context.Context, rec model.ExecutorRecord) (*
 		   steer          = excluded.steer,
 		   interrupt      = excluded.interrupt,
 		   question_modal = excluded.question_modal,
+		   helper         = excluded.helper,
 		   models_json    = excluded.models_json,
 		   status         = excluded.status,
 		   last_seen_at   = excluded.last_seen_at,
@@ -110,6 +113,7 @@ func (s *Store) UpsertExecutor(ctx context.Context, rec model.ExecutorRecord) (*
 		executorID, rec.DisplayName, rec.Kind,
 		boolInt(rec.Capabilities.AutoSession), boolInt(rec.Capabilities.Steer),
 		boolInt(rec.Capabilities.Interrupt), boolInt(rec.Capabilities.QuestionModal),
+		boolInt(rec.Capabilities.Helper),
 		modelsJSON, status, lastSeenAt, createdAt, updatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("db: upsert executor %s: %w", executorID, err)

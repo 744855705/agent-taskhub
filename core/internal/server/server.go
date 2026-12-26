@@ -27,6 +27,7 @@ import (
 	"github.com/744855705/agent-taskhub/core/internal/dag"
 	"github.com/744855705/agent-taskhub/core/internal/db"
 	"github.com/744855705/agent-taskhub/core/internal/gitwt"
+	"github.com/744855705/agent-taskhub/core/internal/helper"
 	"github.com/744855705/agent-taskhub/core/internal/model"
 	"github.com/744855705/agent-taskhub/core/internal/notify"
 	"github.com/744855705/agent-taskhub/core/web"
@@ -72,6 +73,7 @@ type Server struct {
 	authorizer ArchitectAuthorizer
 	executors  ExecutorRegistry
 	launcher   LauncherRouter
+	helper     *helper.Broker
 	leases     *leaseStore
 	logger     *log.Logger
 
@@ -145,6 +147,18 @@ func New(opts Options) (*Server, error) {
 	s.authorizer = StrictOwnerAuthorizer{}
 	s.executors = newSQLiteExecutorRegistry(store)
 	s.launcher = newDefaultLauncherRouter(s.hub, s.executors)
+	helperBroker, err := helper.NewBroker(helper.Options{
+		Store:      store,
+		Executors:  s.executors,
+		Dispatcher: &launcherHelperDispatcher{router: s.launcher},
+		Snapshots:  helper.NewGitSnapshotter(),
+		Artifacts:  helper.NewArtifactWriter(),
+	})
+	if err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	s.helper = helperBroker
 	if err := s.seedEventCursor(context.Background()); err != nil {
 		_ = s.Close()
 		return nil, err
@@ -305,6 +319,16 @@ func (s *Server) routes() {
 	mux.HandleFunc("GET /api/v1/events/launcher", s.guard(roleAny, s.handleLauncherEvents))
 	mux.HandleFunc("GET /api/v1/events/ui", s.guardLocalUI(roleAny, s.handleUIEvents))
 	mux.HandleFunc("GET /api/v1/events/history", s.guard(roleAny, s.handleEventHistory))
+
+	// v2.2 Helper 打杂控制面：路由配置、同步运行、回调与留痕读取。
+	mux.HandleFunc("GET /api/v1/helper/route", s.guardWithUICookie(roleAny, s.handleHelperGetRoute))
+	mux.HandleFunc("PUT /api/v1/helper/route", s.guardWithUICookie(roleArchitect, s.handleHelperPutRoute))
+	mux.HandleFunc("POST /api/v1/helper/runs", s.guard(roleArchitect, s.handleHelperCreateRun))
+	mux.HandleFunc("GET /api/v1/helper/runs", s.guardWithUICookie(roleAny, s.handleHelperListRuns))
+	mux.HandleFunc("GET /api/v1/helper/runs/{run_id}", s.guardWithUICookie(roleAny, s.handleHelperGetRun))
+	mux.HandleFunc("GET /api/v1/helper/runs/{run_id}/artifact", s.guardWithUICookie(roleAny, s.handleHelperArtifact))
+	mux.HandleFunc("POST /api/v1/helper/runs/{run_id}/claim", s.guard(roleAny, s.handleHelperClaim))
+	mux.HandleFunc("POST /api/v1/helper/runs/{run_id}/result", s.guard(roleAny, s.handleHelperResult))
 
 	// 单向推送配置与投递台账（仅绑回环的本地控制台管理接口，防跨站且拒收 executor.token）。
 	mux.HandleFunc("GET /api/v1/notifiers", s.guardLocalUI(roleAny, s.handleNotifiersGet))

@@ -100,6 +100,8 @@ type LauncherRouter interface {
 	RouteLaunch(ctx context.Context, task *model.Task, payload []byte)
 	RouteWake(ctx context.Context, task *model.Task, payload []byte)
 	RouteCancel(ctx context.Context, task *model.Task, payload []byte)
+	RouteHelperRequest(ctx context.Context, executorID string, payload []byte)
+	RouteHelperCancel(ctx context.Context, executorID string, payload []byte)
 }
 
 // DefaultLauncherRouter 是 LauncherRouter 的默认进程内实现。
@@ -217,6 +219,51 @@ func (r *DefaultLauncherRouter) RouteWake(ctx context.Context, task *model.Task,
 // RouteCancel 路由 cancel_session 帧。
 func (r *DefaultLauncherRouter) RouteCancel(ctx context.Context, task *model.Task, payload []byte) {
 	r.route(ctx, "cancel_session", task, payload)
+}
+
+// RouteHelperRequest 定向推送 helper_request；helper 必须绑定目标执行器，绝不广播。
+func (r *DefaultLauncherRouter) RouteHelperRequest(_ context.Context, executorID string, payload []byte) {
+	r.routeExecutor(executorID, "helper_request", payload)
+}
+
+// RouteHelperCancel 定向推送 helper_cancel，仅发往 launcher:<executorID>。
+func (r *DefaultLauncherRouter) RouteHelperCancel(_ context.Context, executorID string, payload []byte) {
+	r.routeExecutor(executorID, "helper_cancel", payload)
+}
+
+// routeExecutor 向指定执行器的定向通道投递一帧；空执行器不投递。
+func (r *DefaultLauncherRouter) routeExecutor(executorID, name string, payload []byte) {
+	if r == nil || r.hub == nil {
+		return
+	}
+	executorID = strings.TrimSpace(executorID)
+	if executorID == "" {
+		return
+	}
+	r.hub.publish(launcherExecutorChannel(executorID), frame{name: name, data: payload})
+}
+
+// launcherHelperDispatcher 把 helper.Broker 的 Dispatcher 接口适配到 LauncherRouter。
+type launcherHelperDispatcher struct {
+	router LauncherRouter
+}
+
+// SendHelperRequest 定向投递 helper_request 帧。
+func (d *launcherHelperDispatcher) SendHelperRequest(ctx context.Context, executorID string, payload []byte) error {
+	if d == nil || d.router == nil {
+		return errors.New("server: launcher router is not initialized")
+	}
+	d.router.RouteHelperRequest(ctx, executorID, payload)
+	return nil
+}
+
+// SendHelperCancel 定向投递 helper_cancel 帧。
+func (d *launcherHelperDispatcher) SendHelperCancel(ctx context.Context, executorID string, payload []byte) error {
+	if d == nil || d.router == nil {
+		return errors.New("server: launcher router is not initialized")
+	}
+	d.router.RouteHelperCancel(ctx, executorID, payload)
+	return nil
 }
 
 // route 实现定向投递：有 target_executor 时只发对应定向通道；为空时兼容广播到
