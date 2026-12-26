@@ -28,6 +28,7 @@
     <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="board">任务全景与 DAG</button>
     <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="notify">单向推送与企业微信绑定</button>
     <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="disaster">容灾与系统诊断</button>
+    <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="helper">Helper 助手</button>
   </nav>
 
   <main class="shell">
@@ -343,6 +344,104 @@
           <pre id="recover-result" class="preview">尚未执行容灾自愈。</pre>
         </section>
       </div>
+    </section>
+    <section id="tab-helper" class="tab-panel" role="tabpanel" aria-label="Helper 助手">
+      <section id="helper-route-card" class="card helper-route-card">
+        <div class="card-head">
+          <div>
+            <h2>Helper 路由配置</h2>
+            <p class="muted">按架构师独立保存 Helper 三元组：仅筛选在线且声明 helper 能力的执行器 → 其上报模型 → 该模型支持的推理强度</p>
+          </div>
+          <button id="helper-route-refresh" class="btn btn-ghost btn-sm" type="button">刷新路由</button>
+        </div>
+        <div class="helper-route-grid">
+          <label class="form-row" for="helper-architect-input">
+            <span>架构师 ID（默认 antigravity）</span>
+            <input id="helper-architect-input" type="text" list="helper-architect-list" value="antigravity" autocomplete="off" placeholder="例如 antigravity">
+            <datalist id="helper-architect-list"></datalist>
+          </label>
+          <label class="form-row" for="helper-route-executor">
+            <span>执行器</span>
+            <select id="helper-route-executor"></select>
+          </label>
+          <label class="form-row" for="helper-route-model">
+            <span>模型</span>
+            <select id="helper-route-model"></select>
+          </label>
+          <label class="form-row" for="helper-route-effort">
+            <span>推理强度</span>
+            <select id="helper-route-effort"></select>
+          </label>
+        </div>
+        <div id="helper-architect-picks" class="helper-architect-picks"></div>
+        <p id="helper-route-hint" class="hint helper-route-hint"></p>
+        <div class="form-actions">
+          <button id="helper-route-save" class="btn btn-primary" type="button">保存 Helper 路由</button>
+        </div>
+      </section>
+
+      <section class="card helper-history-card">
+        <div class="card-head">
+          <div>
+            <h2>Helper 运行历史</h2>
+            <p class="muted">GET /api/v1/helper/runs · 按功能类型、状态、仓库 / 任务组过滤，点击运行记录打开全量留痕复核</p>
+          </div>
+          <button id="helper-runs-refresh" class="btn btn-ghost btn-sm" type="button">刷新历史</button>
+        </div>
+        <div class="filter-panel helper-filter-panel">
+          <div class="filter-row">
+            <span class="filter-label">功能类型</span>
+            <div class="pill-group" id="helper-kind-filter" role="group" aria-label="按 Helper 功能类型筛选">
+              <button type="button" class="pill-btn active" data-helper-kind="all">全部</button>
+              <button type="button" class="pill-btn" data-helper-kind="inspect">inspect</button>
+              <button type="button" class="pill-btn" data-helper-kind="review">review</button>
+              <button type="button" class="pill-btn" data-helper-kind="test">test</button>
+              <button type="button" class="pill-btn" data-helper-kind="triage">triage</button>
+            </div>
+          </div>
+          <div class="filter-row">
+            <span class="filter-label">状态 / 范围</span>
+            <label class="inline-field compact-select" for="helper-status-filter">
+              <span class="sr-only">按 Helper 状态筛选</span>
+              <select id="helper-status-filter" aria-label="按 Helper 运行状态筛选">
+                <option value="">全部状态</option>
+                <option value="pending_claim">待认领 pending_claim</option>
+                <option value="running">执行中 running</option>
+                <option value="ok">成功 ok</option>
+                <option value="needs_clarification">需澄清 needs_clarification</option>
+                <option value="timeout">超时 timeout</option>
+                <option value="cancelled">已取消 cancelled</option>
+                <option value="error">失败 error</option>
+              </select>
+            </label>
+            <label class="inline-field compact-select" for="helper-repo-filter">
+              <span class="sr-only">按仓库筛选 Helper 运行</span>
+              <select id="helper-repo-filter" aria-label="按仓库筛选 Helper 运行">
+                <option value="">全部仓库</option>
+              </select>
+            </label>
+            <input id="helper-group-filter" class="search-input" type="search" placeholder="按任务组 ID 过滤…" aria-label="按任务组过滤 Helper 运行">
+          </div>
+        </div>
+        <div id="helper-runs-list" class="helper-runs"></div>
+      </section>
+
+      <section id="helper-run-detail" class="card helper-run-detail hidden" aria-label="Helper 运行留痕复核">
+        <div class="card-head">
+          <div>
+            <h2 id="helper-run-title">运行复核</h2>
+            <p class="muted" id="helper-run-subtitle"></p>
+          </div>
+          <button id="helper-run-close" class="btn btn-ghost btn-sm" type="button">关闭复核</button>
+        </div>
+        <div class="doc-tabs" role="tablist" aria-label="Helper 留痕子页签">
+          <button type="button" class="doc-tab-btn active" role="tab" aria-selected="true" data-helper-detail-tab="result">回答正文</button>
+          <button type="button" class="doc-tab-btn" role="tab" aria-selected="false" data-helper-detail-tab="files">访问文件</button>
+          <button type="button" class="doc-tab-btn" role="tab" aria-selected="false" data-helper-detail-tab="commands">测试命令</button>
+          <button type="button" class="doc-tab-btn" role="tab" aria-selected="false" data-helper-detail-tab="transcript">完整轨迹</button>
+        </div>
+        <div id="helper-detail-body" class="helper-detail-body"></div>
+      </section>
     </section>
     <section id="page-group-detail" class="tab-panel detail-page" role="region" aria-label="任务组独立详情页">
       <div class="breadcrumb-bar">
