@@ -10,8 +10,14 @@
  */
 import { createBridgeRuntime, resolveTokenPath, validateAdapter } from '../../../packages/taskhub-executor-sdk/src/index.js';
 import { createCodexRpcClient } from './rpc-client.js';
+import {
+  CodexHelperExecutor,
+  createCodexHelperExecutor,
+  createCodexHelperSessionArchiver,
+} from './helper-executor.js';
 
 export { resolveTokenPath };
+export { CodexHelperExecutor, createCodexHelperExecutor, createCodexHelperSessionArchiver };
 
 const DEFAULT_EXECUTOR_ID = 'codex';
 const DEFAULT_DISPLAY_NAME = 'Codex Client';
@@ -63,6 +69,7 @@ export function startCodexBridge(options = {}) {
   const adapter = raw.adapter && typeof raw.adapter.subscribeEvents === 'function'
     ? raw.adapter
     : createCodexAdapter({ ...raw, logger });
+  const helperExecutor = resolveHelperExecutor(raw, adapter, logger);
   const runtime = createBridgeRuntime(adapter, {
     serverUrl: raw.serverUrl,
     tokenPath: raw.tokenPath,
@@ -74,6 +81,7 @@ export function startCodexBridge(options = {}) {
     logger,
     instanceId: raw.instanceId,
     env: raw.env,
+    helperExecutor,
   });
   const stop = runtime.start();
   let disposePromise = null;
@@ -92,6 +100,7 @@ export function startCodexBridge(options = {}) {
   return {
     adapter,
     runtime,
+    helperExecutor,
     stop,
     dispose,
     handleQuestion: runtime.handleQuestion,
@@ -190,6 +199,10 @@ class CodexExecutorAdapter {
     } finally {
       if (timeoutTimer) clearTimeout(timeoutTimer);
     }
+  }
+
+  getRpcClient() {
+    return this._ensureClient();
   }
 
   async createSession(req) {
@@ -605,6 +618,20 @@ class CodexExecutorAdapter {
       }
     }
   }
+}
+
+function resolveHelperExecutor(raw, adapter, logger) {
+  if (raw.helperExecutor !== undefined && raw.helperExecutor !== null) return raw.helperExecutor;
+  if (raw.enableHelper === false) return undefined;
+  const getRpcClient = typeof adapter.getRpcClient === 'function'
+    ? () => adapter.getRpcClient()
+    : undefined;
+  return createCodexHelperExecutor({
+    executorId: readString(adapter.id) ?? DEFAULT_EXECUTOR_ID,
+    getRpcClient,
+    requestTimeoutMs: positiveInteger(raw.requestTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS),
+    logger,
+  });
 }
 
 function createSessionState(threadId) {

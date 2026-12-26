@@ -33,6 +33,24 @@ func NewClient(baseURL, token string) *Client {
 	}
 }
 
+// WithTimeout 克隆一个使用指定超时的客户端副本（保留 BaseURL/Token/Transport），用于长阻塞同步调用。
+func (c *Client) WithTimeout(timeout time.Duration) *Client {
+	if c == nil {
+		return nil
+	}
+	clone := &Client{
+		BaseURL: c.BaseURL,
+		Token:   c.Token,
+		HTTP:    &http.Client{Timeout: timeout},
+	}
+	if c.HTTP != nil {
+		clone.HTTP.Transport = c.HTTP.Transport
+		clone.HTTP.CheckRedirect = c.HTTP.CheckRedirect
+		clone.HTTP.Jar = c.HTTP.Jar
+	}
+	return clone
+}
+
 // APIError 是服务端返回的非 2xx 结果，Status 供调用方做 403/409 分支。
 type APIError struct {
 	Status int

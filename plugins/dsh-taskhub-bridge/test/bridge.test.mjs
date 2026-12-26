@@ -1239,7 +1239,7 @@ test('v2.0 registration: registers metadata, subscribes with executor_id and sen
     executor_id: 'dsh-web',
     display_name: 'DeepSeek Harness',
     kind: 'dsh',
-    capabilities: { auto_session: true, steer: true, interrupt: true, question_modal: true },
+    capabilities: { auto_session: true, steer: true, interrupt: true, question_modal: true, helper: true },
   });
   assert.equal(launcherUrls[0], '/api/v1/events/launcher?executor_id=dsh-web');
 

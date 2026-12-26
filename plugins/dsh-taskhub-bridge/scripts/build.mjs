@@ -15,7 +15,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const SOURCE = path.join(root, 'src', 'index.js');
+const HELPER_SOURCE = path.join(root, 'src', 'helper-executor.js');
 const SDK_SOURCE = path.resolve(root, '..', '..', 'packages', 'taskhub-executor-sdk', 'src', 'index.js');
+const SDK_HELPER_SOURCE = path.resolve(root, '..', '..', 'packages', 'taskhub-executor-sdk', 'src', 'helper.js');
 const SDK_IMPORT_SPEC = '../../../packages/taskhub-executor-sdk/src/index.js';
 const LIB_DIR = path.join(root, 'lib');
 const TARGET = path.join(LIB_DIR, 'index.js');
@@ -69,6 +71,38 @@ const TYPES = [
   '/** Expand `~` and rebase the default ~/.taskhub root onto TASKHUB_HOME. */',
   'export declare function resolveTokenPath(rawPath?: string, env?: Record<string, string | undefined>): string;',
   '',
+  '/** Options for the DeepSeek Harness HelperExecutor. */',
+  'export interface DSHHelperExecutorOptions {',
+  '  ctx: BridgeHostContext;',
+  '  executorId?: string;',
+  '  log?: {',
+  '    info?(message: string): void;',
+  '    warn?(message: string): void;',
+  '    debug?(message: string): void;',
+  '    error?(message: string): void;',
+  '  };',
+  '  lifetimeSignal?: AbortSignal;',
+  '}',
+  '',
+  '/** One-shot readonly/test HelperExecutor implementation for DeepSeek Harness. */',
+  'export declare class DSHHelperExecutor {',
+  '  constructor(options: DSHHelperExecutorOptions);',
+  '  readonly id: string;',
+  '  readonly helperSessions: Map<string, unknown>;',
+  '  execute(request: unknown, context?: { signal?: AbortSignal; emitEvent?: (event: unknown) => void }): Promise<unknown>;',
+  '  archiveSession(sessionId: string, context?: { runId?: string; kind?: string; status?: string }): Promise<boolean>;',
+  '  dispose(): void;',
+  '  isHelperSession(sessionId: string): boolean;',
+  '  handleApprovalRequest(request: unknown): string | undefined;',
+  '  handleQuestionRequest(request: unknown): { answers: [] } | undefined;',
+  '}',
+  '',
+  '/** Create a DSHHelperExecutor (same as new DSHHelperExecutor(options)). */',
+  'export declare function createDSHHelperExecutor(options?: DSHHelperExecutorOptions): DSHHelperExecutor;',
+  '',
+  '/** Create a DeepSeek Harness HelperSessionArchiver (archives completed helper sessions without deleting). */',
+  'export declare function createDSHHelperSessionArchiver(options?: { ctx: BridgeHostContext; log?: DSHHelperExecutorOptions[\'log\'] }): { archive(sessionId: string): Promise<void> };',
+  '',
 ].join('\n');
 
 const SDK_EXPORTS = [
@@ -77,9 +111,16 @@ const SDK_EXPORTS = [
   'resolveTokenPath',
   'validateAdapter',
   'createBridgeRuntime',
+  'validateHelperExecutor',
+  'validateHelperSessionArchiver',
+  'archiveHelperSession',
+  'formatHelperSessionTitle',
+  'buildHelperPrompt',
+  'normalizeHelperResult',
+  'isSensitivePath',
 ];
 
-const IMPORT_RE = /^import\s+[^\n]+from\s+['"]([^'"]+)['"];?\s*$/gm;
+const IMPORT_RE = /^import\s+[^'"]*?from\s+['"]([^'"]+)['"];?[ \t]*$/gm;
 
 function indent(text, prefix) {
   return text
@@ -88,11 +129,14 @@ function indent(text, prefix) {
     .join('\n');
 }
 
-function readImportLines(source, label, onImport) {
+function readImportLines(source, label, onImport, allowedLocal = []) {
   let foundSdkImport = false;
   const withoutImports = source.replace(IMPORT_RE, (line, specifier) => {
     if (specifier === SDK_IMPORT_SPEC) {
       foundSdkImport = true;
+      return '';
+    }
+    if (allowedLocal.includes(specifier)) {
       return '';
     }
     if (!specifier.startsWith('node:')) {
@@ -104,24 +148,46 @@ function readImportLines(source, label, onImport) {
   return { withoutImports, foundSdkImport };
 }
 
+function stripSdkExports(body) {
+  return body
+    .replace(/^export\s*\{[^}]*\}\s*(?:from\s+['"][^'"]+['"])?;?\s*$/gm, '')
+    .replace(/^export\s+(?=(?:async\s+)?function\b|const\b|let\b|var\b|class\b)/gm, '');
+}
+
 function buildBundle() {
+  const sdkHelperSource = fs.readFileSync(SDK_HELPER_SOURCE, 'utf8');
   const sdkSource = fs.readFileSync(SDK_SOURCE, 'utf8');
+  const helperSource = fs.readFileSync(HELPER_SOURCE, 'utf8');
   const pluginSource = fs.readFileSync(SOURCE, 'utf8');
   const imports = [];
   const addImport = (line) => {
     if (!imports.includes(line)) imports.push(line);
   };
 
-  const { withoutImports: sdkWithoutImports } = readImportLines(sdkSource, 'taskhub-executor-sdk', addImport);
-  const { withoutImports: pluginWithoutImports, foundSdkImport } = readImportLines(pluginSource, 'dsh-taskhub-bridge', addImport);
+  const { withoutImports: sdkHelperWithoutImports } = readImportLines(sdkHelperSource, 'taskhub-executor-sdk/helper', addImport);
+  const { withoutImports: sdkWithoutImports } = readImportLines(sdkSource, 'taskhub-executor-sdk', addImport, ['./helper.js']);
+  const { withoutImports: helperWithoutImports } = readImportLines(
+    helperSource,
+    'dsh-taskhub-bridge/helper',
+    addImport,
+    [SDK_IMPORT_SPEC, './index.js'],
+  );
+  const { withoutImports: pluginWithoutImports, foundSdkImport } = readImportLines(
+    pluginSource,
+    'dsh-taskhub-bridge',
+    addImport,
+    ['./helper-executor.js'],
+  );
   if (!foundSdkImport) throw new Error(`dsh-taskhub-bridge: missing SDK import "${SDK_IMPORT_SPEC}"`);
 
-  const sdkBody = sdkWithoutImports.replace(/^export\s+(?=(?:async\s+)?function\b|const\b|let\b|var\b|class\b)/gm, '');
+  const sdkBody = stripSdkExports(`${sdkHelperWithoutImports}\n\n${sdkWithoutImports}`);
   if (/^export\s/m.test(sdkBody)) {
     throw new Error('taskhub-executor-sdk: unsupported export form; use exported declarations only');
   }
   const sdkBodyTrimmed = sdkBody.trim();
-  const pluginBody = pluginWithoutImports.trim();
+  const pluginBody = `${helperWithoutImports.trim()}\n\n${pluginWithoutImports.trim()}`
+    .replace(/^export\s*\{\s*DSHHelperExecutor\s*,\s*createDSHHelperExecutor(?:\s*,\s*createDSHHelperSessionArchiver)?\s*\}\s*;?\s*$/gm, '')
+    .trim();
   const lines = [
     '/**',
     ' * dsh-taskhub-bridge — prebuilt, self-contained single-file bundle.',

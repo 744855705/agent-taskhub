@@ -261,3 +261,88 @@ func TestConsoleV20ExecutorPanelMarkers(t *testing.T) {
 		t.Fatalf("app.js must not expose ownership transfer UI")
 	}
 }
+
+// TestConsoleAbandonedTerminalMarkers 验证 v3 终态「已终止」标签、计数与筛选入口已内嵌。
+func TestConsoleAbandonedTerminalMarkers(t *testing.T) {
+	html, err := FS.ReadFile("index.html")
+	if err != nil {
+		t.Fatalf("read index.html: %v", err)
+	}
+	js, err := FS.ReadFile("app.js")
+	if err != nil {
+		t.Fatalf("read app.js: %v", err)
+	}
+	page := string(html)
+	for _, marker := range []string{`data-group-status="abandoned"`, `id="gcount-abandoned"`, `已终止`} {
+		if !strings.Contains(page, marker) {
+			t.Fatalf("index.html missing %s", marker)
+		}
+	}
+	script := string(js)
+	for _, marker := range []string{"group_abandoned", "abandoned: \"⛔ 已终止\"", "isTerminalGroupStatus", "groupStatusBadgeClass"} {
+		if !strings.Contains(script, marker) {
+			t.Fatalf("app.js missing %s", marker)
+		}
+	}
+}
+
+// TestConsoleHelperTabMarkers 验证 v2.2 Helper 助手独立页签、helper 能力徽标与全量留痕复核入口已内嵌。
+func TestConsoleHelperTabMarkers(t *testing.T) {
+	html, err := FS.ReadFile("index.html")
+	if err != nil {
+		t.Fatalf("read index.html: %v", err)
+	}
+	js, err := FS.ReadFile("app.js")
+	if err != nil {
+		t.Fatalf("read app.js: %v", err)
+	}
+	page := string(html)
+	for _, marker := range []string{
+		`data-tab="helper"`,
+		`id="tab-helper"`,
+		`id="helper-route-card"`,
+		`id="helper-route-executor"`,
+		`id="helper-route-model"`,
+		`id="helper-route-effort"`,
+		`id="helper-route-save"`,
+		`id="helper-kind-filter"`,
+		`id="helper-status-filter"`,
+		`id="helper-runs-list"`,
+		`id="helper-run-detail"`,
+		`data-helper-detail-tab="result"`,
+		`data-helper-detail-tab="files"`,
+		`data-helper-detail-tab="commands"`,
+		`data-helper-detail-tab="transcript"`,
+	} {
+		if !strings.Contains(page, marker) {
+			t.Fatalf("index.html missing %s", marker)
+		}
+	}
+	script := string(js)
+	for _, marker := range []string{
+		`{ key: "helper", label: "Helper" }`,
+		"/api/v1/helper/route",
+		"/api/v1/helper/runs",
+		"/api/v1/executors",
+		"/artifact",
+		"result.md",
+		"accessed_files.json",
+		"commands.json",
+		"transcript.jsonl",
+		"workspace_mutated",
+		"data-helper-detail-tab",
+	} {
+		if !strings.Contains(script, marker) {
+			t.Fatalf("app.js missing %s", marker)
+		}
+	}
+	if strings.Contains(script, "console.") {
+		t.Fatalf("app.js must not contain console.*")
+	}
+	for name, content := range map[string]string{"index.html": page, "app.js": script} {
+		lower := strings.ToLower(content)
+		if strings.Contains(lower, "http://") || strings.Contains(lower, "https://") {
+			t.Fatalf("%s must not contain external HTTP reference", name)
+		}
+	}
+}

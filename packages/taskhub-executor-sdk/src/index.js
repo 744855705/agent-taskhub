@@ -12,6 +12,27 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import {
+  MAX_HELPER_CALLBACK_BYTES,
+  archiveHelperSession,
+  buildHelperPrompt,
+  formatHelperSessionTitle,
+  isSensitivePath,
+  normalizeHelperResult,
+  validateHelperExecutor,
+  validateHelperSessionArchiver,
+} from './helper.js';
+
+export {
+  archiveHelperSession,
+  buildHelperPrompt,
+  formatHelperSessionTitle,
+  isSensitivePath,
+  normalizeHelperResult,
+  validateHelperExecutor,
+  validateHelperSessionArchiver,
+};
+
 /** Default TaskHub daemon origin. */
 export const DEFAULT_SERVER_URL = 'http://127.0.0.1:7420';
 
@@ -20,7 +41,7 @@ export const DEFAULT_HEARTBEAT_MS = 30_000;
 
 const DEFAULT_TOKEN_PATH = '~/.taskhub/executor.token';
 const DEFAULT_RECONNECT_BASE_MS = 1000;
-const DEFAULT_RECONNECT_MAX_MS = 30_000;
+const DEFAULT_RECONNECT_MAX_MS = 5_000;
 const DEFAULT_QUESTION_POLL_MS = 1000;
 const DEFAULT_QUESTION_TIMEOUT_MS = 300_000;
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -87,6 +108,10 @@ export function createBridgeRuntime(adapter, config = {}) {
   let adapterUnsubscribe = null;
   let subscriptionTask = null;
   let disposePromise = null;
+  const helperExecutor = runtimeConfig.helperExecutor;
+  const helperMaxConcurrency = runtimeConfig.helperMaxConcurrency;
+  const helperRuns = new Map();
+  const activeHelperTasks = new Set();
 
   function readToken() {
     try {
@@ -501,16 +526,18 @@ export function createBridgeRuntime(adapter, config = {}) {
     if (onlyIfChanged && lastRegisteredModelsKey !== null && modelsKey === lastRegisteredModelsKey) {
       return;
     }
+    const capabilities = {
+      auto_session: adapter.capabilities.autoSession,
+      steer: adapter.capabilities.steer,
+      interrupt: adapter.capabilities.interrupt,
+      question_modal: adapter.capabilities.questionModal,
+    };
+    if (helperExecutor) capabilities.helper = true;
     const regPayload = {
       executor_id: adapter.id,
       display_name: adapter.displayName,
       kind: adapter.kind,
-      capabilities: {
-        auto_session: adapter.capabilities.autoSession,
-        steer: adapter.capabilities.steer,
-        interrupt: adapter.capabilities.interrupt,
-        question_modal: adapter.capabilities.questionModal,
-      },
+      capabilities,
     };
     if (models.length > 0) {
       regPayload.models = models;
@@ -518,13 +545,19 @@ export function createBridgeRuntime(adapter, config = {}) {
     const result = await request('POST', '/api/v1/executors/register', regPayload);
     if (result.status === 404) return;
     if (result.ok) {
-      lastRegisteredModelsKey = modelsKey;
-      if (models.length === 0 && typeof adapter.listModels === 'function' && !onlyIfChanged) {
-        // Async host providers (e.g. DSH llm adapters) often finish mounting shortly after bridge startup.
-        scheduleDelayedModelSync();
+      if (models.length > 0) {
+        lastRegisteredModelsKey = modelsKey;
+      } else {
+        // Keep lastRegisteredModelsKey cleared while empty so delayed mounts or later heartbeats retry.
+        lastRegisteredModelsKey = null;
+        if (typeof adapter.listModels === 'function' && !onlyIfChanged) {
+          // Async host providers (e.g. DSH llm adapters) often finish mounting shortly after bridge startup.
+          scheduleDelayedModelSync();
+        }
       }
       return;
     }
+    lastRegisteredModelsKey = null;
     if (result.status !== 0) {
       log.debug(`[taskhub-bridge] executor registration failed with status ${result.status}`);
     }
@@ -670,6 +703,219 @@ export function createBridgeRuntime(adapter, config = {}) {
       });
   }
 
+  function normalizeHelperFrameRequest(payload) {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+    const runId = readString(payload.run_id) ?? readString(payload.runId);
+    if (!runId) return null;
+    const model = readString(payload.model) ?? readString(payload.model_id) ?? readString(payload.modelId) ?? '';
+    const provider = readString(payload.model_provider) ?? readString(payload.provider) ?? readString(payload.providerId) ?? '';
+    const timeoutSec = positiveNumber(payload.timeout_sec ?? payload.timeoutSec);
+    const timeoutMs = positiveNumber(payload.timeout_ms ?? payload.timeoutMs)
+      ?? (timeoutSec ? Math.floor(timeoutSec * 1000) : undefined);
+    const helperRequest = {
+      runId,
+      kind: readString(payload.kind) ?? 'inspect',
+      execMode: readString(payload.exec_mode) ?? readString(payload.execMode) ?? 'readonly',
+      prompt: typeof payload.prompt === 'string' ? payload.prompt : '',
+      repoPath: readString(payload.repo_path) ?? readString(payload.repoPath) ?? '',
+      worktreePath: readString(payload.worktree_path) ?? readString(payload.worktreePath) ?? '',
+    };
+    const architectId = readString(payload.architect_id) ?? readString(payload.architectId);
+    if (architectId) helperRequest.architectId = architectId;
+    const executorId = readString(payload.executor_id) ?? readString(payload.executorId);
+    if (executorId) helperRequest.executorId = executorId;
+    if (model) {
+      helperRequest.model = model;
+      helperRequest.modelId = readString(payload.model_id) ?? readString(payload.modelId) ?? model;
+    }
+    if (provider) {
+      helperRequest.provider = provider;
+      helperRequest.modelProvider = provider;
+    }
+    const reasoningEffort = readString(payload.reasoning_effort) ?? readString(payload.reasoningEffort);
+    if (reasoningEffort) helperRequest.reasoningEffort = reasoningEffort;
+    if (timeoutSec) helperRequest.timeoutSec = timeoutSec;
+    if (timeoutMs) helperRequest.timeoutMs = timeoutMs;
+    const claimTimeoutMs = positiveNumber(payload.claim_timeout_ms ?? payload.claimTimeoutMs);
+    if (claimTimeoutMs) helperRequest.claimTimeoutMs = claimTimeoutMs;
+    const groupId = readString(payload.group_id) ?? readString(payload.groupId);
+    if (groupId) helperRequest.groupId = groupId;
+    const taskId = readString(payload.task_id) ?? readString(payload.taskId);
+    if (taskId) helperRequest.taskId = taskId;
+    const createdAt = readString(payload.created_at) ?? readString(payload.createdAt);
+    if (createdAt) helperRequest.createdAt = createdAt;
+    const contextPaths = readStringList(
+      payload.context_paths ?? payload.contextPaths ?? payload.focus_paths ?? payload.focusPaths,
+    );
+    if (contextPaths.length > 0) helperRequest.contextPaths = contextPaths;
+    const testCommands = readStringList(payload.test_commands ?? payload.testCommands);
+    if (testCommands.length > 0) helperRequest.testCommands = testCommands;
+    return helperRequest;
+  }
+
+  function helperCallbackPayload(result) {
+    const payload = {
+      status: result.status,
+      answer: result.answer,
+      transcript: result.transcript.map((event) => {
+        const item = { seq: event.seq, type: event.type };
+        if (event.timestamp) item.timestamp = event.timestamp;
+        if (event.toolName) item.tool_name = event.toolName;
+        if (event.input !== undefined) item.input = event.input;
+        if (event.output) item.output = event.output;
+        if (event.text) item.text = event.text;
+        return item;
+      }),
+      accessed_files: result.accessedFiles.map((file) => {
+        const item = { path: file.path, root: file.root, operation: file.operation };
+        if (file.lineStart) item.line_start = file.lineStart;
+        if (file.lineEnd) item.line_end = file.lineEnd;
+        if (file.query) item.query = file.query;
+        if (file.rawId) item.raw_id = file.rawId;
+        if (file.contentHash) item.content_hash = file.contentHash;
+        if (file.excerpt) item.excerpt = file.excerpt;
+        if (file.truncated) item.truncated = true;
+        if (file.originalBytes) item.original_bytes = file.originalBytes;
+        return item;
+      }),
+      commands: result.commands.map((command) => {
+        const item = { command: command.command, exit_code: command.exitCode };
+        if (command.cwd) item.cwd = command.cwd;
+        if (command.durationMs) item.duration_ms = command.durationMs;
+        if (command.output) item.output = command.output;
+        if (command.stdout) item.stdout = command.stdout;
+        if (command.stderr) item.stderr = command.stderr;
+        if (command.truncated) item.truncated = true;
+        if (command.rawId) item.raw_id = command.rawId;
+        if (command.originalBytes) item.original_bytes = command.originalBytes;
+        return item;
+      }),
+      raw_artifacts: result.rawArtifacts.map((artifact) => {
+        const item = { id: artifact.id };
+        if (artifact.kind) item.kind = artifact.kind;
+        if (artifact.label) item.label = artifact.label;
+        if (artifact.content) item.content = artifact.content;
+        if (artifact.truncated) item.truncated = true;
+        if (artifact.originalBytes) item.original_bytes = artifact.originalBytes;
+        return item;
+      }),
+      usage: result.usage ? {
+        input_tokens: result.usage.inputTokens,
+        output_tokens: result.usage.outputTokens,
+        cached_input_tokens: result.usage.cachedInputTokens,
+        elapsed_ms: result.usage.elapsedMs,
+      } : null,
+      error_code: result.errorCode || '',
+      error_message: result.errorMessage || '',
+    };
+    if (result.thinking) payload.thinking = result.thinking;
+    return payload;
+  }
+
+  async function postHelperResult(runId, normalized) {
+    if (stopped || lifetime.signal.aborted) return;
+    const posted = await request(
+      'POST',
+      `/api/v1/helper/runs/${encodeURIComponent(runId)}/result`,
+      helperCallbackPayload(normalized),
+    );
+    if (!posted.ok && posted.status !== 0) {
+      log.debug(`[taskhub-bridge] helper result for ${runId} rejected with status ${posted.status}`);
+    }
+  }
+
+  async function handleHelperRequest(payload) {
+    if (stopped || lifetime.signal.aborted || !helperExecutor) return;
+    const helperRequest = normalizeHelperFrameRequest(payload);
+    if (!helperRequest) {
+      log.warn('[taskhub-bridge] helper_request ignored: run_id missing');
+      return;
+    }
+    const runId = helperRequest.runId;
+    if (helperRuns.has(runId)) return;
+    if (helperRuns.size >= helperMaxConcurrency) {
+      const busy = normalizeHelperResult({
+        status: 'error',
+        answer: '',
+        errorCode: 'helper_busy',
+        errorMessage: `helper concurrency limit ${helperMaxConcurrency} reached`,
+      });
+      await postHelperResult(runId, busy);
+      return;
+    }
+    const controller = new AbortController();
+    helperRuns.set(runId, { runId, controller });
+    try {
+      const claim = await request(
+        'POST',
+        `/api/v1/helper/runs/${encodeURIComponent(runId)}/claim`,
+        { instance_id: instanceId, executor_id: adapter.id },
+      );
+      if (claim.status === 409) {
+        log.debug(`[taskhub-bridge] helper run ${runId} already claimed, skipping`);
+        return;
+      }
+      if (!claim.ok) {
+        log.debug(`[taskhub-bridge] helper claim for ${runId} failed (status ${claim.status})`);
+        return;
+      }
+      let rawResult;
+      try {
+        rawResult = await helperExecutor.execute(helperRequest, {
+          signal: controller.signal,
+          emitEvent: (event) => {
+            if (event && typeof event === 'object') {
+              log.debug(`[taskhub-bridge] helper ${runId} event ${readString(event.type) ?? 'progress'}`);
+            }
+          },
+        });
+      } catch (err) {
+        if (controller.signal.aborted) {
+          rawResult = {
+            status: 'cancelled',
+            answer: '',
+            errorCode: 'helper_cancelled',
+            errorMessage: abortReasonText(controller.signal.reason) || 'helper cancelled',
+          };
+        } else {
+          rawResult = {
+            status: 'error',
+            answer: '',
+            errorCode: 'helper_runner_error',
+            errorMessage: describeError(err),
+          };
+        }
+      }
+      if (
+        controller.signal.aborted
+        && rawResult
+        && (rawResult.status === 'ok' || rawResult.status === 'needs_clarification' || !rawResult.status)
+      ) {
+        rawResult = {
+          ...rawResult,
+          status: 'cancelled',
+          errorCode: rawResult.errorCode || 'helper_cancelled',
+          errorMessage: rawResult.errorMessage || abortReasonText(controller.signal.reason) || 'helper cancelled',
+        };
+      }
+      const normalized = normalizeHelperResult(rawResult, { maxTotalBytes: MAX_HELPER_CALLBACK_BYTES });
+      await postHelperResult(runId, normalized);
+    } finally {
+      helperRuns.delete(runId);
+    }
+  }
+
+  function handleHelperCancel(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    const runId = readString(payload.run_id) ?? readString(payload.runId);
+    if (!runId) return;
+    const record = helperRuns.get(runId);
+    if (!record) return;
+    if (!record.controller.signal.aborted) {
+      record.controller.abort(new Error(readString(payload.reason) ?? 'helper cancelled'));
+    }
+  }
+
   function handleFrame(frame) {
     let eventName = 'message';
     const dataLines = [];
@@ -683,12 +929,28 @@ export function createBridgeRuntime(adapter, config = {}) {
       else if (field === 'data') dataLines.push(value);
     }
     if (dataLines.length === 0) return;
-    if (eventName !== 'launch_session' && eventName !== 'wake_session' && eventName !== 'cancel_session') return;
+    const isHelperFrame = eventName === 'helper_request' || eventName === 'helper_cancel';
+    if (!isHelperFrame && eventName !== 'launch_session' && eventName !== 'wake_session' && eventName !== 'cancel_session') return;
     let payload;
     try {
       payload = JSON.parse(dataLines.join('\n'));
     } catch (err) {
       log.warn(`[taskhub-bridge] ignored malformed ${eventName} payload`);
+      return;
+    }
+    if (eventName === 'helper_cancel') {
+      handleHelperCancel(payload);
+      return;
+    }
+    if (eventName === 'helper_request') {
+      const task = handleHelperRequest(payload)
+        .catch((err) => {
+          log.warn(`[taskhub-bridge] helper_request handler failed (${describeError(err)})`);
+        })
+        .finally(() => {
+          activeHelperTasks.delete(task);
+        });
+      activeHelperTasks.add(task);
       return;
     }
     if (eventName === 'cancel_session') {
@@ -756,6 +1018,10 @@ export function createBridgeRuntime(adapter, config = {}) {
       }
       established = true;
       log.info('[taskhub-bridge] subscribed to TaskHub launcher stream');
+      // Always force-register after the SSE stream is live so late-starting or restarted TaskHub
+      // servers immediately receive executor capabilities and the full model catalog.
+      lastRegisteredModelsKey = null;
+      await refreshRegistration({ onlyIfChanged: false });
       await hydrateManagedSessions();
       await consumeStream(response.body);
       return established;
@@ -765,6 +1031,7 @@ export function createBridgeRuntime(adapter, config = {}) {
       }
       return established;
     } finally {
+      lastRegisteredModelsKey = null;
       lifetime.signal.removeEventListener('abort', onLifetimeAbort);
       if (!controller.signal.aborted) controller.abort(new Error('stream closed'));
     }
@@ -820,6 +1087,11 @@ export function createBridgeRuntime(adapter, config = {}) {
     }
     stopHeartbeat();
     const pendingQueues = Array.from(stateQueues.values());
+    for (const record of helperRuns.values()) {
+      if (record.controller && !record.controller.signal.aborted) {
+        record.controller.abort(new Error('bridge disposed'));
+      }
+    }
     for (const sessionId of Array.from(managedSessions.keys())) notifyManaged(sessionId, null);
     managedSessions.clear();
     sessionStates.clear();
@@ -832,6 +1104,17 @@ export function createBridgeRuntime(adapter, config = {}) {
         // Subscription shutdown errors are already logged; disposal stays idempotent.
       }
       await Promise.allSettled(pendingQueues);
+      if (helperExecutor && typeof helperExecutor.dispose === 'function') {
+        try {
+          await helperExecutor.dispose();
+        } catch (err) {
+          log.debug(`[taskhub-bridge] helperExecutor.dispose failed (${describeError(err)})`);
+        }
+      }
+      if (activeHelperTasks.size > 0) {
+        await Promise.allSettled(Array.from(activeHelperTasks));
+      }
+      helperRuns.clear();
     })();
     return disposePromise;
   }
@@ -872,6 +1155,10 @@ function normalizeRuntimeConfig(config) {
   const reconnectBaseMs = positiveInteger(raw.reconnectBaseMs, DEFAULT_RECONNECT_BASE_MS);
   const reconnectMaxMs = Math.max(reconnectBaseMs, positiveInteger(raw.reconnectMaxMs, DEFAULT_RECONNECT_MAX_MS));
   const tokenPath = readString(raw.tokenPath) ?? DEFAULT_TOKEN_PATH;
+  const rawHelperExecutor = raw.helperExecutor;
+  const helperExecutor = rawHelperExecutor === undefined || rawHelperExecutor === null
+    ? null
+    : validateHelperExecutor(rawHelperExecutor);
   return {
     serverUrl,
     tokenPath: resolveTokenPath(tokenPath, env),
@@ -882,6 +1169,8 @@ function normalizeRuntimeConfig(config) {
     questionTimeoutMs: positiveInteger(raw.questionTimeoutMs, DEFAULT_QUESTION_TIMEOUT_MS),
     logger: raw.logger,
     instanceId: readString(raw.instanceId) ?? randomUUID(),
+    helperExecutor,
+    helperMaxConcurrency: positiveInteger(raw.helperMaxConcurrency, 3),
   };
 }
 
@@ -891,6 +1180,29 @@ function readConfigObject(value) {
 
 function positiveInteger(value, fallback) {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
+}
+
+function positiveNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function readStringList(value) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const entry of value) {
+    const text = readString(entry);
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    out.push(text);
+  }
+  return out;
+}
+
+function abortReasonText(reason) {
+  if (typeof reason === 'string') return reason.trim();
+  if (reason && typeof reason === 'object' && typeof reason.message === 'string') return reason.message.trim();
+  return '';
 }
 
 function normalizeServerUrl(raw) {

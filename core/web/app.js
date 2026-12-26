@@ -3,7 +3,7 @@
 
   var EVENT_KEYS = ["escalated", "merge_conflict", "group_done", "manual_gate", "task_done", "pending_verify", "rework"];
   var SSE_EVENTS = [
-    "group_created", "group_started", "group_done", "group_updated", "group_deleted", "task_claimed", "task_unlocked",
+    "group_created", "group_started", "group_done", "group_abandoned", "group_updated", "group_deleted", "task_claimed", "task_unlocked",
     "task_updated", "task_manual_held", "task_manual_released", "task_manual_gate_waiting", "task_progress",
     "plan_submitted", "plan_approved", "plan_rejected", "execution_started",
     "verify_submitted", "rework_requested", "merge_started", "merge_reverted", "task_done",
@@ -29,12 +29,13 @@
   var QUESTION_STATUS_LABELS = { pending: "待答复", answered: "已答复", cancelled: "已取消", escalated: "需人工介入" };
   var QUESTION_SOURCE_LABELS = { bridge_modal: "弹窗拦截", cli_ask: "执行端提问" };
   var requestSeq = { board: 0, drawer: 0, groupDrawer: 0, notifier: 0, deliveries: 0, health: 0, issues: 0, runtime: 0 };
+  var requestSeq = { board: 0, drawer: 0, groupDrawer: 0, notifier: 0, deliveries: 0, health: 0, issues: 0, runtime: 0, helperRuns: 0, helperDetail: 0 };
   // boardIssueLimit 限制看板预取问题账本的并发面：本地控制台任务量有限，
   // 但仓库很多时仍要防止一次刷新打爆 SQLite 读连接。
   var boardIssueLimit = 60;
   var boardRuntimeLimit = 60;
   var GROUP_STATUS_LABELS = {
-    staged: "📦 已暂存·待启动", running: "🟢 进行中", done: "✅ 已完成"
+    staged: "📦 已暂存·待启动", running: "🟢 进行中", done: "✅ 已完成", abandoned: "⛔ 已终止"
   };
   var state = {
     groups: [], tasks: [], observers: [], notifierConfig: null,
@@ -52,6 +53,23 @@
     groupDocTab: "design", taskDocTab: "design", docRawMode: {},
     manualGateBusy: false
   };
+  // Helper 助手页签状态：路由、历史筛选与全量留痕复核缓存。
+  state.helperArchitect = "antigravity";
+  state.helperRoute = null;
+  state.helperRouteError = "";
+  state.helperArchitectIds = [];
+  state.helperRuns = [];
+  state.helperRunsError = "";
+  state.helperKindFilter = "all";
+  state.helperStatusFilter = "";
+  state.helperRepoFilter = "";
+  state.helperGroupFilter = "";
+  state.helperGroupTimer = null;
+  state.helperSelectedRunId = "";
+  state.helperRunDetail = null;
+  state.helperDetailTab = "result";
+  state.helperArtifacts = {};
+  state.helperActiveRaw = "";
 
   function byId(id) {
     return document.getElementById(id);
@@ -490,6 +508,14 @@
     return fallback || "默认路由";
   }
 
+  function isTerminalGroupStatus(st) { return st === "done" || st === "abandoned"; }
+
+  function groupStatusBadgeClass(status) {
+    if (status === "done" || status === "abandoned") { return status; }
+    if (status === "running") { return "in-progress"; }
+    return "staged";
+  }
+
   function matchesGroupBaseFilters(group, includeStatus) {
     if (state.repoFilter && group.repo_path !== state.repoFilter) { return false; }
     if (state.architectFilter && String(group.owner_architect || "").trim() !== state.architectFilter) { return false; }
@@ -503,7 +529,7 @@
     if (!includeStatus) { return true; }
     var st = String(group.status || "staged");
     if (state.groupStatusFilter === "all") { return true; }
-    if (state.groupStatusFilter === "active") { return st !== "done"; }
+    if (state.groupStatusFilter === "active") { return !isTerminalGroupStatus(st); }
     return st === state.groupStatusFilter;
   }
 
@@ -518,7 +544,7 @@
           repos.push(group.repo_path);
           repoCounts[group.repo_path] = 0;
         }
-        if (state.groupStatusFilter === "all" || (state.groupStatusFilter === "active" ? group.status !== "done" : group.status === state.groupStatusFilter)) {
+        if (state.groupStatusFilter === "all" || (state.groupStatusFilter === "active" ? !isTerminalGroupStatus(group.status) : group.status === state.groupStatusFilter)) {
           repoCounts[group.repo_path] += 1;
         }
       }
@@ -584,7 +610,8 @@
       { key: "auto_session", label: "自动开窗" },
       { key: "steer", label: "插话" },
       { key: "interrupt", label: "强停" },
-      { key: "question_modal", label: "弹窗" }
+      { key: "question_modal", label: "弹窗" },
+      { key: "helper", label: "Helper" }
     ];
     return defs.map(function (def) {
       var on = !!declared[def.key];
@@ -638,21 +665,773 @@
     box.innerHTML = headHtml + errorHtml + bodyHtml;
   }
 
+  // ===== v2.2 Helper 助手页签：路由配置、运行历史与全量留痕复核 =====
+  var HELPER_KIND_LABELS = { inspect: "inspect · 巡检", review: "review · 复核", test: "test · 测试", triage: "triage · 分拣" };
+  var HELPER_STATUS_LABELS = {
+    pending_claim: "待认领", running: "执行中", ok: "成功",
+    needs_clarification: "需澄清", timeout: "超时", cancelled: "已取消", error: "失败"
+  };
+
+  function helperKindLabel(kind) {
+    return HELPER_KIND_LABELS[kind] || kind || "—";
+  }
+
+  function helperStatusLabel(status) {
+    return HELPER_STATUS_LABELS[status] || status || "—";
+  }
+
+  function helperStatusClass(status) {
+    switch (status) {
+      case "ok": return "ok";
+      case "running":
+      case "pending_claim": return "pending";
+      case "needs_clarification": return "warn";
+      case "error":
+      case "timeout":
+      case "cancelled": return "fail";
+      default: return "idle";
+    }
+  }
+
+  function helperExecModeLabel(mode) {
+    if (mode === "readonly") { return "readonly · 只读"; }
+    if (mode === "test") { return "test · 可跑测试"; }
+    return mode || "—";
+  }
+
+  function formatHelperElapsed(ms) {
+    var value = Number(ms) || 0;
+    if (value <= 0) { return "—"; }
+    if (value < 1000) { return value + " ms"; }
+    var seconds = value / 1000;
+    if (seconds < 60) { return seconds.toFixed(2) + " 秒"; }
+    var minutes = Math.floor(seconds / 60);
+    var rest = Math.round(seconds - minutes * 60);
+    return minutes + " 分 " + rest + " 秒";
+  }
+
+  function formatHelperTokens(run) {
+    var input = Number(run && run.input_tokens) || 0;
+    var output = Number(run && run.output_tokens) || 0;
+    if (!input && !output) { return "—"; }
+    return "入 " + input + " / 出 " + output;
+  }
+
+  function helperEligibleExecutors() {
+    var list = Array.isArray(state.executors) ? state.executors : [];
+    return list.filter(function (record) {
+      return String(record && record.status || "") === "online" && !!(record.capabilities && record.capabilities.helper);
+    });
+  }
+
+  function helperFindExecutor(executorId) {
+    var match = null;
+    helperEligibleExecutors().forEach(function (record) {
+      if (String(record.executor_id || "") === String(executorId || "")) { match = record; }
+    });
+    return match;
+  }
+
+  function helperSelectedModel() {
+    var execSelect = byId("helper-route-executor");
+    var modelSelect = byId("helper-route-model");
+    if (!execSelect || !modelSelect) { return null; }
+    var executor = helperFindExecutor(String(execSelect.value || ""));
+    if (!executor) { return null; }
+    var models = Array.isArray(executor.models) ? executor.models : [];
+    var modelId = String(modelSelect.value || "");
+    var found = null;
+    models.forEach(function (model) {
+      if (String(model.id || "") === modelId) { found = model; }
+    });
+    return found;
+  }
+
+  function helperArchitectValue() {
+    var input = byId("helper-architect-input");
+    var value = input ? String(input.value || "").trim() : "";
+    return value || String(state.helperArchitect || "").trim() || "antigravity";
+  }
+
+  function renderHelperArchitectPicks() {
+    var box = byId("helper-architect-picks");
+    if (!box) { return; }
+    var ids = Array.isArray(state.helperArchitectIds) ? state.helperArchitectIds.slice() : [];
+    var current = String(state.helperArchitect || "").trim();
+    if (current && ids.indexOf(current) === -1) { ids.push(current); }
+    if (!ids.length) { box.innerHTML = ""; return; }
+    box.innerHTML = `<span class="label">已存在架构师</span>` + ids.map(function (id) {
+      var active = id === current ? " active" : "";
+      return `<button type="button" class="helper-architect-pick${active}" data-helper-architect-pick="${escapeHtml(id)}">${escapeHtml(id)}</button>`;
+    }).join("");
+  }
+
+  function renderHelperRouteForm(preferredModelId, preferredEffort) {
+    var archInput = byId("helper-architect-input");
+    if (archInput && document.activeElement !== archInput) {
+      archInput.value = String(state.helperArchitect || "").trim() || "antigravity";
+    }
+    var execSelect = byId("helper-route-executor");
+    if (!execSelect) { return; }
+    var eligible = helperEligibleExecutors();
+    var route = state.helperRoute;
+    var routeExecutor = route ? String(route.executor_id || "") : "";
+    var preferredExecutor = routeExecutor;
+    if (!preferredExecutor && eligible.length) { preferredExecutor = String(eligible[0].executor_id || ""); }
+    execSelect.innerHTML = `<option value="">请选择在线且支持 Helper 的执行器…</option>` + eligible.map(function (record) {
+      var id = String(record.executor_id || "");
+      var name = String(record.display_name || "").trim();
+      return `<option value="${escapeHtml(id)}">${escapeHtml(name && name !== id ? name + " · " + id : id)}</option>`;
+    }).join("");
+    var hasPreferred = eligible.some(function (record) { return String(record.executor_id || "") === preferredExecutor; });
+    execSelect.value = hasPreferred ? preferredExecutor : "";
+    renderHelperRouteModels(
+      preferredModelId != null ? preferredModelId : (route ? String(route.model_id || "") : ""),
+      preferredEffort != null ? preferredEffort : (route ? String(route.reasoning_effort || "") : "")
+    );
+    renderHelperArchitectPicks();
+  }
+
+  function renderHelperRouteModels(preferredModelId, preferredEffort) {
+    var execSelect = byId("helper-route-executor");
+    var modelSelect = byId("helper-route-model");
+    if (!execSelect || !modelSelect) { return; }
+    var executor = helperFindExecutor(String(execSelect.value || ""));
+    if (!executor) {
+      modelSelect.innerHTML = `<option value="">请先选择执行器</option>`;
+      renderHelperRouteEfforts("");
+      return;
+    }
+    var models = Array.isArray(executor.models) ? executor.models : [];
+    if (!models.length) {
+      modelSelect.innerHTML = `<option value="">该执行器未上报可用模型</option>`;
+      renderHelperRouteEfforts("");
+      return;
+    }
+    modelSelect.innerHTML = models.map(function (model) {
+      var id = String(model.id || "");
+      var label = String(model.display_name || "").trim() || id;
+      if (model.provider) { label += " · " + model.provider; }
+      return `<option value="${escapeHtml(id)}">${escapeHtml(label)}</option>`;
+    }).join("");
+    var preferred = String(preferredModelId || "");
+    var exists = models.some(function (model) { return String(model.id || "") === preferred; });
+    if (exists) {
+      modelSelect.value = preferred;
+    } else {
+      var fallback = null;
+      models.forEach(function (model) {
+        if (!fallback && model.is_default) { fallback = model; }
+      });
+      if (!fallback) { fallback = models[0]; }
+      modelSelect.value = String(fallback.id || "");
+    }
+    renderHelperRouteEfforts(preferredEffort || "");
+  }
+
+  function renderHelperRouteEfforts(preferredEffort) {
+    var effortSelect = byId("helper-route-effort");
+    if (!effortSelect) { return; }
+    var model = helperSelectedModel();
+    var efforts = model && Array.isArray(model.reasoning_efforts) && model.reasoning_efforts.length
+      ? model.reasoning_efforts.slice()
+      : ["default"];
+    effortSelect.innerHTML = efforts.map(function (eff) {
+      return `<option value="${escapeHtml(eff)}">${escapeHtml(eff)}</option>`;
+    }).join("");
+    var preferred = String(preferredEffort || "");
+    if (preferred && efforts.indexOf(preferred) !== -1) {
+      effortSelect.value = preferred;
+    } else if (model && model.default_effort && efforts.indexOf(model.default_effort) !== -1) {
+      effortSelect.value = model.default_effort;
+    } else {
+      effortSelect.value = efforts[0];
+    }
+    var hint = byId("helper-route-hint");
+    if (hint) {
+      var parts = [];
+      var provider = model && model.provider ? model.provider : "（未声明）";
+      parts.push("模型 provider：" + provider);
+      if (state.helperRouteError) {
+        parts.push(state.helperRouteError);
+      } else if (state.helperRoute) {
+        parts.push("架构师 " + (state.helperRoute.architect_id || state.helperArchitect) + " 当前已保存：" +
+          (state.helperRoute.executor_id || "—") + " → " + (state.helperRoute.model_id || "—") +
+          " → " + (state.helperRoute.reasoning_effort || "—"));
+      } else {
+        parts.push("架构师 " + (state.helperArchitect || "antigravity") + " 尚未配置 Helper 路由");
+      }
+      hint.textContent = parts.join(" · ");
+    }
+  }
+
+  async function loadHelperExecutors() {
+    try {
+      var payload = await api("/api/v1/executors");
+      state.executors = payload && Array.isArray(payload.executors) ? payload.executors : [];
+      state.executorsError = "";
+    } catch (err) {
+      state.executorsError = "执行器列表加载失败：" + err.message;
+    }
+    renderHelperRouteForm();
+  }
+
+  async function loadHelperArchitectList() {
+    try {
+      var payload = await api("/api/v1/helper/route?all=true");
+      var routes = payload && Array.isArray(payload.routes) ? payload.routes : [];
+      var ids = ["antigravity"];
+      routes.forEach(function (route) {
+        var id = String(route && route.architect_id || "").trim();
+        if (id && ids.indexOf(id) === -1) { ids.push(id); }
+      });
+      state.helperArchitectIds = ids;
+      var list = byId("helper-architect-list");
+      if (list) {
+        list.innerHTML = ids.map(function (id) {
+          return `<option value="${escapeHtml(id)}"></option>`;
+        }).join("");
+      }
+    } catch (err) {
+      state.helperArchitectIds = ["antigravity"];
+    }
+    renderHelperArchitectPicks();
+  }
+
+  async function loadHelperRoute() {
+    var architect = String(state.helperArchitect || "").trim() || "antigravity";
+    try {
+      var payload = await api("/api/v1/helper/route?architect_id=" + encodeURIComponent(architect));
+      if ((String(state.helperArchitect || "").trim() || "antigravity") !== architect) { return; }
+      state.helperRoute = payload && payload.route ? payload.route : null;
+      state.helperRouteError = "";
+    } catch (err) {
+      state.helperRoute = null;
+      state.helperRouteError = "Helper 路由加载失败：" + err.message;
+    }
+    renderHelperRouteForm();
+  }
+
+  async function saveHelperRoute() {
+    var button = byId("helper-route-save");
+    var execSelect = byId("helper-route-executor");
+    var modelSelect = byId("helper-route-model");
+    var effortSelect = byId("helper-route-effort");
+    var executorId = execSelect ? String(execSelect.value || "") : "";
+    var modelId = modelSelect ? String(modelSelect.value || "") : "";
+    var effort = effortSelect ? String(effortSelect.value || "") : "";
+    var architect = helperArchitectValue();
+    if (!executorId || !modelId || !effort) {
+      showToast("请先选择执行器、模型与推理强度，再保存 Helper 路由", "error");
+      return;
+    }
+    var model = helperSelectedModel();
+    var provider = model && model.provider ? String(model.provider) : "";
+    if (button) { button.disabled = true; }
+    try {
+      var payload = await api("/api/v1/helper/route", {
+        method: "PUT",
+        body: {
+          architect_id: architect,
+          executor_id: executorId,
+          model_id: modelId,
+          provider: provider,
+          reasoning_effort: effort
+        }
+      });
+      state.helperRoute = payload && payload.route ? payload.route : state.helperRoute;
+      state.helperRouteError = "";
+      renderHelperRouteForm(modelId, effort);
+      showToast("已保存架构师 " + architect + " 的 Helper 路由：" + executorId + " → " + modelId + " → " + effort, "ok");
+    } catch (err) {
+      showToast("保存 Helper 路由失败：" + err.message, "error");
+    } finally {
+      if (button) { button.disabled = false; }
+    }
+  }
+
+  function renderHelperKindFilter() {
+    document.querySelectorAll("#helper-kind-filter button[data-helper-kind]").forEach(function (button) {
+      var active = button.getAttribute("data-helper-kind") === state.helperKindFilter;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+  }
+
+  function renderHelperRepoFilter() {
+    var select = byId("helper-repo-filter");
+    if (!select) { return; }
+    var repos = [];
+    function addRepo(repo) {
+      var value = String(repo || "").trim();
+      if (value && repos.indexOf(value) === -1) { repos.push(value); }
+    }
+    state.groups.forEach(function (group) { addRepo(group.repo_path); });
+    (state.helperRuns || []).forEach(function (run) { addRepo(run.repo_path); });
+    addRepo(state.helperRepoFilter);
+    repos.sort();
+    select.innerHTML = `<option value="">全部仓库</option>` + repos.map(function (repo) {
+      return `<option value="${escapeHtml(repo)}">${escapeHtml(repoLabel(repo))}</option>`;
+    }).join("");
+    select.value = state.helperRepoFilter;
+  }
+
+  async function loadHelperRuns() {
+    var seq = ++requestSeq.helperRuns;
+    var params = [];
+    if (state.helperKindFilter && state.helperKindFilter !== "all") {
+      params.push("kind=" + encodeURIComponent(state.helperKindFilter));
+    }
+    if (state.helperStatusFilter) {
+      params.push("status=" + encodeURIComponent(state.helperStatusFilter));
+    }
+    if (state.helperRepoFilter) {
+      params.push("repo=" + encodeURIComponent(state.helperRepoFilter));
+    }
+    if (state.helperGroupFilter) {
+      params.push("group=" + encodeURIComponent(state.helperGroupFilter));
+    }
+    var url = "/api/v1/helper/runs" + (params.length ? "?" + params.join("&") : "");
+    try {
+      var payload = await api(url);
+      if (seq !== requestSeq.helperRuns) { return; }
+      state.helperRuns = payload && Array.isArray(payload.runs) ? payload.runs : [];
+      state.helperRunsError = "";
+    } catch (err) {
+      if (seq !== requestSeq.helperRuns) { return; }
+      state.helperRuns = [];
+      state.helperRunsError = "Helper 运行历史加载失败：" + err.message;
+    }
+    renderHelperRuns();
+  }
+
+  function renderHelperRunCard(run) {
+    var record = run && typeof run === "object" ? run : {};
+    var mutated = !!record.workspace_mutated;
+    var runId = String(record.run_id || "");
+    var statusClass = helperStatusClass(record.status);
+    var modeClass = record.exec_mode === "test" ? " helper-mode-test" : "";
+    return `<article class="helper-run-card${mutated ? " helper-run-mutated" : ""}" data-helper-run-id="${escapeHtml(runId)}">
+      <div class="helper-run-head">
+        <div class="helper-run-title">
+          <code class="helper-run-id">${escapeHtml(runId || "—")}</code>
+          <span class="helper-tag helper-kind-tag">${escapeHtml(helperKindLabel(record.kind))}</span>
+          <span class="helper-tag helper-mode-tag${modeClass}" title="${escapeHtml(record.exec_mode || "")}">${escapeHtml(helperExecModeLabel(record.exec_mode))}</span>
+          <span class="helper-tag helper-status-tag helper-status-${escapeHtml(statusClass)}">${escapeHtml(helperStatusLabel(record.status))}</span>
+          ${mutated ? `<span class="helper-tag helper-mutated-badge" title="workspace_mutated：运行期间工作区被改动">⚠ 工作区被污染</span>` : ""}
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" data-helper-run-open="${escapeHtml(runId)}">打开复核</button>
+      </div>
+      <div class="helper-run-meta">
+        <span>执行器 <strong>${escapeHtml(record.executor_id || "—")}</strong></span>
+        <span>模型 <strong>${escapeHtml(record.model_id || "—")}</strong></span>
+        <span>推理强度 <strong>${escapeHtml(record.reasoning_effort || "—")}</strong></span>
+        <span>耗时 <strong>${escapeHtml(formatHelperElapsed(record.elapsed_ms))}</strong></span>
+        <span>Token <strong>${escapeHtml(formatHelperTokens(record))}</strong></span>
+        <span>访问文件 <strong>${escapeHtml(Number(record.accessed_files_count) || 0)}</strong></span>
+        <span>命令 <strong>${escapeHtml(Number(record.commands_count) || 0)}</strong></span>
+      </div>
+      <div class="helper-run-meta">
+        <span>仓库 <code>${escapeHtml(record.repo_path || "—")}</code></span>
+        <span>任务组 <code>${escapeHtml(record.group_id || "—")}</code></span>
+        <span>任务 <code>${escapeHtml(record.task_id || "—")}</code></span>
+        <span>开始 <code>${escapeHtml(formatTime(record.started_at))}</code></span>
+        <span>结束 <code>${escapeHtml(formatTime(record.finished_at))}</code></span>
+      </div>
+      ${record.error_message ? `<div class="notice error" role="alert">${escapeHtml(record.error_code ? "[" + record.error_code + "] " : "")}${escapeHtml(record.error_message)}</div>` : ""}
+    </article>`;
+  }
+
+  function renderHelperRuns() {
+    renderHelperKindFilter();
+    renderHelperRepoFilter();
+    var box = byId("helper-runs-list");
+    if (!box) { return; }
+    if (state.helperRunsError) {
+      box.innerHTML = `<div class="notice error" role="alert">${escapeHtml(state.helperRunsError)}</div>`;
+      return;
+    }
+    var runs = Array.isArray(state.helperRuns) ? state.helperRuns : [];
+    if (!runs.length) {
+      box.innerHTML = `<div class="empty">暂无 Helper 运行记录。可调整功能类型 / 状态 / 仓库 / 任务组过滤后重试。</div>`;
+      return;
+    }
+    box.innerHTML = runs.map(renderHelperRunCard).join("");
+  }
+
+  function helperArtifactKey(runId, relPath) {
+    return String(runId || "") + "::" + String(relPath || "");
+  }
+
+  function helperArtifactState(runId, relPath) {
+    var key = helperArtifactKey(runId, relPath);
+    return Object.prototype.hasOwnProperty.call(state.helperArtifacts, key) ? state.helperArtifacts[key] : null;
+  }
+
+  async function fetchHelperArtifactText(runId, relPath) {
+    var url = "/api/v1/helper/runs/" + encodeURIComponent(runId) + "/artifact?path=" + encodeURIComponent(relPath);
+    var response = await fetch(url, { credentials: "same-origin" });
+    var text = await response.text();
+    if (!response.ok) {
+      var message = "留痕读取失败（状态码 " + response.status + "）";
+      if (text) {
+        try {
+          var parsed = JSON.parse(text);
+          if (parsed && parsed.error && parsed.error.message) { message = parsed.error.message; }
+        } catch (err) {
+          message = message + "：" + text.slice(0, 120);
+        }
+      }
+      throw new Error(message);
+    }
+    return text;
+  }
+
+  async function ensureHelperArtifact(runId, relPath) {
+    var key = helperArtifactKey(runId, relPath);
+    if (Object.prototype.hasOwnProperty.call(state.helperArtifacts, key)) {
+      return state.helperArtifacts[key];
+    }
+    state.helperArtifacts[key] = { status: "loading" };
+    try {
+      var text = await fetchHelperArtifactText(runId, relPath);
+      state.helperArtifacts[key] = { status: "ok", text: text };
+    } catch (err) {
+      state.helperArtifacts[key] = { status: "error", error: err.message };
+    }
+    return state.helperArtifacts[key];
+  }
+
+  function helperDetailArtifactPath(tab) {
+    if (tab === "result") { return "result.md"; }
+    if (tab === "files") { return "accessed_files.json"; }
+    if (tab === "commands") { return "commands.json"; }
+    if (tab === "transcript") { return "transcript.jsonl"; }
+    return "";
+  }
+
+  async function loadHelperDetailArtifact() {
+    var runId = state.helperSelectedRunId;
+    if (!runId) { return; }
+    var relPath = helperDetailArtifactPath(state.helperDetailTab);
+    if (!relPath) { return; }
+    await ensureHelperArtifact(runId, relPath);
+    if (state.helperSelectedRunId === runId) { renderHelperDetail(); }
+  }
+
+  async function loadHelperRawArtifact() {
+    var runId = state.helperSelectedRunId;
+    var rawId = String(state.helperActiveRaw || "");
+    if (!runId || !rawId) { return; }
+    await ensureHelperArtifact(runId, "raw/" + rawId + ".txt");
+    if (state.helperSelectedRunId === runId && state.helperActiveRaw === rawId) { renderHelperDetail(); }
+  }
+
+  function renderHelperArtifactNotice(runId, relPath, label) {
+    var art = helperArtifactState(runId, relPath);
+    if (!art || art.status === "loading") {
+      return `<p class="muted">正在加载 ${escapeHtml(label)}…</p>`;
+    }
+    if (art.status === "error") {
+      return `<div class="notice error" role="alert">${escapeHtml(label)} 加载失败：${escapeHtml(art.error || "未知错误")}</div>`;
+    }
+    return "";
+  }
+
+  function renderHelperRawPanel(runId) {
+    var rawId = String(state.helperActiveRaw || "");
+    if (!rawId) { return ""; }
+    var relPath = "raw/" + rawId + ".txt";
+    var art = helperArtifactState(runId, relPath);
+    var inner = "";
+    if (!art || art.status === "loading") {
+      inner = `<p class="muted">正在按需加载原始片段…</p>`;
+    } else if (art.status === "error") {
+      inner = `<div class="notice error" role="alert">原始片段加载失败：${escapeHtml(art.error || "未知错误")}</div>`;
+    } else {
+      inner = `<pre class="preview helper-raw-preview">${escapeHtml(art.text || "")}</pre>`;
+    }
+    return `<div class="helper-raw-panel">
+      <div class="helper-raw-head">
+        <strong>原始片段</strong>
+        <code>${escapeHtml(relPath)}</code>
+        <button type="button" class="btn btn-ghost btn-sm" data-helper-raw-open="${escapeHtml(rawId)}">收起</button>
+      </div>
+      ${inner}
+    </div>`;
+  }
+
+  function renderHelperResultTab(run) {
+    var relPath = "result.md";
+    var art = helperArtifactState(run.run_id, relPath);
+    if (!art || art.status !== "ok") {
+      return renderHelperArtifactNotice(run.run_id, relPath, "result.md");
+    }
+    return `<div class="md-body helper-result-body">${renderMarkdown(art.text || "")}</div>`;
+  }
+
+  function renderHelperFileRow(file) {
+    var record = file && typeof file === "object" ? file : {};
+    var lineStart = Number(record.line_start) || 0;
+    var lineEnd = Number(record.line_end) || 0;
+    var lineText = lineStart || lineEnd ? "行 " + (lineStart || 1) + "–" + (lineEnd || lineStart || "?") : "";
+    var meta = [];
+    if (record.root) { meta.push("root " + escapeHtml(record.root)); }
+    if (record.query) { meta.push("query " + escapeHtml(record.query)); }
+    if (record.original_bytes) { meta.push(escapeHtml(record.original_bytes) + " 字节"); }
+    if (record.truncated) { meta.push("片段已截断"); }
+    var rawId = String(record.raw_id || "");
+    return `<div class="helper-file-row">
+      <div class="helper-file-head">
+        <code class="helper-file-path">${escapeHtml(record.path || "—")}</code>
+        <span class="helper-tag">${escapeHtml(record.operation || "read")}</span>
+        ${lineText ? `<span class="hint">${escapeHtml(lineText)}</span>` : ""}
+        ${rawId ? `<button type="button" class="btn btn-ghost btn-sm" data-helper-raw-open="${escapeHtml(rawId)}">原始片段 raw/${escapeHtml(rawId)}.txt</button>` : ""}
+      </div>
+      ${meta.length ? `<div class="helper-file-meta hint">${meta.join(" · ")}</div>` : ""}
+      ${record.excerpt ? `<pre class="preview helper-excerpt">${escapeHtml(record.excerpt)}</pre>` : ""}
+    </div>`;
+  }
+
+  function renderHelperFilesTab(run) {
+    var relPath = "accessed_files.json";
+    var art = helperArtifactState(run.run_id, relPath);
+    if (!art || art.status !== "ok") {
+      return renderHelperArtifactNotice(run.run_id, relPath, "accessed_files.json");
+    }
+    var files;
+    try {
+      files = JSON.parse(art.text || "[]");
+    } catch (err) {
+      return `<div class="notice error" role="alert">accessed_files.json 解析失败：${escapeHtml(err.message)}</div>`;
+    }
+    if (!Array.isArray(files)) { files = []; }
+    var html = [];
+    if (!files.length) {
+      html.push(`<div class="empty">本次运行没有访问任何文件。</div>`);
+    } else {
+      html.push(`<div class="helper-file-list">` + files.map(renderHelperFileRow).join("") + `</div>`);
+    }
+    html.push(renderHelperRawPanel(run.run_id));
+    return html.join("");
+  }
+
+  function renderHelperCommandRow(command) {
+    var record = command && typeof command === "object" ? command : {};
+    var exitCode = Number(record.exit_code) || 0;
+    var failed = exitCode !== 0;
+    var stdout = String(record.stdout != null && record.stdout !== "" ? record.stdout : (record.output || ""));
+    var stderr = String(record.stderr || "");
+    var rawId = String(record.raw_id || "");
+    return `<div class="helper-cmd-row ${failed ? "helper-cmd-fail" : "helper-cmd-ok"}">
+      <div class="helper-cmd-head">
+        <code class="helper-cmd-text">${escapeHtml(record.command || "—")}</code>
+        <span class="helper-tag ${failed ? "helper-exit-fail" : "helper-exit-ok"}">退出码 ${escapeHtml(exitCode)}</span>
+        ${Number(record.duration_ms) ? `<span class="hint">${escapeHtml(formatHelperElapsed(record.duration_ms))}</span>` : ""}
+        ${record.truncated ? `<span class="hint">输出已截断</span>` : ""}
+        ${rawId ? `<button type="button" class="btn btn-ghost btn-sm" data-helper-raw-open="${escapeHtml(rawId)}">完整输出 raw/${escapeHtml(rawId)}.txt</button>` : ""}
+      </div>
+      ${record.cwd ? `<div class="helper-file-meta hint">cwd ${escapeHtml(record.cwd)}</div>` : ""}
+      <details class="helper-cmd-details">
+        <summary>展开查看完整 stdout / stderr</summary>
+        <div class="helper-cmd-stream">
+          <span class="label">stdout</span>
+          <pre class="preview small">${escapeHtml(stdout || "（空）")}</pre>
+        </div>
+        <div class="helper-cmd-stream">
+          <span class="label">stderr</span>
+          <pre class="preview small">${escapeHtml(stderr || "（空）")}</pre>
+        </div>
+      </details>
+    </div>`;
+  }
+
+  function renderHelperCommandsTab(run) {
+    var relPath = "commands.json";
+    var art = helperArtifactState(run.run_id, relPath);
+    if (!art || art.status !== "ok") {
+      return renderHelperArtifactNotice(run.run_id, relPath, "commands.json");
+    }
+    var commands;
+    try {
+      commands = JSON.parse(art.text || "[]");
+    } catch (err) {
+      return `<div class="notice error" role="alert">commands.json 解析失败：${escapeHtml(err.message)}</div>`;
+    }
+    if (!Array.isArray(commands)) { commands = []; }
+    var html = [];
+    if (!commands.length) {
+      html.push(`<div class="empty">本次运行没有执行任何命令。</div>`);
+    } else {
+      html.push(`<div class="helper-cmd-list">` + commands.map(renderHelperCommandRow).join("") + `</div>`);
+    }
+    html.push(renderHelperRawPanel(run.run_id));
+    return html.join("");
+  }
+
+  function renderHelperTranscriptEvent(event, index) {
+    var record = event && typeof event === "object" ? event : { text: String(event) };
+    var seq = record.seq != null ? record.seq : (index + 1);
+    var inputText = "";
+    if (record.input !== undefined && record.input !== null) {
+      if (typeof record.input === "string") {
+        inputText = record.input;
+      } else {
+        try { inputText = JSON.stringify(record.input, null, 2) || ""; } catch (err) { inputText = ""; }
+      }
+    }
+    return `<li class="helper-transcript-item">
+      <div class="helper-transcript-head">
+        <span class="seq">#${escapeHtml(seq)}</span>
+        <span class="helper-tag helper-kind-tag">${escapeHtml(record.type || "event")}</span>
+        ${record.tool_name ? `<strong>${escapeHtml(record.tool_name)}</strong>` : ""}
+        ${record.timestamp ? `<span class="hint">${escapeHtml(formatTime(record.timestamp))}</span>` : ""}
+      </div>
+      ${inputText ? `<div class="helper-transcript-block"><span class="label">input</span><pre class="preview small">${escapeHtml(inputText)}</pre></div>` : ""}
+      ${record.output ? `<div class="helper-transcript-block"><span class="label">output</span><pre class="preview small">${escapeHtml(record.output)}</pre></div>` : ""}
+      ${record.text ? `<div class="helper-transcript-text">${escapeHtml(record.text)}</div>` : ""}
+    </li>`;
+  }
+
+  function renderHelperTranscriptTab(run) {
+    var relPath = "transcript.jsonl";
+    var art = helperArtifactState(run.run_id, relPath);
+    if (!art || art.status !== "ok") {
+      return renderHelperArtifactNotice(run.run_id, relPath, "transcript.jsonl");
+    }
+    var events = [];
+    String(art.text || "").split("\n").forEach(function (line) {
+      var trimmed = line.trim();
+      if (!trimmed) { return; }
+      try {
+        events.push(JSON.parse(trimmed));
+      } catch (err) {
+        events.push({ type: "raw", text: trimmed });
+      }
+    });
+    if (!events.length) {
+      return `<div class="empty">本次运行没有轨迹事件。</div>`;
+    }
+    return `<ol class="helper-transcript">` + events.map(renderHelperTranscriptEvent).join("") + `</ol>`;
+  }
+
+  function helperRunDetailSummary(run) {
+    var record = run && typeof run === "object" ? run : {};
+    var parts = [];
+    parts.push(`<span class="helper-tag helper-kind-tag">${escapeHtml(helperKindLabel(record.kind))}</span>`);
+    parts.push(`<span class="helper-tag helper-mode-tag${record.exec_mode === "test" ? " helper-mode-test" : ""}">${escapeHtml(helperExecModeLabel(record.exec_mode))}</span>`);
+    parts.push(`<span class="helper-tag helper-status-tag helper-status-${escapeHtml(helperStatusClass(record.status))}">${escapeHtml(helperStatusLabel(record.status))}</span>`);
+    if (record.workspace_mutated) {
+      parts.push(`<span class="helper-tag helper-mutated-badge" title="workspace_mutated">⚠ 工作区被污染（workspace_mutated）</span>`);
+    }
+    parts.push(`<span class="helper-meta-item">执行器 <strong>${escapeHtml(record.executor_id || "—")}</strong></span>`);
+    parts.push(`<span class="helper-meta-item">模型 <strong>${escapeHtml(record.model_id || "—")}</strong>${record.provider ? " · " + escapeHtml(record.provider) : ""}</span>`);
+    parts.push(`<span class="helper-meta-item">推理强度 <strong>${escapeHtml(record.reasoning_effort || "—")}</strong></span>`);
+    parts.push(`<span class="helper-meta-item">耗时 <strong>${escapeHtml(formatHelperElapsed(record.elapsed_ms))}</strong></span>`);
+    parts.push(`<span class="helper-meta-item">Token <strong>${escapeHtml(formatHelperTokens(record))}</strong></span>`);
+    parts.push(`<span class="helper-meta-item">访问文件 <strong>${escapeHtml(Number(record.accessed_files_count) || 0)}</strong></span>`);
+    parts.push(`<span class="helper-meta-item">命令 <strong>${escapeHtml(Number(record.commands_count) || 0)}</strong></span>`);
+    if (record.repo_path) { parts.push(`<span class="helper-meta-item">仓库 <code>${escapeHtml(record.repo_path)}</code></span>`); }
+    if (record.group_id) { parts.push(`<span class="helper-meta-item">任务组 <code>${escapeHtml(record.group_id)}</code></span>`); }
+    if (record.task_id) { parts.push(`<span class="helper-meta-item">任务 <code>${escapeHtml(record.task_id)}</code></span>`); }
+    if (record.error_message) {
+      parts.push(`<span class="helper-meta-item helper-error-text">${escapeHtml(record.error_code ? "[" + record.error_code + "] " : "")}${escapeHtml(record.error_message)}</span>`);
+    }
+    return parts.join("");
+  }
+
+  function renderHelperDetail() {
+    var box = byId("helper-run-detail");
+    if (!box) { return; }
+    var runId = String(state.helperSelectedRunId || "");
+    if (!runId) {
+      box.classList.add("hidden");
+      var resetBody = byId("helper-detail-body");
+      if (resetBody) { resetBody.innerHTML = ""; }
+      return;
+    }
+    box.classList.remove("hidden");
+    var title = byId("helper-run-title");
+    if (title) { title.textContent = "运行复核 · " + runId; }
+    var subtitle = byId("helper-run-subtitle");
+    if (subtitle) {
+      subtitle.innerHTML = state.helperRunDetail
+        ? helperRunDetailSummary(state.helperRunDetail)
+        : `<span class="muted">正在加载运行记录…</span>`;
+    }
+    document.querySelectorAll("#helper-run-detail button[data-helper-detail-tab]").forEach(function (button) {
+      var active = button.getAttribute("data-helper-detail-tab") === state.helperDetailTab;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    var body = byId("helper-detail-body");
+    if (!body) { return; }
+    if (!state.helperRunDetail) {
+      body.innerHTML = `<p class="muted">正在加载运行记录…</p>`;
+      return;
+    }
+    var run = state.helperRunDetail;
+    var content = "";
+    if (state.helperDetailTab === "files") {
+      content = renderHelperFilesTab(run);
+    } else if (state.helperDetailTab === "commands") {
+      content = renderHelperCommandsTab(run);
+    } else if (state.helperDetailTab === "transcript") {
+      content = renderHelperTranscriptTab(run);
+    } else {
+      content = renderHelperResultTab(run);
+    }
+    if (run.workspace_mutated) {
+      content = `<div class="helper-mutated-banner" role="alert">⚠ 工作区被污染（workspace_mutated）：该 Helper 运行期间工作区文件被改动，请核对访问文件与测试命令留痕。</div>` + content;
+    }
+    body.innerHTML = content;
+  }
+
+  async function openHelperRunDetail(runId) {
+    var target = String(runId || "");
+    if (!target) { return; }
+    state.helperSelectedRunId = target;
+    state.helperRunDetail = null;
+    state.helperDetailTab = "result";
+    state.helperActiveRaw = "";
+    var seq = ++requestSeq.helperDetail;
+    renderHelperDetail();
+    try {
+      var payload = await api("/api/v1/helper/runs/" + encodeURIComponent(target));
+      if (seq !== requestSeq.helperDetail || state.helperSelectedRunId !== target) { return; }
+      state.helperRunDetail = payload && payload.run ? payload.run : null;
+      renderHelperDetail();
+      if (state.helperRunDetail) { await loadHelperDetailArtifact(); }
+    } catch (err) {
+      if (seq !== requestSeq.helperDetail || state.helperSelectedRunId !== target) { return; }
+      state.helperRunDetail = { run_id: target, status: "error", error_code: "load_failed", error_message: err.message };
+      renderHelperDetail();
+      showToast("Helper 运行记录加载失败：" + err.message, "error");
+    }
+  }
+
+  async function loadHelperTab() {
+    await loadHelperExecutors();
+    await Promise.all([loadHelperArchitectList(), loadHelperRoute(), loadHelperRuns()]);
+  }
+
   function updateGroupStatusCounts() {
-    var counts = { active: 0, running: 0, staged: 0, done: 0, all: 0 };
+    var counts = { active: 0, running: 0, staged: 0, done: 0, abandoned: 0, all: 0 };
     state.groups.forEach(function (group) {
       if (!matchesGroupBaseFilters(group, false)) { return; }
       var st = String(group.status || "staged");
       counts.all += 1;
       if (st === "done") {
         counts.done += 1;
+      } else if (st === "abandoned") {
+        counts.abandoned += 1;
       } else {
         counts.active += 1;
         if (st === "running") { counts.running += 1; }
         else { counts.staged += 1; }
       }
     });
-    ["active", "running", "staged", "done", "all"].forEach(function (key) {
+    ["active", "running", "staged", "done", "abandoned", "all"].forEach(function (key) {
       var el = byId("gcount-" + key);
       if (el) { el.textContent = String(counts[key]); }
     });
@@ -674,6 +1453,8 @@
       return hasUrgent ? 0 : 1;
     }
     if (st === "staged") { return 2; }
+    if (st === "done") { return 3; }
+    if (st === "abandoned") { return 4; }
     return 3;
   }
 
@@ -869,7 +1650,7 @@
     var deleteButton = status === "staged"
       ? `<button class="btn btn-danger btn-sm" type="button" data-delete-group="${escapeHtml(group.group_id)}">删除暂存</button>`
       : "";
-    var isDone = status === "done";
+    var isDone = isTerminalGroupStatus(status);
     var collapsed = isDone && !state.expandedDoneGroups[group.group_id];
     var collapseButton = isDone
       ? `<button class="btn btn-ghost btn-sm" type="button" data-toggle-group="${escapeHtml(group.group_id)}">${collapsed ? "展开任务" : "收起任务"}</button>`
@@ -897,7 +1678,7 @@
               <span class="group-id">${escapeHtml(group.group_id)}</span>
               <h2>${escapeHtml(group.title || group.group_id)}</h2>
             </button>
-            <span class="status-badge status-${escapeHtml(status === "done" ? "done" : status === "running" ? "in-progress" : "staged")}">${escapeHtml(GROUP_STATUS_LABELS[status] || status)}</span>
+            <span class="status-badge status-${escapeHtml(groupStatusBadgeClass(status))}">${escapeHtml(GROUP_STATUS_LABELS[status] || status)}</span>
             <span class="dispatch-badge dispatch-${escapeHtml(mode)}">${escapeHtml(dispatchModeLabel(mode))}</span>
           </div>
           <p class="group-meta">
@@ -1067,6 +1848,7 @@
 
   function showMainView(viewName) {
     var topTab = (viewName === "notify" || viewName === "disaster") ? viewName : "board";
+    if (viewName === "helper") { topTab = "helper"; }
     document.querySelectorAll(".tab-btn").forEach(function (button) {
       var active = button.getAttribute("data-tab") === topTab;
       button.classList.toggle("active", active);
@@ -1077,7 +1859,8 @@
       { id: "page-group-detail", key: "group-detail" },
       { id: "page-task-detail", key: "task-detail" },
       { id: "tab-notify", key: "notify" },
-      { id: "tab-disaster", key: "disaster" }
+      { id: "tab-disaster", key: "disaster" },
+      { id: "tab-helper", key: "helper" }
     ].forEach(function (entry) {
       var panel = byId(entry.id);
       if (panel) { panel.classList.toggle("active", entry.key === viewName); }
@@ -1315,7 +2098,7 @@
           <div class="hero-title-row">
             <span class="group-id">${escapeHtml(group.group_id)}</span>
             <h2 class="hero-title">${escapeHtml(group.title || group.group_id)}</h2>
-            <span class="status-badge status-${escapeHtml(status === "done" ? "done" : status === "running" ? "in-progress" : "staged")}">${escapeHtml(GROUP_STATUS_LABELS[status] || status)}</span>
+            <span class="status-badge status-${escapeHtml(groupStatusBadgeClass(status))}">${escapeHtml(GROUP_STATUS_LABELS[status] || status)}</span>
             <span class="dispatch-badge dispatch-${escapeHtml(mode)}">${escapeHtml(dispatchModeLabel(mode))}</span>
           </div>
           <div class="hero-meta-row">
@@ -2755,6 +3538,8 @@
       void loadDeliveries();
     } else if (name === "disaster") {
       void loadHealth();
+    } else if (name === "helper") {
+      void loadHelperTab();
     } else {
       void loadBoard();
     }
@@ -2766,7 +3551,7 @@
       activateTab("board", false);
       return;
     }
-    if (raw === "notify" || raw === "disaster") {
+    if (raw === "notify" || raw === "disaster" || raw === "helper") {
       activateTab(raw, false);
       return;
     }
@@ -2811,6 +3596,8 @@
         void refreshGroupDrawer(state.selectedGroupId, false);
       } else if (state.activeTab === "task-detail" && state.selectedTaskId) {
         void refreshDrawer(state.selectedTaskId, false);
+      } else if (state.activeTab === "helper") {
+        void loadHelperTab();
       }
       void loadBoard();
     });
@@ -3159,12 +3946,114 @@
       void loadBoard();
     });
     byId("recover-btn").addEventListener("click", function () { void runRecover(); });
+    var helperPanel = byId("tab-helper");
+    if (helperPanel) {
+      helperPanel.addEventListener("click", function (event) {
+        var kindBtn = event.target.closest("button[data-helper-kind]");
+        if (kindBtn) {
+          state.helperKindFilter = kindBtn.getAttribute("data-helper-kind") || "all";
+          renderHelperKindFilter();
+          void loadHelperRuns();
+          return;
+        }
+        var pickBtn = event.target.closest("button[data-helper-architect-pick]");
+        if (pickBtn) {
+          state.helperArchitect = pickBtn.getAttribute("data-helper-architect-pick") || "antigravity";
+          var archInput = byId("helper-architect-input");
+          if (archInput) { archInput.value = state.helperArchitect; }
+          void loadHelperRoute();
+          return;
+        }
+        if (event.target.closest("#helper-route-refresh")) {
+          void loadHelperTab();
+          return;
+        }
+        if (event.target.closest("#helper-route-save")) {
+          void saveHelperRoute();
+          return;
+        }
+        if (event.target.closest("#helper-runs-refresh")) {
+          void loadHelperRuns();
+          return;
+        }
+        var runBtn = event.target.closest("button[data-helper-run-open]");
+        if (runBtn) {
+          void openHelperRunDetail(runBtn.getAttribute("data-helper-run-open"));
+          return;
+        }
+        if (event.target.closest("#helper-run-close")) {
+          state.helperSelectedRunId = "";
+          state.helperRunDetail = null;
+          state.helperActiveRaw = "";
+          renderHelperDetail();
+          return;
+        }
+        var tabBtn = event.target.closest("button[data-helper-detail-tab]");
+        if (tabBtn) {
+          state.helperDetailTab = tabBtn.getAttribute("data-helper-detail-tab") || "result";
+          state.helperActiveRaw = "";
+          renderHelperDetail();
+          void loadHelperDetailArtifact();
+          return;
+        }
+        var rawBtn = event.target.closest("button[data-helper-raw-open]");
+        if (rawBtn) {
+          var rawId = rawBtn.getAttribute("data-helper-raw-open") || "";
+          state.helperActiveRaw = state.helperActiveRaw === rawId ? "" : rawId;
+          renderHelperDetail();
+          if (state.helperActiveRaw) { void loadHelperRawArtifact(); }
+        }
+      });
+      helperPanel.addEventListener("change", function (event) {
+        var target = event.target;
+        if (!target) { return; }
+        if (target.id === "helper-architect-input") {
+          state.helperArchitect = String(target.value || "").trim() || "antigravity";
+          void loadHelperRoute();
+          renderHelperArchitectPicks();
+          return;
+        }
+        if (target.id === "helper-route-executor") {
+          renderHelperRouteModels("", "");
+          return;
+        }
+        if (target.id === "helper-route-model") {
+          renderHelperRouteEfforts("");
+          return;
+        }
+        if (target.id === "helper-status-filter") {
+          state.helperStatusFilter = String(target.value || "");
+          void loadHelperRuns();
+          return;
+        }
+        if (target.id === "helper-repo-filter") {
+          state.helperRepoFilter = String(target.value || "");
+          void loadHelperRuns();
+          return;
+        }
+        if (target.id === "helper-group-filter") {
+          state.helperGroupFilter = String(target.value || "").trim();
+          void loadHelperRuns();
+        }
+      });
+      helperPanel.addEventListener("input", function (event) {
+        if (event.target && event.target.id === "helper-group-filter") {
+          state.helperGroupFilter = String(event.target.value || "").trim();
+          if (state.helperGroupTimer) { window.clearTimeout(state.helperGroupTimer); }
+          state.helperGroupTimer = window.setTimeout(function () {
+            state.helperGroupTimer = null;
+            void loadHelperRuns();
+          }, 260);
+        }
+      });
+    }
     window.addEventListener("beforeunload", function () {
       stopQRPolling();
       stopAIBotTargetPolling();
       if (state.eventSource) { state.eventSource.close(); }
       if (state.refreshTimer) { window.clearTimeout(state.refreshTimer); }
       if (state.toastTimer) { window.clearTimeout(state.toastTimer); }
+      if (state.helperGroupTimer) { window.clearTimeout(state.helperGroupTimer); }
     });
   }
 

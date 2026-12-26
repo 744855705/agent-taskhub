@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // architectTools 是 Architect 专属工具集（含全部特权审批动作）。
@@ -38,6 +39,11 @@ func (s *Server) architectTools() []tool {
 		s.answerQuestionTool(),
 		s.listExecutorsTool(),
 		s.pendingActionsTool(),
+		s.helperInspectTool(),
+		s.helperReviewTool(),
+		s.helperTestTool(),
+		s.helperTriageTool(),
+		s.helperConfigureTool(),
 	}
 }
 
@@ -622,6 +628,23 @@ func (s *Server) submitVerifyTool() tool {
 func (s *Server) call(ctx context.Context, method, path string, body any) (any, error) {
 	var out any
 	if err := s.client.Call(ctx, method, path, body, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// callWithTimeout 使用自定义超时克隆客户端发起长阻塞调用（如 Helper 同步运行）。
+func (s *Server) callWithTimeout(ctx context.Context, method, path string, body any, timeout time.Duration) (any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	var out any
+	if err := s.client.WithTimeout(timeout).Call(ctx, method, path, body, &out); err != nil {
 		return nil, err
 	}
 	return out, nil

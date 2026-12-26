@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"strings"
+	"time"
 )
 
 // ---- 任务组 ----
@@ -526,17 +528,28 @@ func cmdCancelTask(args []string) int {
 
 // callAndPrint 是所有「一次 HTTP 调用 + 打印 JSON」子命令的公共骨架。
 func callAndPrint(role, method, path string, body any) int {
+	return callAndPrintWithTimeout(role, method, path, body, apiTimeout)
+}
+
+// callAndPrintWithTimeout 允许长阻塞同步命令（如 Helper 调用）使用高于默认 60s 的客户端超时。
+func callAndPrintWithTimeout(role, method, path string, body any, timeout time.Duration) int {
 	e, err := loadEnv()
 	if err != nil {
 		return fail(err)
 	}
-	ctx, cancel := withTimeout()
-	defer cancel()
-	if err := e.ensureServer(ctx); err != nil {
-		return fail(err)
+	if timeout <= 0 {
+		timeout = apiTimeout
 	}
+	ensureCtx, ensureCancel := withTimeout()
+	ensureErr := e.ensureServer(ensureCtx)
+	ensureCancel()
+	if ensureErr != nil {
+		return fail(ensureErr)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
 	var out any
-	if err := e.client(role).Call(ctx, method, path, body, &out); err != nil {
+	if err := e.client(role).WithTimeout(timeout).Call(ctx, method, path, body, &out); err != nil {
 		return fail(err)
 	}
 	return printJSON(out)

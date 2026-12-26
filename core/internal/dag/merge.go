@@ -117,13 +117,6 @@ func (e *Engine) CompleteTask(ctx context.Context, taskID, commitSHA string) (co
 			return err
 		}
 		statuses[t.TaskID] = model.StatusDone
-		done := len(statuses) > 0
-		for _, st := range statuses {
-			if st != model.StatusDone {
-				done = false
-				break
-			}
-		}
 
 		blocked, err := listTasksTx(ctx, tx, t.GroupID, string(model.StatusBlocked))
 		if err != nil {
@@ -171,34 +164,121 @@ func (e *Engine) CompleteTask(ctx context.Context, taskID, commitSHA string) (co
 			unlocked = append(unlocked, *cand)
 		}
 
-		if !done {
-			return nil
-		}
-		g, err := getGroupTx(ctx, tx, t.GroupID)
+		// 即使并非全部 done，也要在同一事务内检查是否因取消而应收敛为 abandoned。
+		groupDone, err = maybeConvergeGroupTerminalTx(ctx, tx, t.GroupID, t.TaskID)
 		if err != nil {
-			// 组缺失不应阻断任务完成：任务已 done，仅跳过组完成收敛。
-			if errors.Is(err, model.ErrNotFound) {
-				return nil
-			}
 			return err
 		}
-		g.Status = model.GroupDone
-		g.UpdatedAt = model.Now()
-		if err := updateGroupTx(ctx, tx, *g); err != nil {
-			return err
-		}
-		if _, err := appendEventTx(ctx, tx, t.GroupID, "", eventGroupDone, eventPayload(
-			"task_count", strconv.Itoa(len(statuses)),
-		), "system"); err != nil {
-			return err
-		}
-		groupDone = true
 		return nil
 	})
 	if err != nil {
 		return nil, nil, false, 0, err
 	}
 	return completed, unlocked, groupDone, seq, nil
+}
+
+// maybeConvergeGroupTerminalTx 在同一事务内判定任务组是否已进入终态：
+//  1. 组已是 done/abandoned 时直接返回（幂等，不重复发事件）；
+//  2. 全部任务均 done 时收敛为 done 并写 group_done（保持既有 CompleteTask 语义）；
+//  3. 存在 cancelled 任务且没有任何仍可推进的任务时收敛为 abandoned 并写 group_abandoned；
+//     仅剩 done/cancelled/blocked 时，要求每个 blocked 任务都直接或传递依赖至少一个 cancelled 任务，
+//     否则（例如仍在等待别的未终止条件）保持原状态不收敛。
+//
+// 返回本组是否因本次调用收敛为 done，供 CompleteTask 维持原有返回值语义。
+func maybeConvergeGroupTerminalTx(ctx context.Context, tx *sql.Tx, groupID, triggerTaskID string) (bool, error) {
+	g, err := getGroupTx(ctx, tx, groupID)
+	if err != nil {
+		// 组缺失不应阻断任务完成：任务状态跃迁已写入，仅跳过组终态收敛。
+		if errors.Is(err, model.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if g.Status == model.GroupDone || g.Status == model.GroupAbandoned {
+		return false, nil
+	}
+	tasks, err := listTasksTx(ctx, tx, groupID, "")
+	if err != nil {
+		return false, err
+	}
+	allDone := len(tasks) > 0
+	cancelledCount := 0
+	for _, task := range tasks {
+		if task.Status != model.StatusDone {
+			allDone = false
+		}
+		if task.Status == model.StatusCancelled {
+			cancelledCount++
+		}
+	}
+	if allDone {
+		g.Status = model.GroupDone
+		g.UpdatedAt = model.Now()
+		if err := updateGroupTx(ctx, tx, *g); err != nil {
+			return false, err
+		}
+		if _, err := appendEventTx(ctx, tx, groupID, "", eventGroupDone, eventPayload(
+			"task_count", strconv.Itoa(len(tasks)),
+		), "system"); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	if cancelledCount == 0 {
+		return false, nil
+	}
+	// 只要还存在任一可继续推进的任务（含 staged/ready/planning/.../escalated），组保持原状态。
+	for _, task := range tasks {
+		switch task.Status {
+		case model.StatusDone, model.StatusCancelled, model.StatusBlocked:
+			continue
+		}
+		return false, nil
+	}
+	// 仅剩 done/cancelled/blocked：从 cancelled 任务沿依赖边反向求传递闭包，
+	// 判断每个 blocked 任务是否都被已终止的上游永久卡死。
+	dependents := make(map[string][]string, len(tasks))
+	for _, task := range tasks {
+		for _, dep := range task.DependsOn {
+			dependents[dep] = append(dependents[dep], task.TaskID)
+		}
+	}
+	blockedByCancelled := make(map[string]bool, len(tasks))
+	queue := make([]string, 0, len(tasks))
+	for _, task := range tasks {
+		if task.Status == model.StatusCancelled {
+			queue = append(queue, task.TaskID)
+		}
+	}
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		for _, child := range dependents[id] {
+			if blockedByCancelled[child] {
+				continue
+			}
+			blockedByCancelled[child] = true
+			queue = append(queue, child)
+		}
+	}
+	for _, task := range tasks {
+		if task.Status == model.StatusBlocked && !blockedByCancelled[task.TaskID] {
+			return false, nil
+		}
+	}
+	g.Status = model.GroupAbandoned
+	g.UpdatedAt = model.Now()
+	if err := updateGroupTx(ctx, tx, *g); err != nil {
+		return false, err
+	}
+	if _, err := appendEventTx(ctx, tx, groupID, "", eventGroupAbandoned, eventPayload(
+		"task_count", strconv.Itoa(len(tasks)),
+		"cancelled_count", strconv.Itoa(cancelledCount),
+		"trigger_task_id", triggerTaskID,
+	), "system"); err != nil {
+		return false, err
+	}
+	return false, nil
 }
 
 // ResolveEscalation 人工处置升级单：retry 清零计数回 ready，cancel 终止任务。
@@ -242,6 +322,11 @@ func (e *Engine) ResolveEscalation(ctx context.Context, taskID, action, reason s
 		if err := touchTask(ctx, tx, t); err != nil {
 			return err
 		}
+		if action == model.EscalationCancel {
+			if _, err := maybeConvergeGroupTerminalTx(ctx, tx, t.GroupID, t.TaskID); err != nil {
+				return err
+			}
+		}
 		task, seq = t, s
 		return nil
 	})
@@ -274,6 +359,9 @@ func (e *Engine) CancelTask(ctx context.Context, taskID, reason string) (*model.
 		}
 		t.LastSeq = s
 		if err := touchTask(ctx, tx, t); err != nil {
+			return err
+		}
+		if _, err := maybeConvergeGroupTerminalTx(ctx, tx, t.GroupID, t.TaskID); err != nil {
 			return err
 		}
 		task, seq = t, s

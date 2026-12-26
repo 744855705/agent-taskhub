@@ -51,6 +51,125 @@ export interface ExecutorAdapter {
   onManagedSessionChange?(sessionId: string, taskId: string | null): void | Promise<void>;
 }
 
+export interface HelperExecutorContext {
+  signal: AbortSignal;
+  emitEvent?: (event: unknown) => void;
+}
+
+export interface HelperRequest {
+  runId: string;
+  kind: 'inspect' | 'review' | 'test' | 'triage' | string;
+  execMode: 'readonly' | 'test' | string;
+  prompt: string;
+  repoPath: string;
+  worktreePath?: string;
+  architectId?: string;
+  executorId?: string;
+  model?: string;
+  modelId?: string;
+  modelProvider?: string;
+  provider?: string;
+  reasoningEffort?: string;
+  contextPaths?: string[];
+  testCommands?: string[];
+  groupId?: string;
+  taskId?: string;
+  timeoutSec?: number;
+  timeoutMs?: number;
+  claimTimeoutMs?: number;
+  createdAt?: string;
+}
+
+export interface HelperAccessedFile {
+  path: string;
+  root?: string;
+  operation?: string;
+  lineStart?: number;
+  lineEnd?: number;
+  query?: string;
+  rawId?: string;
+  contentHash?: string;
+  excerpt?: string;
+  truncated?: boolean;
+  originalBytes?: number;
+}
+
+export interface HelperCommandRecord {
+  command: string;
+  cwd?: string;
+  exitCode: number;
+  durationMs?: number;
+  output?: string;
+  stdout?: string;
+  stderr?: string;
+  truncated?: boolean;
+  originalBytes?: number;
+  rawId?: string;
+}
+
+export interface HelperTranscriptEvent {
+  seq: number;
+  timestamp?: string;
+  type: string;
+  toolName?: string;
+  input?: unknown;
+  output?: string;
+  text?: string;
+}
+
+export interface HelperRawArtifact {
+  id: string;
+  kind?: string;
+  label?: string;
+  content?: string;
+  truncated?: boolean;
+  originalBytes?: number;
+}
+
+export interface HelperUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens?: number;
+  elapsedMs?: number;
+}
+
+export interface HelperArchiveContext {
+  runId?: string;
+  kind?: string;
+  status?: string;
+}
+
+export interface HelperSessionArchiver {
+  archive(sessionId: string, context?: HelperArchiveContext): Promise<void> | void;
+}
+
+export interface HelperResult {
+  status: 'ok' | 'needs_clarification' | 'error' | 'timeout' | 'cancelled';
+  answer: string;
+  thinking?: string;
+  transcript: HelperTranscriptEvent[];
+  accessedFiles: HelperAccessedFile[];
+  commands: HelperCommandRecord[];
+  rawArtifacts: HelperRawArtifact[];
+  usage?: HelperUsage;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
+export interface HelperExecutor {
+  id: string;
+  execute(request: HelperRequest, context: HelperExecutorContext): Promise<HelperResult> | HelperResult;
+  archiveSession?(sessionId: string, context?: HelperArchiveContext): Promise<void> | void;
+  sessionArchiver?: HelperSessionArchiver;
+  dispose?(): void | Promise<void>;
+}
+
+export interface HelperNormalizeLimits {
+  maxRawArtifactBytes?: number;
+  maxTotalBytes?: number;
+  maxCallbackBytes?: number;
+}
+
 export interface AdapterStatusEvent {
   type: 'status';
   sessionId: string;
@@ -117,6 +236,10 @@ export interface BridgeRuntimeConfig {
   instanceId?: string;
   /** Environment map used by resolveTokenPath; process.env when omitted. */
   env?: Record<string, string | undefined>;
+  /** Optional HelperExecutor; when provided the runtime registers capabilities.helper = true. */
+  helperExecutor?: HelperExecutor;
+  /** Local Helper concurrency pool size; never shares the formal task serial queue. Default: 3. */
+  helperMaxConcurrency?: number;
 }
 
 export interface BridgeHttpResult {
@@ -152,3 +275,30 @@ export function createBridgeRuntime(adapter: ExecutorAdapter, config?: BridgeRun
 
 /** Expand ~ and rebase the default ~/.taskhub root onto TASKHUB_HOME. */
 export function resolveTokenPath(rawPath?: string, env?: Record<string, string | undefined>): string;
+
+/** Validate the independent HelperExecutor contract; throws TypeError on malformed executors. */
+export function validateHelperExecutor(executor: unknown): HelperExecutor;
+
+/** Validate the shared HelperSessionArchiver interface; throws TypeError on malformed archivers. */
+export function validateHelperSessionArchiver(archiver: unknown): HelperSessionArchiver;
+
+/** Format a consistent human-readable session title for helper conversations before archiving. */
+export function formatHelperSessionTitle(kind: unknown, runId?: unknown): string;
+
+/** Best-effort archive helper session without deleting it. */
+export function archiveHelperSession(
+  archiver: HelperSessionArchiver | null | undefined,
+  sessionId: string,
+  context?: HelperArchiveContext,
+  logger?: RuntimeLogger | null,
+  timeoutMs?: number,
+): Promise<boolean>;
+
+/** Build the shared discipline prompt for a helper request (kind + exec mode). */
+export function buildHelperPrompt(request: HelperRequest | Record<string, unknown>): string;
+
+/** Normalize and bound a helper result (single raw artifact <= 256KB, total payload capped). */
+export function normalizeHelperResult(raw: unknown, limits?: HelperNormalizeLimits): HelperResult;
+
+/** Shared sensitive credential path predicate (.env*, *.key, *.pem, .ssh/.aws/.gnupg, ~/.taskhub/*.token). */
+export function isSensitivePath(filePath: unknown): boolean;
