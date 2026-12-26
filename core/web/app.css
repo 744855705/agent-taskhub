@@ -564,3 +564,67 @@ tr:last-child td { border-bottom: none; }
   .inline-field { width: 100%; }
   .inline-field select { flex: 1; min-width: 0; width: 100%; }
 }
+
+/* v2.2 Helper 助手页签：路由配置、运行历史与全量留痕复核 */
+.helper-route-card, .helper-history-card, .helper-run-detail { margin-bottom: 1rem; }
+.helper-route-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.65rem 0.8rem; }
+.helper-route-grid .form-row { margin-bottom: 0; }
+.helper-architect-picks { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; margin-top: 0.55rem; }
+.helper-architect-pick { padding: 0.14rem 0.5rem; border-radius: 999px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.03); color: var(--muted); font-size: 0.74rem; cursor: pointer; }
+.helper-architect-pick:hover { border-color: var(--accent); color: var(--text); }
+.helper-architect-pick.active { border-color: var(--accent); background: rgba(91, 156, 255, 0.18); color: #dceaff; }
+.helper-route-hint { margin-top: 0.6rem; }
+.helper-filter-panel { margin-bottom: 0.85rem; background: rgba(11, 14, 20, 0.35); }
+.helper-runs { display: flex; flex-direction: column; gap: 0.6rem; }
+.helper-run-card { border: 1px solid var(--line); border-radius: 10px; padding: 0.65rem 0.8rem; background: rgba(11, 14, 20, 0.42); display: flex; flex-direction: column; gap: 0.45rem; }
+.helper-run-card.helper-run-mutated { border-color: rgba(255, 107, 107, 0.55); background: linear-gradient(180deg, rgba(255, 107, 107, 0.1), rgba(11, 14, 20, 0.42)); }
+.helper-run-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 0.5rem; }
+.helper-run-title { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; min-width: 0; }
+.helper-run-id { color: var(--accent-2); font-weight: 700; word-break: break-all; }
+.helper-run-meta { display: flex; flex-wrap: wrap; gap: 0.2rem 0.85rem; color: var(--muted); font-size: 0.76rem; }
+.helper-run-meta strong { color: #dbe5f4; }
+.helper-run-meta code { color: #c3d2ea; word-break: break-all; }
+.helper-tag { display: inline-flex; align-items: center; padding: 0.1rem 0.45rem; border-radius: 999px; font-size: 0.7rem; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.helper-kind-tag { color: #b9d1ff; border-color: rgba(79, 140, 255, 0.45); background: var(--accent-bg); }
+.helper-mode-tag { color: #c8d5e8; }
+.helper-mode-tag.helper-mode-test { color: #ffd98a; border-color: rgba(246, 183, 60, 0.45); background: var(--warn-bg); }
+.helper-status-tag.helper-status-ok { color: #8ff0c6; border-color: rgba(61, 220, 151, 0.45); background: var(--ok-bg); }
+.helper-status-tag.helper-status-pending { color: #a9c8ff; border-color: rgba(79, 140, 255, 0.45); background: var(--accent-bg); }
+.helper-status-tag.helper-status-warn { color: #ffd98a; border-color: rgba(246, 183, 60, 0.45); background: var(--warn-bg); }
+.helper-status-tag.helper-status-fail { color: #ffadad; border-color: rgba(255, 107, 107, 0.45); background: var(--danger-bg); }
+.helper-status-tag.helper-status-idle { color: var(--muted); }
+.helper-mutated-badge { color: #ffb3b3; border-color: rgba(255, 107, 107, 0.65); background: rgba(255, 107, 107, 0.16); font-weight: 700; }
+.helper-mutated-banner { padding: 0.5rem 0.65rem; border-radius: 8px; border: 1px solid rgba(255, 107, 107, 0.6); background: rgba(255, 107, 107, 0.14); color: #ffd1d1; font-size: 0.82rem; font-weight: 600; }
+.helper-run-detail .doc-tabs { margin-bottom: 0.7rem; }
+.helper-detail-body { display: flex; flex-direction: column; gap: 0.65rem; min-height: 3rem; }
+.helper-result-body { border: 1px solid var(--line-soft); border-radius: 10px; background: #0b1018; padding: 0.9rem 1.1rem; max-height: 720px; overflow: auto; }
+.helper-file-list, .helper-cmd-list { display: flex; flex-direction: column; gap: 0.55rem; }
+.helper-file-row, .helper-cmd-row { border: 1px solid var(--line-soft); border-radius: 9px; padding: 0.55rem 0.65rem; background: rgba(11, 14, 20, 0.42); display: flex; flex-direction: column; gap: 0.35rem; }
+.helper-file-head, .helper-cmd-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+.helper-file-path, .helper-cmd-text { word-break: break-all; color: #cfe0f7; font-size: 0.8rem; }
+.helper-file-meta { font-size: 0.74rem; }
+.helper-excerpt { margin: 0; max-height: 180px; }
+.helper-raw-panel { border: 1px dashed var(--line); border-radius: 9px; padding: 0.55rem 0.65rem; background: rgba(79, 140, 255, 0.06); display: flex; flex-direction: column; gap: 0.4rem; }
+.helper-raw-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; font-size: 0.8rem; }
+.helper-raw-head code { color: #b8e1ff; word-break: break-all; }
+.helper-raw-preview { margin: 0; max-height: 360px; }
+.helper-cmd-fail { border-color: rgba(255, 107, 107, 0.6); background: linear-gradient(180deg, rgba(255, 107, 107, 0.12), rgba(11, 14, 20, 0.42)); }
+.helper-cmd-fail .helper-cmd-text { color: #ffd1d1; }
+.helper-cmd-ok { border-color: rgba(61, 220, 151, 0.28); }
+.helper-exit-fail { color: #ffadad; border-color: rgba(255, 107, 107, 0.55); background: var(--danger-bg); font-weight: 700; }
+.helper-exit-ok { color: #8ff0c6; border-color: rgba(61, 220, 151, 0.4); background: var(--ok-bg); }
+.helper-cmd-details summary { cursor: pointer; color: var(--muted); font-size: 0.76rem; }
+.helper-cmd-stream { display: flex; flex-direction: column; gap: 0.2rem; margin-top: 0.35rem; }
+.helper-transcript { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.55rem; }
+.helper-transcript-item { border-left: 2px solid var(--line); padding: 0.1rem 0 0.1rem 0.75rem; display: flex; flex-direction: column; gap: 0.35rem; }
+.helper-transcript-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; font-size: 0.8rem; }
+.helper-transcript-block { display: flex; flex-direction: column; gap: 0.2rem; }
+.helper-transcript-block .preview { margin: 0; max-height: 240px; }
+.helper-transcript-text { font-size: 0.82rem; color: #dbe5f4; white-space: pre-wrap; word-break: break-word; }
+
+@media (max-width: 1150px) {
+  .helper-route-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 720px) {
+  .helper-route-grid { grid-template-columns: 1fr; }
+}
