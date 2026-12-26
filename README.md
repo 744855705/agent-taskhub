@@ -430,7 +430,41 @@ python3 .tasks/.../G261226-001-T05-architect-kit-and-installer/verify_v20_archit
 ! grep -rniE "deepseek|\bdsh\b|dshwork" plugins/antigravity/
 ```
 
-## 13. 开发验证
+## 13. Helper 辅助与回归测试助手（v2.1）
+
+TaskHub 引入独立于正式任务 DAG 与双闸门的 Helper 子系统：把需要语义理解、大量 Token 且容易污染主模型上下文的查证、核查、排障与回归测试工作，经 TaskHub Core（唯一 Broker）转发给执行器侧独立三元组模型，在只读或只测不改的受控环境中完成。执行器零写权限，只回传全量答案、访问文件、命令输出与轨迹，由 Broker 统一落盘，主模型只收到紧凑结论。
+
+### 13.1 4+1 工具与 CLI
+
+| 工具 | 模式 | 典型场景 |
+|---|---|---|
+| `helper_inspect` | 只读 | 代码摸底、影响面排查、Git 历史考古、第三方源码/问答查证 |
+| `helper_review` | 只读 | 大 diff 核对、长计划初筛、跨端一致性巡检、并行冲突梳理、代码体检初筛 |
+| `helper_test` | 只测不改 | 整组任务合并后的统一回归测试与需求级集成实测 |
+| `helper_triage` | 只读 / 可复现时只测不改 | 长日志根因定位、死胡同试错与最小复现 |
+| `helper_configure` | 配置 | 查看/设置当前架构师的独立 Helper 路由三元组（执行器 → 模型 → 推理强度） |
+
+- 架构师 MCP 暴露上述 5 个工具；CLI 提供 `taskhub helper inspect|review|test|triage --repo <path> --prompt <text> ...`、`taskhub helper configure --executor <id> --model <id> [--provider <p>] --effort <level>`、`taskhub helper route`、`taskhub helper list [--repo <path>] [--kind ...] [--group <gid>]`、`taskhub helper show <run_id>`。
+- Helper 路由与正式任务路由完全隔离，按 `architect_id` 独立保存；未配置时返回 `helper_not_configured`，须按「执行器（仅 `capabilities.helper == true` 的在线执行器）→ 模型 → 推理强度」三步选型，无静默默认。
+- 整组任务全部合入开发集成枝后、向用户汇报交付前，对涉及功能联动或非平凡改动的任务组调用 `helper_test` 针对整组 `DESIGN.md` / `MANIFEST.md` 跑统一回归与需求级集成测试，核查 `workspace_mutated == false` 与测试退出码后再交付。
+
+### 13.2 Broker 全量落盘与防污染
+
+- 执行器侧零写权限：`answer`、`transcript`、`accessed_files`、`commands`、`raw_artifacts`、`usage` 全量经 `POST /api/v1/helper/runs/{run_id}/result` 回传，由 Broker 统一落盘到 `<repo_path>/.tasks/_helper/runs/<run_id>/`（`result.md`、`accessed_files.json`、`commands.json`、`transcript.jsonl`、`raw/` 等），`.tasks/` 不入 Git。
+- 执行器认领（`POST /api/v1/helper/runs/{run_id}/claim`）防多实例重复执行，5s 无人认领快速失败，多实例抢占失败返回 409；取消或超时立刻经 SSE `helper_cancel` 抢占中止。
+- `test` 模式（`helper_test` 与复现模式下的 `helper_triage`）执行前后由 Broker 采样 `git status`，工作区被修改时准确标记 `workspace_mutated: true` 并在结果与 Web 复核页告警。
+
+### 13.3 独立 `HelperExecutor` 接口与双实现
+
+- `packages/taskhub-executor-sdk` 定义独立 `HelperExecutor` 接口（`id`、`execute(request, context)`、可选 `dispose()`）、`validateHelperExecutor()` 契约校验、提示词模板与独立 Helper 并发池；运行时提供 `helperExecutor` 时自动注册 `capabilities.helper = true`。
+- DSH 桥接实现 `DSHHelperExecutor`，Codex 桥接实现 `CodexHelperExecutor`（`sandbox: read-only` + `approvalPolicy: never`）；两者均不阻塞审批/提问弹窗、绑定会话级模型路由、响应 `AbortSignal` 立即中止，并由 SDK 统一完成 `claim` / `result` 全量回传。
+
+### 13.4 Web「Helper 助手」复核页与已终止任务组终态
+
+- Web 顶栏新增「Helper 助手」独立页签：执行器卡片展示 `helper` 能力徽标；路由配置卡片按在线且声明 `helper` 能力的执行器联动模型/推理强度并保存路由；运行历史支持按类型、状态、仓库与任务组筛选并提示 `workspace_mutated`；点击记录打开复核区，含 `result`（`result.md`）、`files`（访问文件与原始片段）、`commands`（命令与退出码/输出）、`transcript`（完整轨迹）四个子 Tab。
+- 「已终止」终态收敛：当任务组内已无任何可运行/进行中/待升级任务且存在 `cancelled` 任务（其余仅为 `done`/`cancelled` 或因上游已终止而永久阻塞的 `blocked`）时，DAG 自动原子将 `groups.status` 收敛为 `abandoned` 并写入 `group_abandoned` 事件；Web 控制台「未完成」「进行中」不再显示已终止组，并新增独立的「已终止（`abandoned`）」终态标签准确计数与筛选。
+
+## 14. 开发验证
 
 ```bash
 # 构建脚本、安装脚本 dry-run 与校验和自测（含 --architects 正常/坏样本）
@@ -443,7 +477,7 @@ node --test plugins/dsh-taskhub-bridge/test/bridge.test.mjs
 python3 .tasks/.../verify_v20_architect_kit.py
 ```
 
-## 14. 常见问题
+## 15. 常见问题
 
 - **`taskhub: command not found`**：确认 `~/.local/bin`（Windows 为 `%USERPROFILE%\.local\bin`）已加入 PATH，或直接使用完整路径运行。
 - **插件安装失败**：`dsh plugin --profile <web|desktop> add` 的路径必须指向存在 `package.json`、`cordis.patch.yml` 与 `lib/index.js` 的 `plugins/dsh-taskhub-bridge` 目录；复制脚本打印的绝对路径。
