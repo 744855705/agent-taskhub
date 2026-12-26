@@ -230,9 +230,18 @@ class DSHExecutorAdapter {
       for (const item of entries) {
         const modelId = readString(item?.id ?? item?.model);
         if (!modelId) continue;
-        const rawEfforts = Array.isArray(item?.reasoning?.efforts) ? item.reasoning.efforts : [];
+        let reasoning = item?.reasoning;
+        if ((!reasoning || !Array.isArray(reasoning.efforts)) && typeof llm.resolveModelInfo === 'function') {
+          try {
+            const resolved = await llm.resolveModelInfo(providerId, modelId);
+            if (resolved?.reasoning) reasoning = resolved.reasoning;
+          } catch (err) {
+            this._log.debug(`[taskhub-bridge] llm.resolveModelInfo(${providerId}/${modelId}) failed (${describeError(err)})`);
+          }
+        }
+        const rawEfforts = Array.isArray(reasoning?.efforts) ? reasoning.efforts : [];
         const efforts = rawEfforts.map((e) => readString(e?.id ?? e)).filter(Boolean);
-        const defaultEffort = readString(item?.reasoning?.defaultEffort) ?? '';
+        const defaultEffort = readString(reasoning?.defaultEffort) ?? '';
         const isDefault = Boolean(defaultSel && defaultSel.provider === providerId && defaultSel.model === modelId);
         models.push({
           id: modelId,
@@ -302,6 +311,7 @@ class DSHExecutorAdapter {
       if (provider) selection.provider = provider;
       if (effort && effort !== 'default' && effort !== 'none') selection.reasoningEffort = effort;
       await sessionController.selectModel(selection);
+      this._log.info(`[taskhub-bridge] selected model for ${req?.taskId ?? sessionId}: provider=${provider || '(default)'} model=${model} effort=${selection.reasoningEffort || 'default'}`);
     }
 
     this._pendingPrompts.set(sessionId, typeof req?.prompt === 'string' ? req.prompt : '');

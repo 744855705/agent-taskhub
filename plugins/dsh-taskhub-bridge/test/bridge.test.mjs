@@ -1312,3 +1312,100 @@ test('v2.0 executorId: defaults to dsh, honors config, and lets TASKHUB_EXECUTOR
   await runCase(undefined, { executorId: 'dsh-desktop' }, 'dsh-desktop');
   await runCase('dsh-env-override', { executorId: 'dsh-desktop' }, 'dsh-env-override');
 });
+
+test('v2.1 model catalog and selectModel: reports resolveModelInfo efforts and locks chosen model on launch', async (t) => {
+  const dir = tempTokenDir(t);
+  const tokenPath = writeToken(dir);
+  const live = new Set();
+  const registrations = [];
+  const server = await createServer(async (req, res) => {
+    if (req.url.startsWith('/api/v1/events/launcher')) {
+      writeSseHead(res);
+      live.add(res);
+      req.on('close', () => live.delete(res));
+      return;
+    }
+    const body = await readBody(req);
+    if (req.method === 'POST' && req.url === '/api/v1/executors/register') {
+      registrations.push(body);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/api/v1/tasks') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, tasks: [] }));
+      return;
+    }
+    if (req.method === 'POST' && req.url.endsWith('/launch-lease')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, acquired: true }));
+      return;
+    }
+    if (req.method === 'POST' && req.url.endsWith('/session-bound')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    res.writeHead(404);
+    res.end('{}');
+  });
+  t.after(() => server.close());
+
+  const host = createMockHost();
+  const selectCalls = [];
+  const origGet = host.ctx.get.bind(host.ctx);
+  const llmService = {
+    listProviders: () => [{ id: 'openkodo' }],
+    listModels: async (providerId) => (providerId === 'openkodo' ? [{ id: 'deepseek-v4.1-flash-1214', name: 'DeepSeek V4.1 Flash' }] : []),
+    resolveModelInfo: async () => ({
+      reasoning: {
+        efforts: [{ id: 'low' }, { id: 'high' }],
+        defaultEffort: 'high',
+      },
+    }),
+  };
+  const sc = origGet('sessionController');
+  sc.selectModel = async (req) => {
+    selectCalls.push(req);
+    return { selected: req };
+  };
+  host.ctx.get = (name) => (name === 'llm' ? llmService : origGet(name));
+
+  await mountBridge(t, host.ctx, {
+    serverUrl: server.baseUrl,
+    tokenPath,
+    reconnectBaseMs: 10,
+    reconnectMaxMs: 20,
+  });
+  assert.ok(await waitFor(() => registrations.length >= 1 && live.size === 1, { timeout: 3000 }));
+  assert.deepEqual(registrations[0].models, [
+    {
+      id: 'deepseek-v4.1-flash-1214',
+      provider: 'openkodo',
+      display_name: 'DeepSeek V4.1 Flash',
+      reasoning_efforts: ['low', 'high'],
+      default_effort: 'high',
+      is_default: false,
+    },
+  ]);
+
+  for (const res of live) {
+    writeSseEvent(res, 'launch_session', {
+      task_id: 'G261226-003-T01',
+      group_id: 'G261226-003',
+      title: 'Money',
+      repo_path: '/tmp/repo',
+      worktree_path: '/tmp/repo/.worktrees/T01',
+      target_executor: 'dsh',
+      target_model: 'deepseek-v4.1-flash-1214',
+      target_model_provider: 'openkodo',
+      target_reasoning_effort: 'low',
+      prompt: 'implement',
+    });
+  }
+  assert.ok(await waitFor(() => selectCalls.length === 1, { timeout: 3000 }));
+  assert.equal(selectCalls[0].provider, 'openkodo');
+  assert.equal(selectCalls[0].model, 'deepseek-v4.1-flash-1214');
+  assert.equal(selectCalls[0].reasoningEffort, 'low');
+});

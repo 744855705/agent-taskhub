@@ -905,7 +905,10 @@
             <span>工作区 <code>${escapeHtml(group.repo_path || "—")}</code></span>
             <span>Base <code>${escapeHtml(group.base_commit || "—")}</code></span>
             <span>发布架构师 <code>${escapeHtml(String(group.owner_architect || "").trim() || "未标记")}</code></span>
-            <span>执行配置 <code>${escapeHtml([group.default_executor, group.default_model, group.default_reasoning_effort].map(function (v) { return String(v || "").trim(); }).filter(Boolean).join(" · ") || "暂存待选")}</code></span>
+            <span>执行器 <code>${escapeHtml(String(group.default_executor || "").trim() || "暂存待选")}</code></span>
+            ${String(group.default_model_provider || "").trim() ? `<span>Provider <code>${escapeHtml(String(group.default_model_provider).trim())}</code></span>` : ""}
+            <span>模型 <code>${escapeHtml(String(group.default_model || "").trim() || "暂存待选")}</code></span>
+            <span>推理强度 <code>${escapeHtml(String(group.default_reasoning_effort || "").trim() || "暂存待选")}</code></span>
             <span>集成枝 <code>${escapeHtml(group.integration_branch || "—")}</code></span>
             ${group.manifest_path ? `<span>交接单 <code>${escapeHtml(group.manifest_path)}</code></span>` : ""}
           </p>
@@ -1321,7 +1324,10 @@
             <span>工作区 <code>${escapeHtml(group.repo_path || "—")}</code></span>
             <span>起点基线 <code>${escapeHtml(group.base_commit || "—")}</code></span>
             <span>发布架构师 <code>${escapeHtml(String(group.owner_architect || "").trim() || "未标记")}</code></span>
-            <span>执行配置 <code>${escapeHtml([group.default_executor, group.default_model, group.default_reasoning_effort].map(function (v) { return String(v || "").trim(); }).filter(Boolean).join(" · ") || "暂存待选")}</code></span>
+            <span>执行器 <code>${escapeHtml(String(group.default_executor || "").trim() || "暂存待选")}</code></span>
+            <span>Provider <code>${escapeHtml(String(group.default_model_provider || "").trim() || "—")}</code></span>
+            <span>模型 <code>${escapeHtml(String(group.default_model || "").trim() || "暂存待选")}</code></span>
+            <span>推理强度 <code>${escapeHtml(String(group.default_reasoning_effort || "").trim() || "暂存待选")}</code></span>
             <span>开发集成枝 <code>${escapeHtml(group.integration_branch || "—")}</code></span>
             <span>创建 <code>${escapeHtml(formatTime(group.created_at))}</code></span>
             <span>更新 <code>${escapeHtml(formatTime(group.updated_at))}</code></span>
@@ -1364,6 +1370,10 @@
         </div>
       </div>
       <div class="overview-fields">
+        <div class="overview-field">
+          <span class="overview-label">⚙️ 共用执行配置（执行器 / Provider / 模型 / 推理强度）</span>
+          <div class="overview-value">执行器：<code>${escapeHtml(String(group.default_executor || "").trim() || "暂存待选")}</code> · Provider：<code>${escapeHtml(String(group.default_model_provider || "").trim() || "—")}</code> · 模型：<code>${escapeHtml(String(group.default_model || "").trim() || "暂存待选")}</code> · 推理强度：<code>${escapeHtml(String(group.default_reasoning_effort || "").trim() || "暂存待选")}</code></div>
+        </div>
         <div class="overview-field">
           <span class="overview-label">🎯 具体目的（为什么做）</span>
           <div class="overview-value">${escapeHtml(overview.purpose || group.title || "（暂无）")}</div>
