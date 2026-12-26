@@ -176,6 +176,10 @@ function attachHelperCodex(raw) {
       send({ id: message.id, result: {} });
       return;
     }
+    if (message.method === 'thread/name/set' || message.method === 'thread/archive') {
+      send({ id: message.id, result: {} });
+      return;
+    }
   });
 }
 
@@ -474,6 +478,7 @@ test('helper: AbortSignal sends turn/interrupt and cleans helperThreads', async 
   assert.equal(interrupts.length, 1);
   assert.deepEqual(interrupts[0], { threadId: 'thr_abort', turnId: 'turn_slow' });
   assert.equal(helper.helperThreads.size, 0);
+  assert.ok(await waitFor(() => client.calls.some((c) => c.method === 'thread/archive' && c.params?.threadId === 'thr_abort')));
 
   const preAborted = new AbortController();
   preAborted.abort(new Error('pre-aborted'));

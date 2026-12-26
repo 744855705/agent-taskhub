@@ -10,10 +10,14 @@
  */
 import { createBridgeRuntime, resolveTokenPath, validateAdapter } from '../../../packages/taskhub-executor-sdk/src/index.js';
 import { createCodexRpcClient } from './rpc-client.js';
-import { CodexHelperExecutor, createCodexHelperExecutor } from './helper-executor.js';
+import {
+  CodexHelperExecutor,
+  createCodexHelperExecutor,
+  createCodexHelperSessionArchiver,
+} from './helper-executor.js';
 
 export { resolveTokenPath };
-export { CodexHelperExecutor, createCodexHelperExecutor };
+export { CodexHelperExecutor, createCodexHelperExecutor, createCodexHelperSessionArchiver };
 
 const DEFAULT_EXECUTOR_ID = 'codex';
 const DEFAULT_DISPLAY_NAME = 'Codex Client';

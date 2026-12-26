@@ -158,13 +158,13 @@ type runWaiter struct {
 	expired     bool
 }
 
-// defaultPolicies 是各 kind 的默认执行模式与超时（默认/上限）。
+// defaultPolicies 是各 kind 的默认执行模式与超时（统一默认 600s、上限 600s，避免误杀长耗时编译/测试任务）。
 func defaultPolicies() map[string]KindPolicy {
 	return map[string]KindPolicy{
-		model.HelperKindInspect: {ExecMode: model.HelperExecModeReadonly, DefaultTimeout: 60 * time.Second, MaxTimeout: 300 * time.Second},
-		model.HelperKindReview:  {ExecMode: model.HelperExecModeReadonly, DefaultTimeout: 90 * time.Second, MaxTimeout: 300 * time.Second},
-		model.HelperKindTest:    {ExecMode: model.HelperExecModeTest, DefaultTimeout: 180 * time.Second, MaxTimeout: 600 * time.Second},
-		model.HelperKindTriage:  {ExecMode: model.HelperExecModeTest, DefaultTimeout: 120 * time.Second, MaxTimeout: 600 * time.Second},
+		model.HelperKindInspect: {ExecMode: model.HelperExecModeReadonly, DefaultTimeout: 600 * time.Second, MaxTimeout: 600 * time.Second},
+		model.HelperKindReview:  {ExecMode: model.HelperExecModeReadonly, DefaultTimeout: 600 * time.Second, MaxTimeout: 600 * time.Second},
+		model.HelperKindTest:    {ExecMode: model.HelperExecModeTest, DefaultTimeout: 600 * time.Second, MaxTimeout: 600 * time.Second},
+		model.HelperKindTriage:  {ExecMode: model.HelperExecModeTest, DefaultTimeout: 600 * time.Second, MaxTimeout: 600 * time.Second},
 	}
 }
 

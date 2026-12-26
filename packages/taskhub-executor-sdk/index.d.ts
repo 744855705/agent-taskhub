@@ -133,9 +133,20 @@ export interface HelperUsage {
   elapsedMs?: number;
 }
 
+export interface HelperArchiveContext {
+  runId?: string;
+  kind?: string;
+  status?: string;
+}
+
+export interface HelperSessionArchiver {
+  archive(sessionId: string, context?: HelperArchiveContext): Promise<void> | void;
+}
+
 export interface HelperResult {
   status: 'ok' | 'needs_clarification' | 'error' | 'timeout' | 'cancelled';
   answer: string;
+  thinking?: string;
   transcript: HelperTranscriptEvent[];
   accessedFiles: HelperAccessedFile[];
   commands: HelperCommandRecord[];
@@ -148,6 +159,8 @@ export interface HelperResult {
 export interface HelperExecutor {
   id: string;
   execute(request: HelperRequest, context: HelperExecutorContext): Promise<HelperResult> | HelperResult;
+  archiveSession?(sessionId: string, context?: HelperArchiveContext): Promise<void> | void;
+  sessionArchiver?: HelperSessionArchiver;
   dispose?(): void | Promise<void>;
 }
 
@@ -265,6 +278,21 @@ export function resolveTokenPath(rawPath?: string, env?: Record<string, string |
 
 /** Validate the independent HelperExecutor contract; throws TypeError on malformed executors. */
 export function validateHelperExecutor(executor: unknown): HelperExecutor;
+
+/** Validate the shared HelperSessionArchiver interface; throws TypeError on malformed archivers. */
+export function validateHelperSessionArchiver(archiver: unknown): HelperSessionArchiver;
+
+/** Format a consistent human-readable session title for helper conversations before archiving. */
+export function formatHelperSessionTitle(kind: unknown, runId?: unknown): string;
+
+/** Best-effort archive helper session without deleting it. */
+export function archiveHelperSession(
+  archiver: HelperSessionArchiver | null | undefined,
+  sessionId: string,
+  context?: HelperArchiveContext,
+  logger?: RuntimeLogger | null,
+  timeoutMs?: number,
+): Promise<boolean>;
 
 /** Build the shared discipline prompt for a helper request (kind + exec mode). */
 export function buildHelperPrompt(request: HelperRequest | Record<string, unknown>): string;

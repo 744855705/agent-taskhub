@@ -147,6 +147,7 @@ type HelperRunResponse struct {
 type HelperCallbackPayload struct {
 	Status        string                  `json:"status"`
 	Answer        string                  `json:"answer,omitempty"`
+	Thinking      string                  `json:"thinking,omitempty"`
 	Transcript    []HelperTranscriptEvent `json:"transcript"`
 	AccessedFiles []HelperAccessedFile    `json:"accessed_files"`
 	Commands      []HelperCommandRecord   `json:"commands"`

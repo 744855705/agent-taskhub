@@ -64,7 +64,74 @@ const __taskhubSdk = (() => {
     if (executor.dispose !== undefined && typeof executor.dispose !== 'function') {
       throw new TypeError('HelperExecutor.dispose must be a function when provided');
     }
+    if (executor.archiveSession !== undefined && typeof executor.archiveSession !== 'function') {
+      throw new TypeError('HelperExecutor.archiveSession must be a function when provided');
+    }
+    if (executor.sessionArchiver !== undefined) {
+      validateHelperSessionArchiver(executor.sessionArchiver);
+    }
     return executor;
+  }
+
+  /**
+   * Validate the single HelperSessionArchiver interface implemented by each executor.
+   * Helper sessions are archived (never deleted) on completion so workspaces stay clean
+   * while keeping full auditability in the host's archive list.
+   */
+  function validateHelperSessionArchiver(archiver) {
+    if (!archiver || typeof archiver !== 'object' || Array.isArray(archiver)) {
+      throw new TypeError('HelperSessionArchiver must be an object');
+    }
+    if (typeof archiver.archive !== 'function') {
+      throw new TypeError('HelperSessionArchiver.archive must be a function');
+    }
+    return archiver;
+  }
+
+  /**
+   * Format a consistent human-readable title for helper sessions before archiving.
+   */
+  function formatHelperSessionTitle(kind, runId) {
+    const normalizedKind = readText(kind).trim().toLowerCase() || 'inspect';
+    const normalizedRunId = readText(runId).trim();
+    return normalizedRunId
+      ? `[Helper:${normalizedKind}] ${normalizedRunId}`
+      : `[Helper:${normalizedKind}]`;
+  }
+
+  /**
+   * Best-effort archive invocation over the shared HelperSessionArchiver interface.
+   * Never throws and never deletes; failures are logged at debug level only.
+   */
+  async function archiveHelperSession(archiver, sessionId, context = {}, logger = null, timeoutMs = 5000) {
+    const id = readText(sessionId).trim();
+    if (!id || !archiver || typeof archiver.archive !== 'function') return false;
+    let timer = null;
+    try {
+      const task = Promise.resolve().then(() => archiver.archive(id, context));
+      if (timeoutMs > 0) {
+        await Promise.race([
+          task,
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`archive timed out after ${timeoutMs}ms`)), timeoutMs);
+            if (typeof timer.unref === 'function') timer.unref();
+          }),
+        ]);
+      } else {
+        await task;
+      }
+      return true;
+    } catch (err) {
+      const msg = err && typeof err === 'object' && typeof err.message === 'string'
+        ? err.message
+        : String(err);
+      if (logger && typeof logger.debug === 'function') {
+        logger.debug(`[taskhub-helper] archive session ${id} skipped (${msg})`);
+      }
+      return false;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   /**
@@ -147,6 +214,7 @@ const __taskhubSdk = (() => {
     }
 
     let answer = readText(input.answer ?? input.text);
+    const thinking = readText(input.thinking ?? input.reasoning);
     const trimmedAnswer = answer.replace(/^\s+/, '');
     if (status === 'ok' && (trimmedAnswer.startsWith(HELPER_CLARIFICATION_MARKER) || /(^|\n)\s*NEEDS_CLARIFICATION\b/.test(answer))) {
       status = 'needs_clarification';
@@ -187,6 +255,7 @@ const __taskhubSdk = (() => {
     const result = {
       status,
       answer,
+      thinking,
       transcript,
       accessedFiles,
       commands,
@@ -337,6 +406,7 @@ const __taskhubSdk = (() => {
         consider(event, 'text', 'transcript');
         consider(event, 'output', 'transcript');
       }
+      consider(result, 'thinking', 'thinking');
       consider(result, 'answer', 'answer');
       if (!best) break;
       const keepBytes = Math.max(0, best.bytes - Math.max(over, Math.ceil(best.bytes / 2)));
@@ -467,7 +537,7 @@ const __taskhubSdk = (() => {
 
   const DEFAULT_TOKEN_PATH = '~/.taskhub/executor.token';
   const DEFAULT_RECONNECT_BASE_MS = 1000;
-  const DEFAULT_RECONNECT_MAX_MS = 30_000;
+  const DEFAULT_RECONNECT_MAX_MS = 5_000;
   const DEFAULT_QUESTION_POLL_MS = 1000;
   const DEFAULT_QUESTION_TIMEOUT_MS = 300_000;
   const REQUEST_TIMEOUT_MS = 15_000;
@@ -971,13 +1041,19 @@ const __taskhubSdk = (() => {
       const result = await request('POST', '/api/v1/executors/register', regPayload);
       if (result.status === 404) return;
       if (result.ok) {
-        lastRegisteredModelsKey = modelsKey;
-        if (models.length === 0 && typeof adapter.listModels === 'function' && !onlyIfChanged) {
-          // Async host providers (e.g. DSH llm adapters) often finish mounting shortly after bridge startup.
-          scheduleDelayedModelSync();
+        if (models.length > 0) {
+          lastRegisteredModelsKey = modelsKey;
+        } else {
+          // Keep lastRegisteredModelsKey cleared while empty so delayed mounts or later heartbeats retry.
+          lastRegisteredModelsKey = null;
+          if (typeof adapter.listModels === 'function' && !onlyIfChanged) {
+            // Async host providers (e.g. DSH llm adapters) often finish mounting shortly after bridge startup.
+            scheduleDelayedModelSync();
+          }
         }
         return;
       }
+      lastRegisteredModelsKey = null;
       if (result.status !== 0) {
         log.debug(`[taskhub-bridge] executor registration failed with status ${result.status}`);
       }
@@ -1174,7 +1250,7 @@ const __taskhubSdk = (() => {
     }
 
     function helperCallbackPayload(result) {
-      return {
+      const payload = {
         status: result.status,
         answer: result.answer,
         transcript: result.transcript.map((event) => {
@@ -1228,6 +1304,8 @@ const __taskhubSdk = (() => {
         error_code: result.errorCode || '',
         error_message: result.errorMessage || '',
       };
+      if (result.thinking) payload.thinking = result.thinking;
+      return payload;
     }
 
     async function postHelperResult(runId, normalized) {
@@ -1436,6 +1514,10 @@ const __taskhubSdk = (() => {
         }
         established = true;
         log.info('[taskhub-bridge] subscribed to TaskHub launcher stream');
+        // Always force-register after the SSE stream is live so late-starting or restarted TaskHub
+        // servers immediately receive executor capabilities and the full model catalog.
+        lastRegisteredModelsKey = null;
+        await refreshRegistration({ onlyIfChanged: false });
         await hydrateManagedSessions();
         await consumeStream(response.body);
         return established;
@@ -1445,6 +1527,7 @@ const __taskhubSdk = (() => {
         }
         return established;
       } finally {
+        lastRegisteredModelsKey = null;
         lifetime.signal.removeEventListener('abort', onLifetimeAbort);
         if (!controller.signal.aborted) controller.abort(new Error('stream closed'));
       }
@@ -1742,9 +1825,9 @@ const __taskhubSdk = (() => {
     return normalized.length ? normalized : null;
   }
 
-  return { DEFAULT_SERVER_URL, DEFAULT_HEARTBEAT_MS, resolveTokenPath, validateAdapter, createBridgeRuntime, validateHelperExecutor, buildHelperPrompt, normalizeHelperResult, isSensitivePath };
+  return { DEFAULT_SERVER_URL, DEFAULT_HEARTBEAT_MS, resolveTokenPath, validateAdapter, createBridgeRuntime, validateHelperExecutor, validateHelperSessionArchiver, archiveHelperSession, formatHelperSessionTitle, buildHelperPrompt, normalizeHelperResult, isSensitivePath };
 })();
-const { DEFAULT_SERVER_URL, DEFAULT_HEARTBEAT_MS, resolveTokenPath, validateAdapter, createBridgeRuntime, validateHelperExecutor, buildHelperPrompt, normalizeHelperResult, isSensitivePath } = __taskhubSdk;
+const { DEFAULT_SERVER_URL, DEFAULT_HEARTBEAT_MS, resolveTokenPath, validateAdapter, createBridgeRuntime, validateHelperExecutor, validateHelperSessionArchiver, archiveHelperSession, formatHelperSessionTitle, buildHelperPrompt, normalizeHelperResult, isSensitivePath } = __taskhubSdk;
 
 // ── DSH Cordis adapter (thin host shell) ──
 /**
@@ -1767,10 +1850,46 @@ const HELPER_CLIENT_TZ = 'Asia/Shanghai';
 const HELPER_WRITE_TOOL_RE = /(write|edit|delete|remove|create|rename|move|copy|mkdir|rmdir|chmod|chown|truncate|append|replace|insert|patch|apply|commit|push|pull|merge|rebase|reset|checkout|stash|restore|clean|install|uninstall|save|upload|unlink|touch)/i;
 const HELPER_COMMAND_TOOL_RE = /(bash|shell|exec|command|terminal|cmd|powershell|subprocess)/i;
 const HELPER_READ_TOOL_RE = /(read|view|cat|grep|rg|glob|search|list|ls|find|stat|inspect|open|head|tail|show|status|log|diff|history|blame|fetch|get|tree)/i;
+const HELPER_CODE_TOOL_RE = /^(?:run_code|eval_code|execute_code|code_exec|code)$/i;
 const HELPER_TEST_COMMAND_RE = /(?:^|\s)(?:node\s+--test|node\s+(?:\.?\/)?scripts\/test[\w.-]*|npm\s+(?:test|run\s+test)|pnpm\s+(?:test|run\s+test)|yarn\s+(?:test|run\s+test)|npx\s+(?:vitest|jest|mocha)|go\s+test|pytest|py\.test|python3?\s+-m\s+(?:pytest|unittest)|cargo\s+test|make\s+test|mvn\s+test|gradle\s+test|vitest|jest|ctest|bats|bash\s+(?:\.?\/)?scripts\/test[\w.-]*)(?:\s|$)/i;
 const HELPER_SAFE_COMMAND_SEGMENT_RE = /^(?:git\s+(?:status|log|diff|show|rev-parse|branch|ls-files)|ls|cat|head|tail|grep|rg|find|wc|pwd|echo|true|sleep)\b/i;
 const HELPER_MUTATING_COMMAND_RE = /(^|[^0-9])>{1,2}\s*[^&\s]|\b(?:sed\s+-i|rm\s|rmdir\s|mv\s|cp\s|tee\s|chmod\s|chown\s|mkdir\s|touch\s|truncate\s|dd\s|git\s+(?:commit|push|reset|checkout|clean|merge|rebase|stash))\b/i;
 const HELPER_SENSITIVE_COMMAND_RE = /(?:^|\s)['"]?(?:\S*\.env(?:\.\S*)?|\S*\.(?:key|pem|token))['"]?(?=\s|$)|(?:^|\/)(?:\.ssh|\.aws|\.gnupg)(?:\/|$)/i;
+
+/**
+ * DeepSeek Harness implementation of the shared HelperSessionArchiver interface.
+ * Archives completed helper sessions via host workspaceRegistry (never deletes).
+ */
+export function createDSHHelperSessionArchiver(options = {}) {
+  const source = options && typeof options === 'object' ? options : {};
+  const ctx = source.ctx;
+  const log = source.log ?? createLogger(ctx);
+  return {
+    async archive(sessionId) {
+      const id = readString(sessionId);
+      if (!id) return;
+      const workspaceRegistry = softService(ctx, 'workspaceRegistry', log);
+      if (typeof workspaceRegistry?.archiveSession === 'function') {
+        await workspaceRegistry.archiveSession(id, { stopActivity: true });
+        return;
+      }
+      const workspaceController = softService(ctx, 'workspaceController', log);
+      if (typeof workspaceController?.archiveSession === 'function') {
+        await workspaceController.archiveSession({ sessionId: id, stopActivity: true });
+        return;
+      }
+      const sessionController = softService(ctx, 'sessionController', log);
+      if (typeof sessionController?.archive === 'function') {
+        await sessionController.archive({ sessionId: id });
+        return;
+      }
+      const sessions = softService(ctx, 'sessions', log);
+      if (typeof sessions?.archive === 'function') {
+        await sessions.archive(id);
+      }
+    },
+  };
+}
 
 export class DSHHelperExecutor {
   constructor(options = {}) {
@@ -1779,7 +1898,14 @@ export class DSHHelperExecutor {
     this._ctx = source.ctx;
     this._log = source.log ?? createLogger(source.ctx);
     this._lifetimeSignal = source.lifetimeSignal ?? null;
+    this.sessionArchiver = source.sessionArchiver
+      ? validateHelperSessionArchiver(source.sessionArchiver)
+      : createDSHHelperSessionArchiver({ ctx: this._ctx, log: this._log });
     this.helperSessions = new Map();
+  }
+
+  archiveSession(sessionId, context = {}) {
+    return archiveHelperSession(this.sessionArchiver, sessionId, context, this._log);
   }
 
   isHelperSession(sessionId) {
@@ -1792,7 +1918,9 @@ export class DSHHelperExecutor {
     if (!sessionId) return undefined;
     const session = this.helperSessions.get(sessionId);
     if (!session) return undefined;
-    return helperDecideApproval(session.execMode, approvalRequest);
+    const callId = readString(approvalRequest?.callId) ?? readString(approvalRequest?.call_id) ?? '';
+    const pending = callId && session.pendingByCallId ? session.pendingByCallId.get(callId) : null;
+    return helperDecideApproval(session.execMode, approvalRequest, pending);
   }
 
   handleQuestionRequest(questionRequest) {
@@ -1856,6 +1984,7 @@ export class DSHHelperExecutor {
     const session = resolveSessionHandle(this._ctx, sessionId, log);
     // Helper sessions force workspace-write + ask so approvals are intercepted; never danger-full-access.
     setPermissionPreset(this._ctx, session, 'workspace-write', log);
+    renameSession(this._ctx, session, formatHelperSessionTitle(kind, helperRequest.runId), log);
 
     const startedAt = Date.now();
     const disposers = [];
@@ -1865,8 +1994,10 @@ export class DSHHelperExecutor {
     const accessedFiles = [];
     const commands = [];
     const rawArtifacts = [];
-    const answerParts = [];
+    const assistantMessages = [];
+    const thinkingParts = [];
     const usage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 };
+    let usageFromMessages = false;
     let seq = 0;
     let rawCounter = 0;
     let settled = false;
@@ -1904,6 +2035,7 @@ export class DSHHelperExecutor {
       kind,
       execMode,
       startedAt,
+      pendingByCallId,
       disposeRun: () => {
         if (settled) return;
         cancelHost();
@@ -1932,7 +2064,74 @@ export class DSHHelperExecutor {
     const matchesSession = (sessionLike, maybeEvent) => helperSessionIdFromEvent(sessionLike, maybeEvent) === sessionId;
 
     const recordToolCall = (pending) => {
-      const rawPath = helperExtractPath(pending.input);
+      const parsedInput = helperParseToolInput(pending.input);
+      pending.parsedInput = parsedInput;
+      pending.commands = [];
+      pending.accessedFiles = [];
+
+      if (helperIsCodeTool(pending.toolName)) {
+        const codeText = typeof parsedInput === 'object' && parsedInput !== null
+          ? (readString(parsedInput.code) ?? readString(parsedInput.script) ?? '')
+          : (typeof parsedInput === 'string' ? parsedInput : '');
+        const innerCalls = helperExtractCodeCalls(codeText);
+        for (const inner of innerCalls) {
+          if (helperIsWriteTool(inner.name)) {
+            pending.isWrite = true;
+            continue;
+          }
+          if (helperIsCommandTool(inner.name)) {
+            pending.isCommand = true;
+            const cmdText = helperExtractCommand(inner.args);
+            const cmdCwd = readString(inner.args?.workdir) ?? readString(inner.args?.cwd) ?? (helperRequest.worktreePath || helperRequest.repoPath || '');
+            if (cmdText && HELPER_SENSITIVE_COMMAND_RE.test(cmdText)) pending.sensitive = true;
+            if (cmdText) {
+              const cmdRecord = {
+                command: cmdText,
+                cwd: cmdCwd,
+                exitCode: 0,
+                durationMs: 0,
+                rawId: pending.rawId,
+              };
+              commands.push(cmdRecord);
+              pending.commands.push(cmdRecord);
+              if (!pending.command) pending.command = cmdRecord;
+            }
+            continue;
+          }
+          const innerPath = helperExtractPath(inner.args);
+          const resolved = helperResolvePath(innerPath, helperRequest);
+          const innerSensitive = Boolean(innerPath && isSensitivePath(innerPath))
+            || Boolean(resolved.path && isSensitivePath(resolved.path));
+          if (innerSensitive) {
+            pending.sensitive = true;
+            continue;
+          }
+          if (!innerPath) continue;
+          pending.isRead = true;
+          const entry = {
+            path: resolved.path,
+            root: resolved.root,
+            operation: helperOperationForTool(inner.name),
+            rawId: pending.rawId,
+          };
+          const range = helperExtractLineRange(inner.args);
+          if (range.lineStart > 0) entry.lineStart = range.lineStart;
+          if (range.lineEnd > 0) entry.lineEnd = range.lineEnd;
+          const query = helperExtractQuery(inner.args, inner.name);
+          if (query) entry.query = query;
+          accessedFiles.push(entry);
+          pending.accessedFiles.push(entry);
+          if (!pending.path) {
+            pending.path = resolved.path;
+            pending.root = resolved.root;
+            pending.cwd = resolved.cwd;
+            pending.accessedFile = entry;
+          }
+        }
+        return;
+      }
+
+      const rawPath = helperExtractPath(parsedInput);
       const resolved = helperResolvePath(rawPath, helperRequest);
       pending.path = resolved.path;
       pending.root = resolved.root;
@@ -1940,7 +2139,7 @@ export class DSHHelperExecutor {
       pending.sensitive = Boolean(rawPath && isSensitivePath(rawPath))
         || Boolean(resolved.path && isSensitivePath(resolved.path));
       if (pending.isCommand) {
-        const command = helperExtractCommand(pending.input);
+        const command = helperExtractCommand(parsedInput);
         if (command && HELPER_SENSITIVE_COMMAND_RE.test(command)) pending.sensitive = true;
         pending.command = {
           command: command || pending.toolName,
@@ -1950,6 +2149,7 @@ export class DSHHelperExecutor {
           rawId: pending.rawId,
         };
         commands.push(pending.command);
+        pending.commands.push(pending.command);
         return;
       }
       if (pending.sensitive || !rawPath) return;
@@ -1960,18 +2160,24 @@ export class DSHHelperExecutor {
         operation,
         rawId: pending.rawId,
       };
-      const range = helperExtractLineRange(pending.input);
+      const range = helperExtractLineRange(parsedInput);
       if (range.lineStart > 0) entry.lineStart = range.lineStart;
       if (range.lineEnd > 0) entry.lineEnd = range.lineEnd;
-      const query = helperExtractQuery(pending.input, pending.toolName);
+      const query = helperExtractQuery(parsedInput, pending.toolName);
       if (query) entry.query = query;
       accessedFiles.push(entry);
+      pending.accessedFiles.push(entry);
       pending.accessedFile = entry;
     };
 
     const recordToolResult = (data) => {
       const resultToolName = helperToolName(data);
-      const callId = readString(data?.callId) ?? readString(data?.call_id) ?? readString(data?.id) ?? '';
+      const callId = readString(data?.message?.toolCallId)
+        ?? readString(data?.message?.tool_call_id)
+        ?? readString(data?.callId)
+        ?? readString(data?.call_id)
+        ?? readString(data?.id)
+        ?? '';
       let pending = callId ? pendingByCallId.get(callId) ?? null : null;
       if (pending) {
         pendingByCallId.delete(callId);
@@ -1994,33 +2200,47 @@ export class DSHHelperExecutor {
       }
       const stdout = helperReadText(data?.stdout);
       const stderr = helperReadText(data?.stderr);
-      if (pending.isCommand && pending.command) {
-        pending.command.exitCode = helperReadInt(data?.exitCode ?? data?.exit_code ?? data?.code ?? (data?.isError ? 1 : 0), 0);
-        const durationMs = helperReadInt(data?.durationMs ?? data?.duration_ms, 0);
-        if (durationMs > 0) pending.command.durationMs = durationMs;
-        if (stdout) pending.command.stdout = stdout;
-        if (stderr) pending.command.stderr = stderr;
-        const combined = helperReadText(data?.output ?? data?.aggregatedOutput ?? data?.aggregated_output ?? data?.result);
-        const commandOutput = combined || [stdout, stderr].filter(Boolean).join('\n');
-        if (commandOutput) pending.command.output = commandOutput;
-      }
       const resultOutput = outputText || [stdout, stderr].filter(Boolean).join('\n');
+      const isError = data?.message?.isError === true || data?.isError === true || Boolean(data?.error);
+      if (pending.isCommand && pending.commands && pending.commands.length > 0) {
+        const parsedExitCode = helperInferExitCode(data, resultOutput, isError);
+        const durationMs = helperReadInt(data?.durationMs ?? data?.duration_ms ?? data?.meta?.durationMs, 0);
+        for (const cmd of pending.commands) {
+          cmd.exitCode = parsedExitCode;
+          if (durationMs > 0) cmd.durationMs = durationMs;
+          if (stdout) cmd.stdout = stdout;
+          if (stderr) cmd.stderr = stderr;
+          if (resultOutput) cmd.output = resultOutput;
+        }
+      }
       addTranscript({ type: 'tool_result', toolName: pending.toolName, output: resultOutput });
       if (resultOutput) {
+        const label = pending.isCommand
+          ? (pending.command?.command ?? pending.toolName)
+          : (pending.path || (typeof pending.parsedInput === 'object' ? readString(pending.parsedInput?.description) : '') || pending.toolName);
         rawArtifacts.push({
           id: pending.rawId,
           kind: pending.isCommand ? 'command' : pending.isRead ? 'file' : 'tool',
-          label: pending.isCommand
-            ? (pending.command?.command ?? pending.toolName)
-            : (pending.path || pending.toolName),
+          label,
           content: resultOutput,
         });
       }
     };
 
+    const accumulateUsage = (rawUsage) => {
+      const parsed = helperReadUsage(rawUsage);
+      if (!parsed) return;
+      if (parsed.inputTokens === 0 && parsed.outputTokens === 0 && parsed.cachedInputTokens === 0) return;
+      usageFromMessages = true;
+      usage.inputTokens += parsed.inputTokens;
+      usage.outputTokens += parsed.outputTokens;
+      usage.cachedInputTokens += parsed.cachedInputTokens;
+    };
+
     const captureUsage = (rawUsage) => {
       const parsed = helperReadUsage(rawUsage);
       if (!parsed) return;
+      if (usageFromMessages) return;
       usage.inputTokens = parsed.inputTokens;
       usage.outputTokens = parsed.outputTokens;
       usage.cachedInputTokens = parsed.cachedInputTokens;
@@ -2033,11 +2253,16 @@ export class DSHHelperExecutor {
       const type = readString(event.type);
       const data = event.data && typeof event.data === 'object' ? event.data : event;
       if (type === 'assistant/message') {
-        const text = helperContentText(data?.message?.content ?? data?.content ?? data?.text ?? event.content);
-        if (text) {
-          answerParts.push(text);
-          addTranscript({ type: 'assistant', text });
+        const split = helperSplitAssistantContent(data?.message?.content ?? data?.content ?? data?.text ?? event.content);
+        if (split.thinking) {
+          thinkingParts.push(split.thinking);
+          addTranscript({ type: 'thinking', text: split.thinking });
         }
+        if (split.text) {
+          assistantMessages.push(split.text);
+          addTranscript({ type: 'assistant', text: split.text });
+        }
+        accumulateUsage(data?.usage ?? event.usage);
         return;
       }
       if (type === 'tool/call') {
@@ -2194,11 +2419,22 @@ export class DSHHelperExecutor {
       }
       if (timeoutTimer) clearTimeout(timeoutTimer);
       this.helperSessions.delete(sessionId);
+      // Fire-and-forget best-effort archive so slow host archiving never delays helper result delivery.
+      void this.archiveSession(sessionId, {
+        runId: helperRequest.runId,
+        kind,
+        status: outcome.status,
+      });
     }
+
+    const finalAnswer = assistantMessages.length > 0 ? assistantMessages[assistantMessages.length - 1] : '';
+    const intermediateMessages = assistantMessages.length > 1 ? assistantMessages.slice(0, -1) : [];
+    const combinedThinking = [...thinkingParts, ...intermediateMessages].filter(Boolean).join('\n\n---\n\n');
 
     return normalizeHelperResult({
       status: outcome.status,
-      answer: answerParts.join('\n'),
+      answer: finalAnswer,
+      thinking: combinedThinking,
       transcript,
       accessedFiles,
       commands,
@@ -2303,10 +2539,37 @@ function helperApprovalInput(request) {
     ?? {};
 }
 
-function helperDecideApproval(execMode, approvalRequest) {
+function helperDecideApproval(execMode, approvalRequest, pendingCall = null) {
   const toolName = helperApprovalToolName(approvalRequest);
-  const input = helperApprovalInput(approvalRequest);
-  const filePath = helperExtractPath(input)
+  const rawInput = helperApprovalInput(approvalRequest);
+  const parsedInput = helperParseToolInput(
+    rawInput && (typeof rawInput !== 'object' || Object.keys(rawInput).length > 0)
+      ? rawInput
+      : (pendingCall?.input ?? {}),
+  );
+  if (helperIsCodeTool(toolName)) {
+    const codeText = typeof parsedInput === 'object' && parsedInput !== null
+      ? (readString(parsedInput.code) ?? readString(parsedInput.script) ?? '')
+      : (typeof parsedInput === 'string' ? parsedInput : '');
+    const innerCalls = helperExtractCodeCalls(codeText);
+    if (innerCalls.length === 0) return 'rejected';
+    for (const inner of innerCalls) {
+      if (helperIsWriteTool(inner.name)) return 'rejected';
+      const innerPath = helperExtractPath(inner.args);
+      if (innerPath && isSensitivePath(innerPath)) return 'rejected';
+      if (helperIsCommandTool(inner.name)) {
+        if (execMode === 'readonly') return 'rejected';
+        const command = helperExtractCommand(inner.args);
+        if (!command || HELPER_SENSITIVE_COMMAND_RE.test(command) || !helperIsTestCommand(command)) {
+          return 'rejected';
+        }
+        continue;
+      }
+      if (!helperIsReadTool(inner.name)) return 'rejected';
+    }
+    return 'allowed-once';
+  }
+  const filePath = helperExtractPath(parsedInput)
     || readString(approvalRequest?.path)
     || readString(approvalRequest?.filePath)
     || readString(approvalRequest?.file_path)
@@ -2318,14 +2581,167 @@ function helperDecideApproval(execMode, approvalRequest) {
   }
   if (helperIsReadTool(toolName)) return 'allowed-once';
   if (helperIsCommandTool(toolName)) {
-    const command = helperExtractCommand(input)
+    const command = helperExtractCommand(parsedInput)
       || readString(approvalRequest?.command)
       || readString(approvalRequest?.cmd)
       || '';
+    if (command && HELPER_SENSITIVE_COMMAND_RE.test(command)) return 'rejected';
     return /test/i.test(toolName) || helperIsTestCommand(command) ? 'allowed-once' : 'rejected';
   }
   if (/test/i.test(toolName)) return 'allowed-once';
   return 'rejected';
+}
+
+function helperIsCodeTool(toolName) {
+  const name = String(toolName || '').trim();
+  return Boolean(name) && HELPER_CODE_TOOL_RE.test(name);
+}
+
+function helperParseToolInput(input) {
+  if (typeof input !== 'string') return input;
+  const trimmed = input.trim();
+  if (!trimmed) return '';
+  if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return input;
+    }
+  }
+  return input;
+}
+
+function helperExtractCodeCalls(code) {
+  if (typeof code !== 'string' || !code.trim()) return [];
+  const calls = [];
+  const pattern = /\btools\.([A-Za-z_][A-Za-z0-9_]*)\s*\(/g;
+  let match;
+  while ((match = pattern.exec(code)) !== null) {
+    const name = match[1];
+    const startIdx = match.index + match[0].length;
+    const rawArgs = helperSliceBalancedParens(code, startIdx);
+    const args = helperParseJsCallArgs(rawArgs);
+    calls.push({ name, args });
+  }
+  return calls;
+}
+
+function helperSliceBalancedParens(source, startIdx) {
+  let depth = 1;
+  let quote = '';
+  let escaped = false;
+  for (let i = startIdx; i < source.length; i += 1) {
+    const ch = source[i];
+    if (quote) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = '';
+      }
+      continue;
+    }
+    if (ch === '"' || ch === '\'' || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) return source.slice(startIdx, i).trim();
+    }
+  }
+  return source.slice(startIdx).trim();
+}
+
+function helperParseJsCallArgs(rawArgs) {
+  if (!rawArgs) return {};
+  const trimmed = rawArgs.trim();
+  const parsed = helperParseToolInput(trimmed);
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+  if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith('\'') && trimmed.endsWith('\''))) {
+    return helperUnquoteJsString(trimmed);
+  }
+  const obj = {};
+  const strKeys = ['file_path', 'filePath', 'path', 'file', 'filename', 'target', 'dir', 'directory', 'folder', 'pattern', 'query', 'regex', 'glob', 'search', 'command', 'cmd', 'script', 'workdir', 'cwd', 'description'];
+  for (const key of strKeys) {
+    const value = helperExtractJsObjectStringProp(trimmed, key);
+    if (value !== undefined) obj[key] = value;
+  }
+  const intKeys = ['start_line', 'startLine', 'end_line', 'endLine', 'lineStart', 'line_start', 'lineEnd', 'line_end', 'offset', 'limit'];
+  for (const key of intKeys) {
+    const m = new RegExp(`(?:^|[{,\\s])['"]?${key}['"]?\\s*:\\s*(\\d+)`).exec(trimmed);
+    if (m) obj[key] = Number(m[1]);
+  }
+  return obj;
+}
+
+function helperExtractJsObjectStringProp(source, key) {
+  const re = new RegExp(`(?:^|[{,\\s])['"]?${key}['"]?\\s*:\\s*`, 'g');
+  const m = re.exec(source);
+  if (!m) return undefined;
+  let i = m.index + m[0].length;
+  const quote = source[i];
+  if (quote !== '"' && quote !== '\'' && quote !== '`') return undefined;
+  let out = '';
+  let escaped = false;
+  for (i += 1; i < source.length; i += 1) {
+    const ch = source[i];
+    if (escaped) {
+      if (ch === 'n') out += '\n';
+      else if (ch === 'r') out += '\r';
+      else if (ch === 't') out += '\t';
+      else out += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (ch === quote) return out;
+    out += ch;
+  }
+  return out;
+}
+
+function helperUnquoteJsString(literal) {
+  const quote = literal[0];
+  let out = '';
+  let escaped = false;
+  for (let i = 1; i < literal.length - 1; i += 1) {
+    const ch = literal[i];
+    if (escaped) {
+      if (ch === 'n') out += '\n';
+      else if (ch === 'r') out += '\r';
+      else if (ch === 't') out += '\t';
+      else out += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (ch === quote) break;
+    out += ch;
+  }
+  return out;
+}
+
+function helperInferExitCode(data, outputText, isError) {
+  const direct = data?.exitCode ?? data?.exit_code ?? data?.code ?? data?.meta?.exitCode ?? data?.meta?.exit_code;
+  if (direct !== undefined && direct !== null) {
+    return helperReadInt(direct, isError ? 1 : 0);
+  }
+  if (typeof outputText === 'string' && outputText) {
+    const exitEq = /\bEXIT_CODE=(\d+)\b/.exec(outputText);
+    if (exitEq) return helperReadInt(exitEq[1], isError ? 1 : 0);
+    const exitJson = /["']?exitCode["']?\s*:\s*(\d+)/.exec(outputText);
+    if (exitJson) return helperReadInt(exitJson[1], isError ? 1 : 0);
+  }
+  return isError ? 1 : 0;
 }
 
 function helperIsWriteTool(toolName) {
@@ -2363,7 +2779,11 @@ function helperToolName(data) {
 }
 
 function helperExtractPath(input) {
-  if (typeof input === 'string') return input.trim();
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (!trimmed || trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed.includes('\n')) return '';
+    return trimmed;
+  }
   if (!input || typeof input !== 'object') return '';
   for (const key of ['path', 'file', 'file_path', 'filePath', 'filename', 'target', 'dir', 'directory', 'folder']) {
     const value = readString(input[key]);
@@ -2430,6 +2850,34 @@ function helperOperationForTool(toolName) {
   return 'read';
 }
 
+function helperSplitAssistantContent(content) {
+  if (typeof content === 'string') return { text: content, thinking: '' };
+  if (!Array.isArray(content)) return { text: '', thinking: '' };
+  const textParts = [];
+  const thinkingParts = [];
+  for (const part of content) {
+    if (typeof part === 'string') {
+      if (part) textParts.push(part);
+      continue;
+    }
+    if (!part || typeof part !== 'object') continue;
+    const blockType = String(part.type || '').trim().toLowerCase();
+    const body = typeof part.text === 'string'
+      ? part.text
+      : (typeof part.content === 'string' ? part.content : '');
+    if (!body) continue;
+    if (blockType === 'reasoning' || blockType === 'thinking' || blockType === 'thought') {
+      thinkingParts.push(body);
+    } else if (!blockType || blockType === 'text' || blockType === 'output_text') {
+      textParts.push(body);
+    }
+  }
+  return {
+    text: textParts.join('\n'),
+    thinking: thinkingParts.join('\n'),
+  };
+}
+
 function helperContentText(content) {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
@@ -2450,6 +2898,10 @@ function helperExtractOutputText(data) {
   if (data === null || data === undefined) return '';
   if (typeof data === 'string') return data;
   if (typeof data !== 'object') return String(data);
+  if (data.message && typeof data.message === 'object') {
+    const msgText = helperContentText(data.message.content ?? data.message.text);
+    if (msgText) return msgText;
+  }
   const candidates = [
     data.output,
     data.aggregatedOutput,
@@ -2459,9 +2911,14 @@ function helperExtractOutputText(data) {
     data.text,
     data.stdout,
     data.stderr,
+    data.error,
   ];
   for (const candidate of candidates) {
     if (typeof candidate === 'string' && candidate) return candidate;
+    if (Array.isArray(candidate)) {
+      const joined = helperContentText(candidate);
+      if (joined) return joined;
+    }
     if (candidate && typeof candidate === 'object') {
       const encoded = helperCloneSafe(candidate);
       if (encoded !== undefined) {
@@ -2481,7 +2938,14 @@ function helperReadUsage(rawUsage) {
   return {
     inputTokens: helperReadInt(rawUsage.inputTokens ?? rawUsage.input_tokens ?? rawUsage.prompt_tokens ?? rawUsage.promptTokens, 0),
     outputTokens: helperReadInt(rawUsage.outputTokens ?? rawUsage.output_tokens ?? rawUsage.completion_tokens ?? rawUsage.completionTokens, 0),
-    cachedInputTokens: helperReadInt(rawUsage.cachedInputTokens ?? rawUsage.cached_input_tokens ?? rawUsage.cache_read_input_tokens, 0),
+    cachedInputTokens: helperReadInt(
+      rawUsage.cachedInputTokens
+      ?? rawUsage.cached_input_tokens
+      ?? rawUsage.cacheReadTokens
+      ?? rawUsage.cache_read_tokens
+      ?? rawUsage.cache_read_input_tokens,
+      0,
+    ),
   };
 }
 
@@ -2577,7 +3041,7 @@ const DEFAULT_CONFIG = {
   executorId: DEFAULT_EXECUTOR_ID,
   permissionPreset: 'danger-full-access',
   reconnectBaseMs: 1000,
-  reconnectMaxMs: 30_000,
+  reconnectMaxMs: 5_000,
   heartbeatMs: 30_000,
   questionPollMs: 1000,
   questionTimeoutMs: 300_000,
@@ -3072,7 +3536,7 @@ export function setPermissionPreset(ctx, session, preset, log) {
   );
 }
 
-function renameSession(ctx, session, title, log) {
+export function renameSession(ctx, session, title, log) {
   const sessionTitle = softService(ctx, 'sessionTitle', log);
   if (typeof sessionTitle?.rename !== 'function') return;
   settle(

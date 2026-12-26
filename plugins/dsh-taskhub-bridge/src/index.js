@@ -15,10 +15,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { createBridgeRuntime, resolveTokenPath } from '../../../packages/taskhub-executor-sdk/src/index.js';
-import { DSHHelperExecutor, createDSHHelperExecutor } from './helper-executor.js';
+import {
+  DSHHelperExecutor,
+  createDSHHelperExecutor,
+  createDSHHelperSessionArchiver,
+} from './helper-executor.js';
 
 export { resolveTokenPath };
-export { DSHHelperExecutor, createDSHHelperExecutor };
+export { DSHHelperExecutor, createDSHHelperExecutor, createDSHHelperSessionArchiver };
 
 /** Plugin id registered in the host. */
 export const name = 'taskhub-bridge';
@@ -38,7 +42,7 @@ const DEFAULT_CONFIG = {
   executorId: DEFAULT_EXECUTOR_ID,
   permissionPreset: 'danger-full-access',
   reconnectBaseMs: 1000,
-  reconnectMaxMs: 30_000,
+  reconnectMaxMs: 5_000,
   heartbeatMs: 30_000,
   questionPollMs: 1000,
   questionTimeoutMs: 300_000,
@@ -533,7 +537,7 @@ export function setPermissionPreset(ctx, session, preset, log) {
   );
 }
 
-function renameSession(ctx, session, title, log) {
+export function renameSession(ctx, session, title, log) {
   const sessionTitle = softService(ctx, 'sessionTitle', log);
   if (typeof sessionTitle?.rename !== 'function') return;
   settle(

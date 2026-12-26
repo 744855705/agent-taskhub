@@ -90,6 +90,7 @@ const TYPES = [
   '  readonly id: string;',
   '  readonly helperSessions: Map<string, unknown>;',
   '  execute(request: unknown, context?: { signal?: AbortSignal; emitEvent?: (event: unknown) => void }): Promise<unknown>;',
+  '  archiveSession(sessionId: string, context?: { runId?: string; kind?: string; status?: string }): Promise<boolean>;',
   '  dispose(): void;',
   '  isHelperSession(sessionId: string): boolean;',
   '  handleApprovalRequest(request: unknown): string | undefined;',
@@ -98,6 +99,9 @@ const TYPES = [
   '',
   '/** Create a DSHHelperExecutor (same as new DSHHelperExecutor(options)). */',
   'export declare function createDSHHelperExecutor(options?: DSHHelperExecutorOptions): DSHHelperExecutor;',
+  '',
+  '/** Create a DeepSeek Harness HelperSessionArchiver (archives completed helper sessions without deleting). */',
+  'export declare function createDSHHelperSessionArchiver(options?: { ctx: BridgeHostContext; log?: DSHHelperExecutorOptions[\'log\'] }): { archive(sessionId: string): Promise<void> };',
   '',
 ].join('\n');
 
@@ -108,6 +112,9 @@ const SDK_EXPORTS = [
   'validateAdapter',
   'createBridgeRuntime',
   'validateHelperExecutor',
+  'validateHelperSessionArchiver',
+  'archiveHelperSession',
+  'formatHelperSessionTitle',
   'buildHelperPrompt',
   'normalizeHelperResult',
   'isSensitivePath',
@@ -179,7 +186,7 @@ function buildBundle() {
   }
   const sdkBodyTrimmed = sdkBody.trim();
   const pluginBody = `${helperWithoutImports.trim()}\n\n${pluginWithoutImports.trim()}`
-    .replace(/^export\s*\{\s*DSHHelperExecutor\s*,\s*createDSHHelperExecutor\s*\}\s*;?\s*$/gm, '')
+    .replace(/^export\s*\{\s*DSHHelperExecutor\s*,\s*createDSHHelperExecutor(?:\s*,\s*createDSHHelperSessionArchiver)?\s*\}\s*;?\s*$/gm, '')
     .trim();
   const lines = [
     '/**',

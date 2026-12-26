@@ -50,7 +50,74 @@ export function validateHelperExecutor(executor) {
   if (executor.dispose !== undefined && typeof executor.dispose !== 'function') {
     throw new TypeError('HelperExecutor.dispose must be a function when provided');
   }
+  if (executor.archiveSession !== undefined && typeof executor.archiveSession !== 'function') {
+    throw new TypeError('HelperExecutor.archiveSession must be a function when provided');
+  }
+  if (executor.sessionArchiver !== undefined) {
+    validateHelperSessionArchiver(executor.sessionArchiver);
+  }
   return executor;
+}
+
+/**
+ * Validate the single HelperSessionArchiver interface implemented by each executor.
+ * Helper sessions are archived (never deleted) on completion so workspaces stay clean
+ * while keeping full auditability in the host's archive list.
+ */
+export function validateHelperSessionArchiver(archiver) {
+  if (!archiver || typeof archiver !== 'object' || Array.isArray(archiver)) {
+    throw new TypeError('HelperSessionArchiver must be an object');
+  }
+  if (typeof archiver.archive !== 'function') {
+    throw new TypeError('HelperSessionArchiver.archive must be a function');
+  }
+  return archiver;
+}
+
+/**
+ * Format a consistent human-readable title for helper sessions before archiving.
+ */
+export function formatHelperSessionTitle(kind, runId) {
+  const normalizedKind = readText(kind).trim().toLowerCase() || 'inspect';
+  const normalizedRunId = readText(runId).trim();
+  return normalizedRunId
+    ? `[Helper:${normalizedKind}] ${normalizedRunId}`
+    : `[Helper:${normalizedKind}]`;
+}
+
+/**
+ * Best-effort archive invocation over the shared HelperSessionArchiver interface.
+ * Never throws and never deletes; failures are logged at debug level only.
+ */
+export async function archiveHelperSession(archiver, sessionId, context = {}, logger = null, timeoutMs = 5000) {
+  const id = readText(sessionId).trim();
+  if (!id || !archiver || typeof archiver.archive !== 'function') return false;
+  let timer = null;
+  try {
+    const task = Promise.resolve().then(() => archiver.archive(id, context));
+    if (timeoutMs > 0) {
+      await Promise.race([
+        task,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`archive timed out after ${timeoutMs}ms`)), timeoutMs);
+          if (typeof timer.unref === 'function') timer.unref();
+        }),
+      ]);
+    } else {
+      await task;
+    }
+    return true;
+  } catch (err) {
+    const msg = err && typeof err === 'object' && typeof err.message === 'string'
+      ? err.message
+      : String(err);
+    if (logger && typeof logger.debug === 'function') {
+      logger.debug(`[taskhub-helper] archive session ${id} skipped (${msg})`);
+    }
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /**
@@ -133,6 +200,7 @@ export function normalizeHelperResult(raw, limits = {}) {
   }
 
   let answer = readText(input.answer ?? input.text);
+  const thinking = readText(input.thinking ?? input.reasoning);
   const trimmedAnswer = answer.replace(/^\s+/, '');
   if (status === 'ok' && (trimmedAnswer.startsWith(HELPER_CLARIFICATION_MARKER) || /(^|\n)\s*NEEDS_CLARIFICATION\b/.test(answer))) {
     status = 'needs_clarification';
@@ -173,6 +241,7 @@ export function normalizeHelperResult(raw, limits = {}) {
   const result = {
     status,
     answer,
+    thinking,
     transcript,
     accessedFiles,
     commands,
@@ -323,6 +392,7 @@ function trimResultToBudget(result, maxTotalBytes) {
       consider(event, 'text', 'transcript');
       consider(event, 'output', 'transcript');
     }
+    consider(result, 'thinking', 'thinking');
     consider(result, 'answer', 'answer');
     if (!best) break;
     const keepBytes = Math.max(0, best.bytes - Math.max(over, Math.ceil(best.bytes / 2)));

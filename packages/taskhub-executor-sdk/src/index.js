@@ -14,13 +14,24 @@ import path from 'node:path';
 
 import {
   MAX_HELPER_CALLBACK_BYTES,
+  archiveHelperSession,
   buildHelperPrompt,
+  formatHelperSessionTitle,
   isSensitivePath,
   normalizeHelperResult,
   validateHelperExecutor,
+  validateHelperSessionArchiver,
 } from './helper.js';
 
-export { buildHelperPrompt, isSensitivePath, normalizeHelperResult, validateHelperExecutor };
+export {
+  archiveHelperSession,
+  buildHelperPrompt,
+  formatHelperSessionTitle,
+  isSensitivePath,
+  normalizeHelperResult,
+  validateHelperExecutor,
+  validateHelperSessionArchiver,
+};
 
 /** Default TaskHub daemon origin. */
 export const DEFAULT_SERVER_URL = 'http://127.0.0.1:7420';
@@ -30,7 +41,7 @@ export const DEFAULT_HEARTBEAT_MS = 30_000;
 
 const DEFAULT_TOKEN_PATH = '~/.taskhub/executor.token';
 const DEFAULT_RECONNECT_BASE_MS = 1000;
-const DEFAULT_RECONNECT_MAX_MS = 30_000;
+const DEFAULT_RECONNECT_MAX_MS = 5_000;
 const DEFAULT_QUESTION_POLL_MS = 1000;
 const DEFAULT_QUESTION_TIMEOUT_MS = 300_000;
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -534,13 +545,19 @@ export function createBridgeRuntime(adapter, config = {}) {
     const result = await request('POST', '/api/v1/executors/register', regPayload);
     if (result.status === 404) return;
     if (result.ok) {
-      lastRegisteredModelsKey = modelsKey;
-      if (models.length === 0 && typeof adapter.listModels === 'function' && !onlyIfChanged) {
-        // Async host providers (e.g. DSH llm adapters) often finish mounting shortly after bridge startup.
-        scheduleDelayedModelSync();
+      if (models.length > 0) {
+        lastRegisteredModelsKey = modelsKey;
+      } else {
+        // Keep lastRegisteredModelsKey cleared while empty so delayed mounts or later heartbeats retry.
+        lastRegisteredModelsKey = null;
+        if (typeof adapter.listModels === 'function' && !onlyIfChanged) {
+          // Async host providers (e.g. DSH llm adapters) often finish mounting shortly after bridge startup.
+          scheduleDelayedModelSync();
+        }
       }
       return;
     }
+    lastRegisteredModelsKey = null;
     if (result.status !== 0) {
       log.debug(`[taskhub-bridge] executor registration failed with status ${result.status}`);
     }
@@ -737,7 +754,7 @@ export function createBridgeRuntime(adapter, config = {}) {
   }
 
   function helperCallbackPayload(result) {
-    return {
+    const payload = {
       status: result.status,
       answer: result.answer,
       transcript: result.transcript.map((event) => {
@@ -791,6 +808,8 @@ export function createBridgeRuntime(adapter, config = {}) {
       error_code: result.errorCode || '',
       error_message: result.errorMessage || '',
     };
+    if (result.thinking) payload.thinking = result.thinking;
+    return payload;
   }
 
   async function postHelperResult(runId, normalized) {
@@ -999,6 +1018,10 @@ export function createBridgeRuntime(adapter, config = {}) {
       }
       established = true;
       log.info('[taskhub-bridge] subscribed to TaskHub launcher stream');
+      // Always force-register after the SSE stream is live so late-starting or restarted TaskHub
+      // servers immediately receive executor capabilities and the full model catalog.
+      lastRegisteredModelsKey = null;
+      await refreshRegistration({ onlyIfChanged: false });
       await hydrateManagedSessions();
       await consumeStream(response.body);
       return established;
@@ -1008,6 +1031,7 @@ export function createBridgeRuntime(adapter, config = {}) {
       }
       return established;
     } finally {
+      lastRegisteredModelsKey = null;
       lifetime.signal.removeEventListener('abort', onLifetimeAbort);
       if (!controller.signal.aborted) controller.abort(new Error('stream closed'));
     }

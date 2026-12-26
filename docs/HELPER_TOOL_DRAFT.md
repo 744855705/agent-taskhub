@@ -1,624 +1,712 @@
-# TaskHub 打杂助手（Helper）设计方案（暂定草案 v2）
+# TaskHub 打杂与测试助手（Helper）完整设计方案
 
-> **状态**：暂定草案，尚未实施；本版整体覆盖此前草案。  
+> **状态**：正式设计方案（整体重写，取代此前草案）  
 > **日期**：2026-12-26  
-> **核心定位**：Helper 是挂在执行器桥接上的**一次性、无会话、类 subagent 的打杂工具**——主模型像调用普通工具一样调用它，它用执行器侧的便宜模型 + 低推理强度在限定范围内查证、汇总；对代码产物只读，自身留痕可写，返回紧凑结果，并把完整过程留痕在工作区 `.tasks/` 下便于复核。  
-> **与正式任务的关系**：完全独立。Helper 不进 DAG、不建 worktree、不走双闸门、不参与看门狗与告警；正式任务仍是“规划 → 派发执行器 → 写代码/测试 → 审批与终验”。
+> **核心定位**：Helper 是挂载在 TaskHub 核心代理（Broker）上的**一次性、无会话、自然语言驱动的通用辅助与测试工具集**。主模型（架构师强模型）按具体功能调用对应的 Helper 工具（`helper_inspect` / `helper_review` / `helper_test` / `helper_triage`），由 TaskHub Core 按独立路由转发给执行器侧的便宜/高速模型（如 Flash 级模型），执行大范围查证、核查、排障或整组回归测试；执行器侧**严格不改源码**，将自然语言结果连同**全部访问过的文件、执行过的测试命令与完整轨迹**一并回传，由 **TaskHub Broker 统一落盘留痕**在工作区 `.tasks/_helper/runs/<run_id>/` 下，仅把紧凑结果返回给主模型。  
+> **与正式任务的关系**：完全独立。Helper 不进 DAG、不建 worktree、不走双闸门、不触发看门狗与任务告警；但可在整组任务合并后承担统一的回归与集成测试，补齐任务组交付前的最后一块测试拼图。
 
 ---
 
-## 1. 核心决策摘要
+## 1. 设计目标与核心原则
 
-1. **便宜模型属于执行器侧**：模型凭据、调用能力、运行环境全部由执行器桥接（DSH / Codex / 其它）提供；TaskHub 核心不保存模型 API Key，不直连模型服务。
-2. **对主模型就是工具**：通过 MCP 工具 `helper_run`（以及无 MCP 时的 `taskhub helper run` CLI）暴露；主模型只得到一次工具调用和一份紧凑结构化结果。
-3. **只读代码，但会写自己的留痕**：Helper 对目标仓库、代码和 worktree **只读**；但它必须在工作区 `.tasks/_helper/runs/<run_id>/` 下生成自己的请求快照、运行记录、证据、原始输出和结果文件，用于复核。
-4. **留痕与任务文件同放工作区 `.tasks/`**：不是全局目录；与现有 `INDEX.md`、任务组目录、`TASK.md`、验收脚本同属 `.tasks/`。整个 `.tasks/` 目录由 `.gitignore` 忽略，**所有任务相关文件与 Helper 留痕都绝不进入 Git**。
-5. **路由完全独立**：Helper 使用用户显式选定的一组 `执行器 → 模型 → 推理强度` 三元组，单独保存；与任务组/任务级的执行三元组互不引用、互不影响。
-6. **不需要申请授权，不等待审批**：安全靠“能力本身就只读”——不提供写文件、提交、任意命令、TaskHub 写接口能力；不持有 `architect_token`；没有审批状态机、没有等待回执。
-7. **像 subagent 一样直接调用、直接返回**：一次请求一个临时运行实例（EphemeralRunner），执行完即销毁；需求不明确时只返回 `needs_clarification` 和一个问题，由主模型决定重调、转问用户或自己读，不挂起等待。
-8. **结果只是证据，不是裁决**：计划审批、终验通过/打回、升级人工等决定仍由主模型做出；Helper 输出属于未验证输入，必须带证据索引，主模型保留抽查与独立核验义务。
-9. **轻量、快捷、可退化**：执行器侧只增加一个可选的 `helper` 处理器与一次性 Runner；未配置、离线、繁忙或超时都快速返回结构化错误，主模型可直接回退到自己读取，不影响正式任务。
+### 1.1 要解决的核心问题
 
----
+在 TaskHub 的架构师工作流中，存在大量同时满足以下三点的任务：
+1. **需要一定大语言模型语义能力**：纯正则或静态脚本无法胜任，需要理解代码上下文、跨语言对齐、读懂需求与报错日志；
+2. **高度消耗 Token**：需要读取几十个文件、翻阅长测试日志、追溯历史提交或反复试探定位；
+3. **过程会严重污染主模型上下文**：搜索死胡同、过时的历史代码、大量“排查后确认无问题”的噪声留在强模型窗口里，既浪费额度又拉低强模型的注意力与推理质量。
 
-## 2. 背景与目标
+Helper 的目标就是把这类工作整体剥离到执行器侧的独立临时运行中：主模型只消耗一次工具调用的极小上下文，拿到可核验的自然语言结论，完整证据全部落盘备查。
 
-当前架构师主模型（强模型）在拆包调研、计划审批、终验取证、执行器问答等环节中，需要读取大量仓库文件、diff、日志与报告。这些工作占用昂贵模型上下文与额度，但大多属于检索、定位、提取、比对与汇总，不需要强推理。
-
-本方案引入 Helper 工具，把这类“打杂”工作交给执行器侧的便宜模型完成：
-
-- 减少主模型上下文占用与 Token 消耗；
-- 提高取证和复核工作的规范性与可追溯性；
-- 保持与正式任务执行、审批、worktree 隔离完全解耦；
-- 在质量上通过“证据索引 + 受控只读工具 + 落盘留痕 + 主模型裁决”兜底，不以牺牲输出质量换省钱。
-
-### 2.1 设计来源与取舍
-
-本方案参考了开源项目 `dsh-agy-bridge` 的若干设计理念（只取设计，不抄代码，实现形态不同）：
-
-- **吸收**：工具代理桥接模式、独立路由三元组、只读小工具集（批搜索/大纲/行切片/只读 git）、读取护栏、稀疏回传与输出落盘、证据/快照化、结构化错误与降级、轻量运行记录、澄清作为返回值。
-- **不吸收**：完整双端宿主会话管理、ACP/CLI 双驱动、DAG/分块/worktree/验收状态机、JobRuntime/等待回执、审批授权与权限档位、对话库、UI 面板、SQLite 账本、前后置 hooks、配额自动降档、自动 LLM 路由等重机制。
-
-> 详细对照与提炼见 [dsh-agy-bridge 参考研究](./dsh-agy-bridge/README.md)。
-
----
-
-## 3. 核心设计原则
+### 1.2 核心设计原则
 
 | 原则 | 具体要求 |
 |---|---|
-| 执行器侧只提供能力，不承载状态 | 执行器桥接只增加 `helper` handler 与一次性 Runner；不建独立服务、不建独立数据库、不保存会话历史、不持有任务状态 |
-| 类 subagent 语义 | 主模型发起一次调用 → 限域只读取证 → 返回紧凑结果 → 实例销毁；不形成多轮自主对话 |
-| 代码只读、留痕可写 | 不能修改源码/worktree/任务包；只允许写 `<repo_path>/.tasks/_helper/runs/<run_id>/` 下的自身文件 |
-| 无审批、无等待 | 不弹授权、不走 `ask/approve`、不需要用户等待；能力层移除写权限，越界直接拒绝并返回错误 |
-| 路由与任务路由隔离 | Helper 三元组单独存储与校验，不读写 `groups.default_*` / `tasks.target_*`，不触发任务的选型门禁 |
-| 无静默默认 | 未配置 Helper 路由时返回 `helper_not_configured` 与候选，不自动挑模型、不静默降级/切换模型 |
-| 结果必须可追溯 | 每条发现带 `path:line` 或原始工具输出引用；能附内容哈希与候选快照；原始轨迹与结果落盘 |
-| 证据不等于结论 | 主模型保留审批/终验/升级的最终裁决；确定性检查优先，Helper 只做检索、提取、汇总与定位 |
-| 任务文件绝不入 Git | `.tasks/` 整目录忽略；Helper 留痕在 `.tasks/_helper/`，不 `git add`、不强加、不提交 |
-| 快速失败与退化 | 任何不可用/超时/预算耗尽快速返回结构化错误；主模型退回自己读，流程不阻塞 |
+| **TaskHub Core 唯一中心转发** | 执行器只通过 TaskHub 注册与发现，且桥接本身是单向外连客户端（不监听端口）。所有 Helper 调用必须经 TaskHub Core 校验路由、转发 SSE、接回收口与落盘。 |
+| **执行器零写权限，Broker 统一落盘** | 执行器侧对仓库源码、worktree、任务包与留痕目录一律不写；执行器把回答、完整轨迹、所有访问过的文件及命令输出回传给 Broker，由 Broker 统一写入 `<repo_path>/.tasks/_helper/runs/<run_id>/`。天然兼容本机与未来远程执行器。 |
+| **接口抽象 + 多执行器实现** | 在 `taskhub-executor-sdk` 中抽象独立的 `HelperExecutor` 接口并固化契约与运行时校验；DSH 与 Codex 两个桥接各自提供独立实现类，复用各自原生 Agent 与只读沙箱能力，不在桥接层重复造推理循环轮子。 |
+| **自然语言为主，上层按功能细分、下层统一执行** | 对主模型暴露按功能抽象的 4 个核心工具（查证 / 核查 / 回归测试 / 排障复现）+ 1 个配置工具，参数通用、自然语言驱动；底层统一收口到同一个 `HelperBroker` 与 `HelperExecutor` 接口，仅区分 `readonly` / `test` 两种执行权限，避免重复实现。 |
+| **路由完全独立，无静默切换** | Helper 使用用户显式选定的独立三元组（执行器 → 模型 → 推理强度），按 `architect_id` 隔离存储；与任务组/任务级路由互不读写、互不影响；离线或不可用时快速报错，不静默降级或替换模型。 |
+| **只读/只测不改，免审批流** | 依靠能力层与沙箱层禁止修改源码、禁止弹窗审批/提问；`test` 模式允许运行测试命令，但 Broker 在执行前后校验 `git status`，发现工作区被污染立即上报 `workspace_mutated`。 |
+| **结果是证据，裁决归主模型** | Helper 只产出查证结论、测试报告与复现定位，不持有 `architect_token`，不调用 TaskHub 写接口，不做审批/终验/修复拍板。 |
+| **留痕绝不入 Git** | 留痕统一落在 `<repo_path>/.tasks/_helper/`，受 `.gitignore` 中的 `.tasks/` 保护；严禁进入版本库。 |
+| **快速失败与优雅退化** | 认领超时、离线、繁忙、超时或内部错误均快速返回结构化错误，并向执行器下发抢占式取消，不影响任何正式任务状态。 |
 
 ---
 
-## 4. 总体架构
+## 2. 功能工具抽象与双层权限模型
 
-实线表示调用/数据流；`【新】` 表示拟新增部分，其余为现有 TaskHub 能力。
+为了让主模型在调用时意图清晰、减少误用，同时保持执行器侧实现高度精简，Helper 采用**“上层按功能抽象（4 个业务工具 + 1 个配置工具），下层按执行权限收口（2 种 `exec_mode`）”**的两层设计：
+
+### 2.1 对外抽象的 4 个核心功能工具
+
+| 工具名（MCP / CLI） | 功能定位 | 底层执行权限 (`exec_mode`) | 典型适用场景 | 默认超时 / 上限 |
+|---|---|---|---|---|
+| **`helper_inspect`**<br/>`taskhub helper inspect` | **代码调研与事实查证** | `readonly` | 拆包前大范围代码摸底、变更影响面/波及范围排查、Git 历史考古溯源、第三方库/底层协议源码查证、执行器提问的文档与代码查证 | 600s / 600s |
+| **`helper_review`**<br/>`taskhub helper review` | **对照核查与专项体检** | `readonly` | 大 Diff / 多文件终验前对照 `TASK.md` & `delivery_report.md` 核对、长计划存在性与越界初筛、跨端一致性与文档漂移巡检、并行合并冲突意图梳理、专项代码体检初筛（资源泄漏/错误吞咽/安全边界/死代码）、整组变更摘要草稿 | 600s / 600s |
+| **`helper_test`**<br/>`taskhub helper test` | **整组回归与集成测试** | `test` | **整组任务合并到集成枝后的统一回归测试与需求级集成测试**、多场景边界黑盒实测、全量单测与集成测试执行汇总 | 600s / 600s |
+| **`helper_triage`**<br/>`taskhub helper triage` | **排障定位与复现试错** | `test`（默认）或 `readonly`（`allow_repro=false`） | 几千行测试/编译报错日志的根因提炼、`session_stalled` 现场收集、偶发 Bug 的死胡同猜想验证与最小复现步骤提取 | 600s / 600s |
+
+另配一个路由管理工具：**`helper_configure`**（`taskhub helper configure` / `route`），负责查询与配置当前架构师的独立 Helper 三元组。
+
+> **为什么这样分层？**
+> - **对主模型友好**：每个工具自带明确的功能边界、贴合场景的可选线索参数（如 `review` 的 `base_ref`/`spec_paths`、`test` 的 `test_commands`、`triage` 的 `log_paths`/`allow_repro`）以及定制化的系统提示词纪律，主模型一眼就知道该调哪个；
+> - **对执行器实现友好**：DSH 和 Codex 实现类**不需要为 4 个工具写 4 套逻辑**，底层统一只认一个 `HelperExecutor.execute(request, context)`，仅依据 `request.execMode`（`readonly` / `test`）施加沙箱与拦截策略。
+
+### 2.2 下层两种执行权限模型（`exec_mode`）
+
+| 维度 | `readonly`（严格只读） | `test`（只测不改） |
+|---|---|---|
+| **对应上层工具** | `helper_inspect`、`helper_review`、`helper_triage(allow_repro=false)` | `helper_test`、`helper_triage(allow_repro=true)` |
+| **仓库源码权限** | 严格只读 | **依然禁止修改源码**（只测不改，测出问题只报复现与定位） |
+| **命令执行权限** | 禁止变更/执行类命令（仅允许只读文件/搜索/只读 git 查询） | 允许运行测试、构建、验收脚本与诊断/复现命令（如 `go test`、`npm test`、CLI/API 实测） |
+| **执行器沙箱映射** | Codex：`sandbox: 'read-only'`, `approvalPolicy: 'never'`（提示词+规则禁执行测试命令）；DSH：只读权限 preset + 钩子拒绝写与执行工具 | Codex：`sandbox: 'read-only'`, `approvalPolicy: 'never'`（允许跑只读/临时目录测试与诊断命令）；DSH：允许读工具与命令执行，钩子拦截所有文件写/编辑工具 |
+| **工作区防污染保障** | Broker 采样执行前 git 快照 | Broker 在执行**前后**各采一次 `git status` + `HEAD` + `dirty_hash`；若测试意外修改源码或残留未跟踪文件，标记 `workspace_mutated: true` 并记录 diff |
+| **核心留痕产物** | `result.md`、`thinking.md`（如有思考过程，单独留档不进主模型上下文）、`transcript.jsonl`、`accessed_files.json`、`raw/` | 在上述基础上额外包含 `commands.json`（每条执行命令、退出码、耗时、完整 stdout/stderr） |
+
+---
+
+## 3. 分工边界与适用场景体系
+
+判定一件工作是否应交给 Helper，遵循统一总原则：
+
+> **「需要语义理解、很吃 Token、过程留在上下文里会污染主模型注意力，且结论可被引用核验」的工作交给 Helper；「需求拆解、写契约、做架构权衡、下最终裁决」必须由强模型亲自做；「确定性命令毫秒级零误差出结果」的直接跑脚本，谁都不用模型。**
+
+### 3.1 主力委派场景（按对应工具归类）
+
+1. **整组任务合并后的统一回归与集成测试（`helper_test`）**
+   - **定位**：补齐 TaskHub 当前“单任务各自验收合并后，缺少面向整个任务组需求的统一测试”的流程缺口。
+   - **做法**：整组任务全部 `done` 并合并到集成枝 `taskhub/<GroupID>` 后，主模型把整个任务组的需求（`DESIGN.md` / `MANIFEST.md`）与集成枝工作区交给 `helper_test`，由 Flash 模型跑全量单测、按需求逐项做集成/边界/黑盒实测，并检查既有功能的回归面。
+   - **输出**：全绿则给出完整测试命令、退出码与需求覆盖清单供主模型复核交付；测出问题则给出最小复现步骤、报错日志与定位到的 `path:line`，由主模型拍板补修。
+2. **拆包前的大范围代码摸底（`helper_inspect`）**
+   - 摸清某需求涉及的所有入口、调用链、数据结构、现有测试位置、配置项与相似模块范例，输出带 `path:line` 的事实简报。
+3. **变更影响面 / 波及范围排查（`helper_inspect`）**
+   - 修改公共函数签名、JSON 协议字段、数据库列、错误码或配置项前，穿透全仓（含多语言桥接、测试与文档）做去噪后的真实调用方排查，过滤同名巧合与注释噪声。
+4. **Git 历史考古与回归溯源（`helper_inspect`）**
+   - 连续追踪 `git log` / `git blame` / 多个历史 commit diff，搞清某段遗留逻辑的来龙去脉或某次回归的引入提交，避免过时旧代码污染主模型对现行代码的记忆。
+5. **第三方库 / 底层协议 / 陌生模块源码查证（`helper_inspect`）**
+   - 钻入依赖源码、SDK 或大篇幅文档中核实确切 API 签名、事件格式与边界行为，只带回准确结论与出处。
+6. **执行器提问的文档与代码查证（`helper_inspect`）**
+   - 收到 `executor_question` 时，快速在 `DESIGN.md`、`TASK.md` 与源码中定位相关条款与现状代码，方便主模型直接拍板答复。
+7. **大 Diff / 多文件终验前的事实核对（`helper_review`）**
+   - 当子任务改动面较大时，传入 `spec_paths`（`TASK.md`、`delivery_report.md`）与 `base_ref`，逐条核实代码 diff：报告声称的改动是否全部落位、有无遗漏边界、有无顺手改动无关代码。
+8. **跨层 / 跨端一致性与文档漂移巡检（`helper_review`）**
+   - 核对 Go Core、JS SDK、DSH 桥、Codex 桥、Web UI、Skill 与 README 之间的字段名、错误码、配置项与行为描述是否一致，输出漂移清单。
+9. **并行合并冲突 / 语义冲突的上下文梳理（`helper_review`）**
+   - 同时读取 `base` / `ours` / `theirs` 与相关子任务 `TASK.md`，梳理各方意图与真实冲突点，辅助强模型做合并决策。
+10. **专项代码体检初筛、长计划初筛与整组变更摘要草稿（`helper_review`）**
+    - 按明确维度通扫模块或改动（资源/连接/timer 泄漏、错误吞咽、路径穿越、硬编码敏感路径、死代码与废弃兼容分支）；`pending_approval` 时核对长计划中提到的文件路径与符号是否存在或越界；整组完成后汇总面向用户的变更说明草稿。
+11. **排障前期的死胡同试错、长日志分析与复现缩小范围（`helper_triage`）**
+    - 针对偶发 Bug、几千行测试/编译失败日志或 `session_stalled` 现场，把“验证猜想 → 排除 → 换方向”的试错过程和海量日志全部消化在 Helper 临时会话里，只带回最小复现路径与缩小后的嫌疑范围。
+
+### 3.2 坚决不交给 Helper（必须由强模型亲自完成）
+
+- 需求拆解、架构设计、模块边界划分与 DAG 依赖规划；
+- 撰写 `DESIGN.md`、`MANIFEST.md`、`TASK.md` 与验收裁判脚本；
+- 双闸门最终裁决（`approve` / `reject` / `verify_pass` / `rework` / `escalate`）及公共 API、并发状态机、权限安全、数据迁移的关键代码复核；
+- 需求与代码现状冲突、规格存在歧义时的业务与架构权衡。
+
+### 3.3 不使用任何模型（直接确定性命令）
+
+- 护栏文件是否被改动（`git diff --name-only`）；
+- 变更文件清单、增删行数、`HEAD` 与 `dirty` 状态（由 Broker 或主模型直接执行 git 命令获取）；
+- 已知单条命令的退出码检查。
+
+### 3.4 性价比不划算不触发
+
+- 改动仅涉及 1~2 个小文件、几十行 diff，或主模型当前上下文已包含所需信息时，直接由主模型处理，避免多一次往返延迟与转述损耗。
+
+---
+
+## 4. 总体架构与桥接交互协议
+
+### 4.1 系统拓扑
 
 ```mermaid
 flowchart TB
-  subgraph HOST["架构师宿主（现有）"]
+  subgraph HOST["架构师宿主"]
     U["用户"]
-    AG["架构师主模型：Antigravity / Claude Code / Codex / DSH"]
-    MC["宿主 MCP Client"]
-    U --> AG
-    AG --> MC
+    AG["架构师主模型（强模型）"]
+    MC["MCP Client / CLI"]
+    U --> AG --> MC
   end
 
-  subgraph CORE["TaskHub 核心进程 taskhub serve（127.0.0.1:7420）"]
-    MCP["MCP / CLI 入口（拟新增 helper_run 工具）"]
-    BROKER["新：Helper Broker（core/internal/helper）：选路 / 校验 / 预算 / 超时 / 回调等待"]
-    TASK["现有任务引擎：DAG / 双闸门 / dispatch / watchdog / gitwt"]
-    REG["现有执行器注册表：executors / capabilities / models[] / reasoning_efforts[]"]
-    API["HTTP API + SSE + Web 控制台"]
-    DB[("全局 SQLite：~/.taskhub/taskhub.db：现有表 + 新 helper_routes / helper_runs（只存元数据与相对 artifact_dir）")]
-    WEB["新（可选）：Web 复核页：按 repo_path + artifact_rel_dir 展示留痕"]
+  subgraph CORE["TaskHub Core（taskhub serve，127.0.0.1:7420）"]
+    MCP["MCP 工具：helper_inspect / helper_review<br/>helper_test / helper_triage / helper_configure<br/>+ CLI taskhub helper ..."]
+    HTTP["HTTP API：/api/v1/helper/*"]
+    BROKER["Helper Broker（core/internal/helper）<br/>路由校验 / 并发控制 / 同步等待 / 认领超时 / 取消联动"]
+    GIT["GitSnapshotter<br/>执行前后 HEAD + git status 校验"]
+    WRITER["ArtifactWriter<br/>统一落盘 .tasks/_helper/runs/run_id/"]
+    REG["ExecutorRegistry（现有）<br/>在线执行器 / capabilities.helper / models[]"]
+    LR["LauncherRouter（现有定向 SSE）<br/>launcher:executor_id"]
+    DB[("SQLite：~/.taskhub/taskhub.db<br/>新增 helper_routes / helper_runs")]
+    WEB["Web 控制台<br/>Helper 路由配置 + 运行记录与全量留痕复核页"]
   end
 
-  subgraph EXEC["执行器桥接进程（现有桥接 + 轻量扩展）"]
-    BR["dsh-taskhub-bridge / codex-taskhub-bridge / taskhub-executor-sdk"]
-    H["新：可选 helper handler（capabilities.helper = true）"]
-    RUN["新：临时 EphemeralRunner：一次调用一个，无会话、无任务状态"]
-    MODEL["便宜模型 + 低推理强度（严格按 helper_route 三元组）"]
-    TOOLS["新：固定只读工具集：batch_search / outline / read_range / git_read / log_slice"]
-    GUARD["只读护栏：根目录 realpath 限域 / 敏感路径拒绝 / 读取与输出上限 / 轮数与超时上限"]
-    EXIST["现有正式任务通道：launch_session / wake_session / claim / 双闸门 / 终验"]
+  subgraph BRIDGE["执行器桥接（单向外连，不监听端口）"]
+    SDK["taskhub-executor-sdk<br/>SSE 接收 helper_request / helper_cancel<br/>独立并发池 / claim 抢占 / result 全量回传"]
+    IFACE["抽象接口：HelperExecutor"]
+    DSH["实现 1：DSHHelperExecutor<br/>（dsh-taskhub-bridge）"]
+    CODEX["实现 2：CodexHelperExecutor<br/>（codex-taskhub-bridge）"]
   end
 
-  subgraph WS["工作区（每个仓库独立）"]
-    RR["目标仓库 / 指定 worktree（Helper 只读）"]
-    RW["正式任务 worktree / 集成枝 taskhub/GroupID（仅正式执行器写）"]
-    TASKDIR[".tasks/：任务文件根目录，整体被 .gitignore 忽略"]
-    TASKS[".tasks/ 现有任务文件：INDEX.md / 任务组目录 / TASK.md / 验收脚本 / 报告"]
-    RUNS[".tasks/_helper/runs/run_id/：Helper 唯一可写留痕区"]
-    GI["仓库 .gitignore：.tasks/（禁止 force-add）"]
+  subgraph WS["目标工作区（每仓库独立）"]
+    CODE["仓库源码 / 指定 worktree<br/>（执行器只读，不改源码）"]
+    ART[".tasks/_helper/runs/run_id/<br/>（仅 Broker 写入，受 .gitignore 忽略）"]
   end
 
-  MC -->|"1 工具调用 helper_run"| MCP
-  MCP -->|"2 校验路由、创建 run_id"| BROKER
-  REG -->|"在线执行器 / helper 能力 / 模型目录 / 推理档位"| BROKER
-  REG -->|"沿用同一注册表"| TASK
-  BROKER -->|"读写 helper_routes / helper_runs（存 repo_path + 相对 artifact_rel_dir）"| DB
-  BROKER -->|"3 经 SSE 发送 helper_request 事件"| API
-  API -->|"helper_request：run_id / repo_path / scope / brief / checklist / route / 预算 / 留痕相对路径"| BR
-  BR --> H
-  H --> RUN
-  RUN --> MODEL
-  MODEL <-->|"4 短循环按需调用"| TOOLS
-  TOOLS --> GUARD
-  GUARD -->|"5 只读搜索 / 读切片 / 只读 git / 日志片段"| RR
-  RUN -->|"6 写留痕：request / run / transcript / evidence / raw / result / scratch"| RUNS
-  BR -->|"7 POST /api/v1/helper/runs/run_id/result"| BROKER
-  BROKER -->|"8 更新 helper_runs：状态 / 用量 / 错误 / escalate / artifact_rel_dir"| DB
-  BROKER -->|"9 工具返回紧凑结果 / needs_clarification / 错误"| MCP
-  MCP --> MC
-  AG -->|"10 主模型自行决定：继续规划 / 审批 / 终验 / 重调 / 自己读"| TASK
-  TASK -->|"现有正式派发（独立三元组）"| EXIST
-  EXIST -->|"写代码 / 跑测试 / 提交"| RW
-  TASKDIR --- TASKS
-  TASKDIR --- RUNS
-  GI -.->|"忽略整个 .tasks/，任务文件与 Helper 留痕都不进入 Git"| TASKDIR
+  MC -->|"POST /api/v1/helper/runs（同步等待）"| MCP
+  MCP --> HTTP --> BROKER
+  BROKER --> REG
+  BROKER --> DB
+  BROKER --> GIT
+  GIT -->|"执行前后 git status"| CODE
+  BROKER -->|"SSE: helper_request / helper_cancel"| LR
+  LR --> SDK
+  SDK -->|"POST /claim & POST /result"| HTTP
+  SDK --> IFACE
+  IFACE --> DSH
+  IFACE --> CODEX
+  DSH -->|"只读 / 跑测试（不改码）"| CODE
+  CODEX -->|"read-only 沙箱（不改码）"| CODE
+  BROKER --> WRITER
+  WRITER -->|"写全量留痕与访问文件快照"| ART
   DB --- WEB
-  RUNS -.->|"只读展示"| WEB
+  ART -.->|"只读展示"| WEB
 ```
 
-### 4.1 一次调用的数据流
+### 4.2 一次完整调用的时序（同步转异步 + 认领抢占 + 取消联动）
 
 ```mermaid
 sequenceDiagram
   participant M as 架构师主模型
-  participant T as TaskHub Helper Broker
-  participant D as taskhub.db
-  participant F as 工作区 .tasks/_helper/runs/run_id/
-  participant B as 执行器桥接
-  participant R as 临时 Helper 子运行
-  participant E as 便宜模型
-  participant S as 仓库 / worktree（只读）
+  participant B as TaskHub Helper Broker
+  participant D as SQLite (taskhub.db)
+  participant W as 工作区 (.tasks/_helper/)
+  participant S as taskhub-executor-sdk
+  participant E as HelperExecutor (DSH / Codex)
 
-  M->>T: helper_run(brief, scope, checklist, budget)
-  T->>D: 读 helper_routes 校验三元组；写 helper_runs(status=running)
-  T->>F: 创建 run 目录
-  T->>B: SSE helper_request(run_id, scope, brief, checklist, route, budget, artifact_rel_dir)
-  B->>R: 启动一次性 EphemeralRunner
-  R->>F: 写 request.json / run.json
-  R->>E: 发起短循环（便宜模型 + 低推理强度）
-  E->>R: 判断需要取证
-  R->>S: batch_search / outline / read_range / git_read / log_slice
-  S-->>R: 文件片段 / 命中位置 / 只读 git 信息
-  R-->>E: 压缩后的工具结果
-  E-->>R: findings + 证据 / 或一个澄清问题
-  R->>F: 写 transcript.jsonl / evidence.json / raw/* / result.json
-  R-->>B: 紧凑 result
-  B->>T: POST /api/v1/helper/runs/run_id/result
-  T->>D: 更新 helper_runs：状态 / 用量 / 错误 / artifact_rel_dir
-  T-->>M: 工具返回紧凑结果（主模型上下文只增加这一小段）
-  alt status = ok
-    M->>M: 结合证据继续规划 / 审批 / 终验
-  else status = needs_clarification
-    M->>M: 改写 brief 重调 / 转问用户 / 自己读
-  else error / timeout / busy
-    M->>M: 直接降级为自己读取，不影响正式任务
+  M->>B: helper_inspect / review / test / triage (prompt, repo_path, ...)
+  B->>D: 校验 helper_routes + ExecutorRegistry（在线/能力/模型）
+  B->>B: 校验 repo_path 合法性 + 并发槽位 + 采样 pre-snapshot (git HEAD/status)
+  B->>D: 写入 helper_runs(status=pending_claim)
+  B->>B: 注册内存 waiter[run_id]
+  B->>S: SSE helper_request(run_id, kind, exec_mode, prompt, repo_path, route, timeout_ms)
+
+  alt 5 秒内有实例认领
+    S->>B: POST /api/v1/helper/runs/{run_id}/claim (instance_id)
+    B->>D: 原子更新 status=running, claimed_by=instance_id (其余实例拿 409 跳过)
+    B-->>S: 200 OK
+    S->>E: execute(request, { signal, emitEvent })
+    E-->>S: HelperExecutionResult(answer, transcript, accessedFiles, commands, usage)
+    S->>B: POST /api/v1/helper/runs/{run_id}/result (全量结果与轨迹)
+    B->>B: 采样 post-snapshot 校验是否 workspace_mutated
+    B->>W: ArtifactWriter 统一落盘 request/run/result/transcript/accessed_files/commands/raw/
+    B->>D: 更新 helper_runs(status, usage, elapsed_ms, artifact_rel_dir, workspace_mutated)
+    B-->>S: 200 OK
+    B-->>M: 返回紧凑结果（answer + artifact_rel_dir + 访问文件/命令摘要 + snapshot + usage）
+  else 5 秒内无人认领（SSE 断连/执行器假死）
+    B->>D: 更新 status=error, error_code=helper_executor_unreachable
+    B-->>M: 立即快速失败，不白等 60-180s
+  else 调用方取消或运行超时
+    B->>S: SSE helper_cancel(run_id)（抢占帧，不排队）
+    S->>E: abort signal -> 立即中止底层推理/测试进程并清理会话
+    B->>W: 落盘已收到的错误/超时元信息
+    B->>D: 更新 status=timeout/cancelled
+    B-->>M: 返回结构化 timeout/cancelled 错误
   end
 ```
 
+### 4.3 关键通信可靠性设计
+
+1. **认领机制（`claim` + 5s `claim_timeout`）**：
+   - 解决同一 `executor_id` 连接多实例时的重复执行问题（先 `claim` 成功者执行，其余收 `409 Conflict` 静默跳过）；
+   - 解决 SSE 帧在重连窗口丢失或桥接进程卡死时的“长时间黑洞等待”：5 秒无人认领即刻返回 `helper_executor_unreachable`。
+2. **独立并发池，绝不阻塞正式任务**：
+   - 在 `taskhub-executor-sdk` 中，`helper_request` 不进入 `launch_session` / `wake_session` 的串行 `queue`，而是进入独立的并发池（默认 `helperMaxConcurrency = 3`，可配置）；
+   - 若执行器并发池已满，桥接在 `claim` 前或收到帧后直接回传 `helper_busy`（同时 Broker 侧也会维护每执行器的并发上限双重保护）。
+3. **抢占式取消（`helper_cancel`）**：
+   - 与 `cancel_session` 一样，`helper_cancel` 帧在 SDK 收到时直接抢占执行，触发对应 `run_id` 的 `AbortController`，确保 MCP 客户端取消或 Broker 超时后，执行器侧不会残留后台推理或测试进程。
+4. **全量回传与体积保护**：
+   - `POST /api/v1/helper/runs/{run_id}/result` 请求体设置明确上限（默认 16 MB）；
+   - 单次工具输出或单文件快照超过单条阈值（默认 256 KB）时，在 SDK 侧保留头尾片段并标注 `truncated: true` 与 `original_bytes`，避免超大测试日志撑爆 HTTP 回调。
+
 ---
 
-## 5. 路由与配置
+## 5. 接口抽象规范（Interface + 多实现）
 
-### 5.1 两条独立路由
+### 5.1 JS/SDK 侧：`HelperExecutor` 独立接口（`packages/taskhub-executor-sdk`）
 
-| 对比项 | 正式任务路由 | Helper 打杂路由 |
-|---|---|---|
-| 字段 | `executor_id + model_id + provider + reasoning_effort` | 相同的三元组结构 |
-| 选择入口 | `start-group` / `dispatch` 前三步强制选择 | 首次使用 Helper（或主动修改）时的三步选择 |
-| 存储 | `groups.default_*` / `tasks.target_*` | 独立表 `helper_routes`（按 `architect_id` 保存） |
-| 校验 | `start-group` / `dispatch` 校验执行三元组 | 仅 `helper_run` 校验 `helper_routes` |
-| 生效范围 | 任务组/任务派发、worktree、正式执行器会话 | 仅 Helper 调用 |
-| 生命周期 | 持久任务，有状态机/审批/看门狗 | 一次性临时运行，用完销毁 |
-| 修改影响 | 不影响 Helper | 不影响任何任务组和正在运行的任务 |
+在 `packages/taskhub-executor-sdk/src/helper.js`（并在 `index.js` 导出、`index.d.ts` 声明完整类型）定义独立的 `HelperExecutor` 接口与运行时校验函数 `validateHelperExecutor(executor)`：
 
-### 5.2 Helper 路由的三步选择
+```ts
+export type HelperKind = 'inspect' | 'review' | 'test' | 'triage';
+export type HelperExecMode = 'readonly' | 'test';
 
-1. 调用 `taskhub list-executors --online`，**只筛选声明 `capabilities.helper == true` 的在线执行器**；
-2. 弹三个独立问题框，依次让用户选定：执行器 → 该执行器上报的模型 → 该模型支持的推理强度（无档位时显式确认 `default`）；
-3. 调用拟新增配置入口（如 `taskhub helper configure --executor <id> --model <id> [--provider <p>] --effort <level>`，需携带 `--architect` 或 `TASKHUB_ARCHITECT_ID`），写入 `helper_routes`。
+export interface HelperRequest {
+  runId: string;
+  kind: HelperKind;             // 功能类型：决定提示词模板与留痕分类
+  execMode: HelperExecMode;     // 执行权限：readonly | test（执行器只按此施加沙箱/拦截）
+  prompt: string;               // Broker 已按 kind 组装好场景上下文的最终自然语言任务说明
+  repoPath: string;
+  worktreePath?: string;
+  contextPaths?: string[];
+  model: string;
+  modelProvider?: string;
+  reasoningEffort?: string;
+  timeoutMs: number;
+}
 
-规则：
+export interface HelperExecutionContext {
+  signal: AbortSignal;
+  /** 可选：实时上报过程事件，供 SDK 调试日志或流式采集使用 */
+  emitEvent?: (event: HelperTranscriptEvent) => void;
+}
 
-- 未配置时 `helper_run` 返回 `helper_not_configured`，并可附上当前在线且支持 Helper 的执行器/模型候选；主模型需询问用户选择，禁止自行挑选；
-- 已配置但执行器离线、模型下线或档位不可用：返回明确错误，**不自动切换模型/档位**；
-- 用户修改 Helper 路由只影响之后的 Helper 调用；
-- 正式任务的选型三步框不展示、不修改 Helper 路由；Helper 的选型也不影响任务组配置。
+export interface HelperAccessedFile {
+  path: string;                 // 相对路径或规范化路径
+  root: 'repo' | 'worktree' | 'external';
+  operation: 'read' | 'search' | 'git' | 'stat' | 'list';
+  lineStart?: number;
+  lineEnd?: number;
+  query?: string;               // 搜索关键词/glob（operation=search 时）
+  contentHash?: string;         // 读取内容的 sha256（可用时）
+  excerpt?: string;             // 内容快照（超长时头尾截断）
+  truncated?: boolean;
+  originalBytes?: number;
+  rawId?: string;               // 关联到 raw[] 中的完整原始输出 ID
+}
 
-### 5.3 执行器能力声明
+export interface HelperCommandRecord {
+  command: string;
+  cwd?: string;
+  exitCode?: number | null;
+  durationMs?: number;
+  stdout?: string;
+  stderr?: string;
+  truncated?: boolean;
+  rawId?: string;
+}
 
-在现有 `ExecutorCapabilities` 之外增加一个可选布尔能力标志（具体协议字段待实现时定名，语义固定）：
+export interface HelperTranscriptEvent {
+  seq: number;
+  timestamp: string;
+  type: 'system' | 'assistant' | 'tool_call' | 'tool_result' | 'error';
+  toolName?: string;
+  input?: unknown;
+  output?: string;
+  text?: string;
+}
 
-```json
-{
-  "auto_session": true,
-  "steer": true,
-  "interrupt": true,
-  "question_modal": false,
-  "helper": true
+export interface HelperRawArtifact {
+  id: string;                   // 如 "raw-001"
+  kind: 'file' | 'search' | 'git' | 'command' | 'other';
+  label: string;                // 文件路径或命令摘要
+  content: string;
+  truncated?: boolean;
+  originalBytes?: number;
+}
+
+export interface HelperUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedInputTokens?: number;
+}
+
+export interface HelperExecutionResult {
+  status: 'ok' | 'needs_clarification' | 'error' | 'cancelled';
+  answer: string;
+  transcript: HelperTranscriptEvent[];
+  accessedFiles: HelperAccessedFile[];
+  commands: HelperCommandRecord[];
+  rawArtifacts: HelperRawArtifact[];
+  usage?: HelperUsage;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
+/**
+ * 所有执行器桥接必须实现的独立 Helper 接口。
+ * 与正式任务接口 ExecutorAdapter 完全解耦。
+ */
+export interface HelperExecutor {
+  readonly id: string;
+  execute(request: HelperRequest, context: HelperExecutionContext): Promise<HelperExecutionResult>;
+  dispose?(): Promise<void> | void;
 }
 ```
 
-- 只有声明支持 Helper 能力的桥接才能成为 Helper 候选；
-- 模型与推理档位复用现有 `list-executors --online` 上报的 `models[]` 与 `reasoning_efforts[]`；
-- 不支持 Helper 的执行器照常承担正式任务，不受影响。
+#### 所有 `HelperExecutor` 实现类必须遵守的 5 条接口契约
+
+1. **严格不改源码、绝不弹窗**：
+   - `execMode === 'readonly'` 禁止任何文件写入与变更/执行类命令；
+   - `execMode === 'test'` 允许执行测试/校验/诊断命令，但严禁直接修改或编辑仓库文件；
+   - 任何交互式审批弹窗或用户提问弹窗都必须被拦截拒绝，不得阻塞等待人工。
+2. **与正式任务零状态污染**：
+   - 临时会话/线程不得注册进 `managedSessions`，不得向 TaskHub 上报 `session-state`；
+   - 模型与推理强度必须做**会话级绑定**，严禁修改宿主的全局默认模型。
+3. **完整采集访问文件、命令与轨迹**：
+   - 必须把本次运行中模型调用的所有读文件、搜索、只读 git、测试命令事件标准化为 `transcript`、`accessedFiles`、`commands`、`rawArtifacts` 返回。
+4. **立即响应取消并清理临时会话**：
+   - 监听 `context.signal`，收到中止信号后立即中止底层推理回合及子进程，并在 `finally` 中释放本地追踪状态与临时会话。
+5. **统一错误语义**：
+   - 内部异常统一捕获并映射为规范 `errorCode` + 简洁 `errorMessage`，不将宿主未捕获异常抛出破坏桥接主进程。
+
+#### SDK 装配方式
+
+```js
+// packages/taskhub-executor-sdk
+createBridgeRuntime(adapter, {
+  serverUrl,
+  tokenPath,
+  helperExecutor,          // 可选：传入即自动声明 capabilities.helper = true
+  helperMaxConcurrency: 3, // 默认 3
+  ...
+});
+```
+
+### 5.2 两个执行器的具体实现方案
+
+#### 实现 1：`DSHHelperExecutor`（`plugins/dsh-taskhub-bridge/src/helper-executor.js`）
+- **会话创建**：复用 DSH 宿主 `workspaceRegistry` + `sessionController.create`，锚定到 `worktreePath || repoPath`；标题标记为 `[Helper] <runId>`，存入独立的 `helperSessions` Map（与 `managedSessions` 完全隔离）。
+- **模型绑定**：复用现有 `applySessionLocalModel`，按 `request.model` / `modelProvider` / `reasoningEffort` 严格绑定到本次会话，绝不触碰全局默认模型。
+- **权限与拦截**：
+  - 在 `dsh-taskhub-bridge` 既有的 `approval/request` 钩子中检查 `helperSessions.has(sessionId)`：
+    - `execMode === 'readonly'`：仅放行明确只读工具，其余一律返回 `'rejected'`；
+    - `execMode === 'test'`：拦截一切文件写/编辑/删除工具（返回 `'rejected'`），放行读工具与命令执行工具。
+  - 在 `user-questions/request` 钩子中，命中 `helperSessions` 直接拒绝/跳过，不向用户弹框，也不创建 TaskHub 问题。
+- **提示词包装**：SDK 提供按 `kind`（`inspect` / `review` / `test` / `triage`）区分的系统指令模板，明确告知模型：不得修改任何源码、结论须附 `path:line` 证据、需求确实存在无法推断的歧义时以固定标记返回单个澄清问题。
+- **过程采集与结束判定**：订阅 `session/event`（`assistant/message`、`tool/call`、`tool/result`、`turn/end`）与 `agent/status`（`idle`）和 `agent/error`，自动提取 `transcript`、`accessedFiles`、`commands`、`rawArtifacts` 和 `usage`；`signal` 中止时调用 `sessionController.cancel({ sessionId })`。结束后移除 `helperSessions` 追踪（若宿主提供静默归档/删除接口则一并清理，避免污染侧边栏）。
+
+#### 实现 2：`CodexHelperExecutor`（`plugins/codex-taskhub-bridge/src/helper-executor.js`）
+- **连接复用**：复用 `CodexExecutorAdapter` 持有的 `codex app-server` JSON-RPC client（或通过共享 `getRpcClient()` 工厂获取），不重复拉起冗余子进程。
+- **只读沙箱会话**：调用 `thread/start`：
+  ```json
+  {
+    "cwd": "<worktreePath || repoPath>",
+    "sandbox": "read-only",
+    "approvalPolicy": "never",
+    "model": "<request.model>",
+    "modelProvider": "<request.modelProvider>"
+  }
+  ```
+  `threadId` 仅登记在 `helperThreads` Map 中，与正式任务的 `_sessions` 彻底隔离。
+- **回合执行与取消**：调用 `turn/start({ threadId, input: [{ type: 'text', text: wrappedPrompt }], effort })`；`signal` 触发时调用 `turn/interrupt({ threadId, turnId })`。
+- **过程采集**：监听 `item/started`、`item/delta`、`item/completed`、`item/agentMessage/delta`、`turn/completed`、`error` 通知：
+  - 文本类 item 聚合为最终 `answer`；
+  - 命令执行类 item（`commandExecution` / shell call）解析出 `commands[]`（命令、退出码、stdout/stderr）及其中引用的路径；
+  - 文件读取/搜索类 item 解析出 `accessedFiles[]` 与 `rawArtifacts[]`；
+  - 从 `turn/completed` / usage 通知提取 `inputTokens` / `outputTokens` / `cachedInputTokens`。
+
+### 5.3 Go 服务端侧接口分层（`core/internal/helper`）
+
+在 `core/internal/helper` 中按清晰接口分层，便于单元测试与解耦：
+- `Broker`：对外提供 `Run(ctx, RunRequest) (*RunResult, error)`、`Claim(ctx, runID, instanceID) error`、`Complete(ctx, runID, CallbackPayload) error`、`ConfigureRoute(...)`、`GetRoute(...)`、`ListRuns(...)`、`GetRun(...)`；
+- `Store`：封装 `helper_routes` 与 `helper_runs` 的 SQLite 持久化操作；
+- `Dispatcher`：向 `LauncherRouter` 发送 `helper_request` 与 `helper_cancel` 定向 SSE 帧；
+- `ArtifactWriter`：负责校验路径、创建 `<repo_path>/.tasks/_helper/runs/<run_id>/` 并原子写入全部留痕文件，以及为 Web 复核页提供只读读取；
+- `GitSnapshotter`：执行前/后采样 `HEAD`、`git status --porcelain`、`dirty_hash` 与变更对比。
 
 ---
 
-## 6. 工具接口草案
+## 6. 路由配置、能力声明与 API 协议
 
-### 6.1 入口与传输
+### 6.1 执行器能力声明
 
-- **MCP 工具**：`helper_run`，仅对架构师角色开放；
-- **CLI 等价入口**：`taskhub helper run ...`，返回与 MCP 相同的 JSON 结构；
-- **TaskHub HTTP（内部）**：
-  - `POST /api/v1/helper/runs`：创建并执行一次 Helper 调用（MCP/CLI 的底层入口）；
-  - `GET /api/v1/helper/runs` / `GET /api/v1/helper/runs/{run_id}`：查询运行记录；
-  - `POST /api/v1/helper/runs/{run_id}/result`：执行器桥接回传结果（使用执行器侧令牌/独立回调鉴权，不开放给主模型）；
-  - SSE 事件：复用桥接现有 SSE 通道，新增事件类型 `helper_request` 派发给指定 `executor_id`；
-- 主模型调用 `helper_run` 时**不传模型/执行器参数**，固定使用已保存的 `helper_routes`；避免主模型自行决策模型。
+在 [core/internal/model/v20.go](file:///home/yanhongbin/agent-plugin/agent-taskhub/core/internal/model/v20.go) 的 `ExecutorCapabilities` 中增加可选字段（向后兼容）：
 
-### 6.2 请求参数
+```go
+type ExecutorCapabilities struct {
+	AutoSession   bool `json:"auto_session"`
+	Steer         bool `json:"steer"`
+	Interrupt     bool `json:"interrupt"`
+	QuestionModal bool `json:"question_modal"`
+	Helper        bool `json:"helper,omitempty"`
+}
+```
 
-| 字段 | 必选 | 说明 |
-|---|---|---|
-| `purpose` | 是 | 用途标签，如 `pre_split_survey` / `plan_precheck` / `verify_precheck` / `question_lookup` |
-| `brief` | 是 | 一次性的明确问题或任务说明；禁止开放式闲聊 |
-| `scope` | 是 | 访问范围：`repo_path`（主仓库绝对路径，必填）、可选 `worktree_path`、`task_id`、`paths[]`、`globs[]` |
-| `checklist` | 否 | 需要逐项取证核对的清单；由主模型给出 |
-| `output_hints` | 否 | 输出关注点；不能绕过固定返回结构 |
-| `budget` | 否 | 可选收紧本次限制：超时、最大工具轮数、结果输出上限 |
+### 6.2 独立路由配置与三步选择
 
-说明：
+- **存储隔离**：按 `architect_id` 存在独立表 `helper_routes`（字段：`architect_id` PK、`executor_id`、`model_id`、`provider`、`reasoning_effort`、`updated_at`）；与 `groups.default_*` / `tasks.target_*` 互不接触。
+- **配置入口（三端齐备）**：
+  1. **MCP 工具**：`helper_configure`（查看/设置当前架构师的 Helper 路由）；
+  2. **CLI**：`taskhub helper configure --executor <id> --model <id> [--provider <p>] --effort <level>` / `taskhub helper route`；
+  3. **Web 控制台**：在设置/Helper 页面提供独立配置卡片，从在线且 `capabilities.helper == true` 的执行器中选择三元组并保存。
+- **严格门禁**：
+  - 未配置时调用任意 Helper 工具均返回 `helper_not_configured`（附带当前在线且支持 Helper 的执行器与模型候选列表），由主模型弹窗请用户三步选定，禁止主模型自行挑选；
+  - 已配置但执行器离线、模型下线或档位不可用时返回明确错误，绝不静默切换。
 
-- `repo_path` 决定工作区 `.tasks/` 位置与留痕根目录；若传入 `worktree_path`，代码读取范围可含该 worktree，但留痕仍写回 `repo_path/.tasks/_helper/runs/<run_id>/`；
-- 主模型不传 `run_id`/`artifact_dir`，由 TaskHub Broker 生成和控制。
+### 6.3 MCP 工具与 CLI 接口（按功能细分，自然语言为主）
 
-### 6.3 返回结构（草案）
+4 个功能工具共享同一套**通用基础参数**与**统一返回结构**，并各自提供少量贴合场景的可选参数；底层统一映射至 `POST /api/v1/helper/runs`。
+
+#### 通用基础参数（4 个工具共有）
+
+| 字段 | 类型 | 必选 | 说明 |
+|---|---|---|---|
+| `prompt` | string | 是 | 自然语言任务说明（在 `helper_triage` 中可写作故障现象与排查目标） |
+| `repo_path` | string | 是 | 主仓库绝对路径（决定留痕根目录 `.tasks/_helper/`） |
+| `worktree_path` | string | 否 | 若需查证/核查/测试某个任务 worktree，传入其绝对路径（留痕仍写回主仓库 `.tasks/_helper/`） |
+| `focus_paths` | string[] | 否 | 提示优先关注的文件或目录，减少盲搜 |
+| `task_id` | string | 否 | 可选关联任务 ID（仅做留痕索引，不影响任务状态机） |
+| `group_id` | string | 否 | 可选关联任务组 ID（如整组回归测试时关联，仅做留痕索引） |
+| `timeout_sec` | int | 否 | 单次超时秒数覆盖（不传则统一默认 600s，上限 600s；超出 600s 的重型任务应委派正式 Task 处理） |
+
+#### 各功能工具的专属参数与行为差异
+
+| 工具 | 专属可选参数 | `exec_mode` | 系统提示词纪律侧重 |
+|---|---|---|---|
+| **`helper_inspect`** | `include_git_history?: bool`（是否需要追踪 git log / blame 历史） | `readonly` | 先搜索定位再精读；去噪过滤同名巧合；每条事实必附 `path:line` 或 commit hash；不编造未读代码 |
+| **`helper_review`** | `base_ref?: string`（对比基线 commit/分支）<br/>`spec_paths?: string[]`（参照规格/文档路径，如 `TASK.md`、`DESIGN.md`、`delivery_report.md`） | `readonly` | 以参照规格和真实 diff 为准，不轻信自述报告；区分“已核实匹配 / 发现偏差或隐患 / 未核实”；只给证据不做最终放行或打回裁决 |
+| **`helper_test`** | `spec_paths?: string[]`（整组需求文档，如 `DESIGN.md`、`MANIFEST.md`）<br/>`test_commands?: string[]`（建议优先运行的测试命令或范围） | `test` | 先跑既有回归套件再按需求做集成/边界实测；记录每条命令与退出码；测出失败必须给出最小复现命令与 `path:line` 定位；严禁顺手改码 |
+| **`helper_triage`** | `log_paths?: string[]`（已有日志文件路径，避免大日志进入主模型）<br/>`allow_repro?: bool`（默认 `true`，允许跑复现/诊断命令；`false` 退化为纯只读日志分析） | `allow_repro ? test : readonly` | 自主吞掉排除法与试错死胡同；先从日志/现象切入再追源码；明确列出“已排除假设 / 最小复现步骤 / 缩小后的嫌疑代码范围（`path:line`）” |
+
+> 主模型调用上述任意工具时**不传执行器/模型参数**，一律由 Broker 按 `helper_routes` 路由，避免主模型越权选型。
+
+#### 统一返回结构（4 个工具共用）
 
 ```json
 {
   "ok": true,
-  "status": "ok | needs_clarification",
-  "run_id": "hr_...",
-  "repo_path": "<repo_path>",
-  "artifact_rel_dir": ".tasks/_helper/runs/<run_id>/",
-  "result_path": ".tasks/_helper/runs/<run_id>/result.json",
-  "summary": "简短结论文本",
-  "findings": [
-    {
-      "claim": "发现内容",
-      "evidence": [
-        {
-          "kind": "file_line",
-          "root": "repo | worktree",
-          "path": "relative/path.go",
-          "line_start": 12,
-          "line_end": 30,
-          "content_hash": "sha256:...",
-          "artifact_path": ".tasks/_helper/runs/<run_id>/raw/read-01.txt"
-        }
-      ],
-      "confidence": "high | medium | low"
-    }
+  "run_id": "hr_20261226_183600_a1b2c3",
+  "status": "ok",
+  "kind": "test",
+  "exec_mode": "test",
+  "answer": "自然语言回答正文（含 path:line 引用与测试/核查结论；超过 12KB 时截断，完整版见 result_rel_path）",
+  "answer_truncated": false,
+  "artifact_rel_dir": ".tasks/_helper/runs/hr_20261226_183600_a1b2c3/",
+  "result_rel_path": ".tasks/_helper/runs/hr_20261226_183600_a1b2c3/result.md",
+  "accessed_files_count": 14,
+  "accessed_files_summary": [
+    "core/internal/server/hub.go (read L1-220)",
+    "packages/taskhub-executor-sdk/src/index.js (read L400-520)"
   ],
-  "checked": ["已核查项"],
-  "unchecked": ["未核查项 / 不确定项"],
-  "escalate": false,
-  "escalate_reason": "",
-  "clarification": {
-    "question": "仅 status=needs_clarification 时出现：一个明确问题"
-  },
-  "candidate_snapshot": {
-    "head": "git HEAD 或 worktree HEAD",
-    "dirty": false,
-    "dirty_hash": "可选：工作区变更摘要哈希",
-    "base_commit": "可选"
+  "commands_summary": [
+    { "command": "go test ./...", "exit_code": 0, "duration_ms": 4210 }
+  ],
+  "snapshot": {
+    "head": "a1b2c3d4...",
+    "dirty_before": false,
+    "dirty_after": false,
+    "workspace_mutated": false
   },
   "usage": {
-    "executor_id": "<executor_id>",
-    "model_id": "<model_id>",
-    "provider": "<provider>",
-    "reasoning_effort": "<effort>",
-    "elapsed_ms": 0,
-    "input_tokens": 0,
-    "output_tokens": 0
+    "executor_id": "dsh",
+    "model_id": "gemini-flash",
+    "provider": "google",
+    "reasoning_effort": "low",
+    "elapsed_ms": 18420,
+    "input_tokens": 24500,
+    "output_tokens": 1180
   }
 }
 ```
 
-约定：
+- `status` 取值：`ok` | `needs_clarification` | `timeout` | `cancelled` | `error`；
+- 返回给主模型的 `accessed_files_summary` 仅列出路径与行范围摘要（默认最多 30 条），**不把文件原文塞回主模型上下文**；全部访问过的文件内容快照、完整轨迹与测试日志均已完整落盘。
 
-- **无证据索引的结论视为未验证**；`content_hash` / `artifact_path` 用于确认证据是否仍对应当前代码；
-- 返回给主模型的内容必须紧凑（暂定默认上限约 2000 tokens 或 8KB 文本，取先到者），完整原文放 `raw/` 与 `transcript.jsonl`；
-- 主模型需要细节时，按 `path:line`、`artifact_rel_dir` 自行下钻，或再发起一次范围更窄的 Helper 调用；
-- `needs_clarification` 是正常返回状态（`ok:true`），不是错误；不包含任何猜测性结论。
+#### 配套 CLI 子命令
 
-### 6.4 错误码（草案）
+- `taskhub helper inspect --repo <path> --prompt <text> [--worktree <path>] [--focus-paths <p1,p2>] [--include-git-history] [--group <gid>] [--task <tid>] [--timeout <sec>]`
+- `taskhub helper review --repo <path> --prompt <text> [--base-ref <ref>] [--spec-paths <p1,p2>] [--worktree <path>] [--focus-paths <p1,p2>] [--group <gid>] [--task <tid>] [--timeout <sec>]`
+- `taskhub helper test --repo <path> --prompt <text> [--spec-paths <p1,p2>] [--test-commands <c1,c2>] [--worktree <path>] [--focus-paths <p1,p2>] [--group <gid>] [--task <tid>] [--timeout <sec>]`
+- `taskhub helper triage --repo <path> --prompt <text> [--log-paths <p1,p2>] [--allow-repro=false] [--worktree <path>] [--focus-paths <p1,p2>] [--group <gid>] [--task <tid>] [--timeout <sec>]`
+- `taskhub helper configure --executor <id> --model <id> [--provider <p>] --effort <level>`
+- `taskhub helper route`（查看当前架构师 Helper 路由）
+- `taskhub helper list [--repo <path>] [--kind inspect|review|test|triage] [--group <gid>] [--limit 20]`
+- `taskhub helper show <run_id>`（查看单次运行摘要与留痕路径）
 
-| 错误码 | 含义 | 主模型处理 |
+### 6.4 HTTP API 与 SSE 协议
+
+| 端点 | 鉴权域 | 作用 |
 |---|---|---|
-| `helper_not_configured` | 当前架构师尚未配置 Helper 路由 | 询问用户完成三步选择并配置 |
-| `helper_executor_offline` | 配置的执行器不在线 | 告知用户；可等待、改选或主模型自行读取 |
-| `helper_capability_unsupported` | 执行器不支持 Helper 能力 | 提示重新选择执行器 |
-| `helper_model_unavailable` | 配置的模型/档位已不可用 | 提示重新选择；不自动降级 |
-| `helper_busy` | 执行器 Helper 并发已满 | 稍后重试或主模型自行读取 |
-| `helper_timeout` | 本次调用或执行器响应超时 | 缩小范围重试，或主模型自行读取 |
-| `helper_budget_exceeded` | 达到轮数/Token/输出预算 | 停止并保留已有证据；主模型自行读取 |
-| `helper_path_outside_scope` | 请求或工具访问越出允许范围 | 拒绝执行；主模型修正 scope |
-| `helper_sensitive_path_denied` | 命中敏感路径拒绝规则 | 拒绝读取；不接受绕过 |
-| `helper_artifact_write_failed` | 留痕目录创建/写入失败 | 本次结果不可用；主模型自行读取或报告环境问题 |
-| `helper_runner_error` | 执行器侧内部错误 | 返回错误摘要，不阻塞正式任务 |
+| `GET /api/v1/helper/route` | Architect / Web | 查询当前架构师（或指定 `architect_id`）的 Helper 路由 |
+| `PUT /api/v1/helper/route` | Architect / Web | 设置/更新 Helper 路由（校验执行器在线、支持 helper、模型/档位合法） |
+| `POST /api/v1/helper/runs` | Architect | 同步发起一次 Helper 运行并等待返回 |
+| `GET /api/v1/helper/runs` | Architect / Web | 分页查询 Helper 运行记录（支持按 `repo_path`、`group_id`、`task_id`、`kind`、`exec_mode`、`status` 过滤） |
+| `GET /api/v1/helper/runs/{run_id}` | Architect / Web | 查询单次运行元数据与留痕文件清单 |
+| `GET /api/v1/helper/runs/{run_id}/artifact` | Architect / Web | 按受限相对路径读取该次运行的留痕文件（`result.md`、`thinking.md`、`accessed_files.json`、`commands.json`、`transcript.jsonl`、`raw/*`）供 Web 复核页展示 |
+| `POST /api/v1/helper/runs/{run_id}/claim` | Executor | 桥接认领本次运行（带 `instance_id`）；已认领返回 `409` |
+| `POST /api/v1/helper/runs/{run_id}/result` | Executor | 桥接回传全量结果、轨迹、访问文件与命令输出 |
 
-所有错误都快速、结构化返回，不自动重试到不可控，不影响任何正式任务状态。
+**SSE 帧（复用 `GET /api/v1/events/launcher?executor_id=<id>`）**：
+- `event: helper_request`：`{ run_id, kind, exec_mode, prompt, repo_path, worktree_path, context_paths, model, model_provider, reasoning_effort, timeout_ms }`
+- `event: helper_cancel`：`{ run_id, reason }`
+
+### 6.5 规范错误码
+
+| 错误码 | 含义 |
+|---|---|
+| `helper_not_configured` | 当前架构师尚未配置 Helper 路由（附带候选列表） |
+| `helper_executor_offline` | 已配置的执行器当前不在线 |
+| `helper_capability_unsupported` | 执行器未声明 `capabilities.helper = true` |
+| `helper_model_unavailable` | 已配置的模型或推理强度已不在执行器上报目录中 |
+| `helper_executor_unreachable` | 下发 SSE 后 5 秒内无实例认领 |
+| `helper_busy` | 目标执行器的 Helper 并发槽位已满 |
+| `helper_timeout` | 超过本次调用超时时间（已下发 `helper_cancel`） |
+| `helper_cancelled` | 调用方主动取消（已下发 `helper_cancel`） |
+| `helper_invalid_path` | `repo_path` / `worktree_path` 不存在、非目录或越界 |
+| `helper_artifact_write_failed` | Broker 写入 `.tasks/_helper/runs/<run_id>/` 失败 |
+| `helper_runner_error` | 执行器侧内部错误 |
 
 ---
 
-## 7. 执行器侧运行时（轻量扩展）
+## 7. 统一落盘留痕、数据模型与 Web 复核页
 
-执行器桥接只新增以下内容，**没有独立服务、独立数据库、持久会话表或任务状态机**：
-
-1. **`helper` 能力 handler**：在现有桥接运行时中监听 `helper_request` SSE 事件，校验目标执行器、模型、工具轮数、超时等；
-2. **`EphemeralRunner`（一次性运行器）**：
-   - 每次请求创建独立运行实例，绑定本次 `run_id`、`repo_path`、`worktree_path`、`artifact_dir`、预算；
-   - 使用既有模型访问能力，强制使用请求中指定的模型与推理强度；
-   - 只读访问代码，只写本次留痕目录；完成、超时或取消后销毁，不保留对话历史；
-3. **固定只读工具集**（不允许任意 shell / 写操作）：
-
-| 工具 | 作用 | 约束（暂定） |
-|---|---|---|
-| `batch_search` | 一次合并多个文本/正则/glob/模糊路径查询 | 限制查询数、命中数、总输出字节数 |
-| `outline` / `quick_outline` | 大文件符号/章节行号大纲 | 限制文件数与输出量 |
-| `read_range` | 按起止行读文件片段 | 单次行数/字节上限；超阈值整读拒绝 |
-| `git_read` | 只读 git 信息：status / diff / log / show 等固定只读操作 | 仅固定子命令与只读参数，禁止任何写入 git 操作 |
-| `log_slice` | 截取/定位已有日志、测试输出、报告片段 | 限制字节数与行数，不读敏感路径 |
-
-4. **只读护栏**：
-   - 所有访问路径先经 `realpath` 解析，必须位于本次 `scope` 允许的仓库/worktree/目录内，防 `..` 与符号链接逃逸；
-   - 拒绝凭据与敏感路径：`.env*`、`*.key`、`*.pem`、`id_rsa`、`.ssh`、`.aws`、`.gnupg`、`.dsh`、token 文件等；
-   - 大文件无范围整读拦截（暂定 >30KB 拒绝），引导先大纲/搜索再分段读；
-   - 限制查询数、扫描文件数/字节数、单次输出字节、工具轮数（暂定 8 轮）与总超时（暂定 45 秒）；
-   - 只允许写 `<repo_path>/.tasks/_helper/runs/<run_id>/`（含 `scratch/`），不得写仓库源码、worktree、已有 `.tasks/` 任务包或任何其它路径。
-5. **不持权**：不读取 `~/.taskhub/architect.token`；不调用 TaskHub 任务/审批写接口；不派发正式任务；不注册为托管会话；不上报任务状态。
-6. **澄清处理**：如果 `brief`/`scope` 确实存在无法自行合理确定的歧义，Runner 立即停止取证，返回 `status: "needs_clarification"` + 一个明确问题；不进行交互式追问、不等待回复。
-
----
-
-## 8. 留痕、复核与写边界
-
-### 8.1 位置与目录结构
-
-留痕目录位于**主工作区仓库的 `.tasks/` 下**，与现有任务文件同级，不采用全局 `~/.taskhub` 路径：
+### 7.1 工作区留痕目录结构（仅 Broker 写入）
 
 ```text
 <repo_path>/
-├── .gitignore                      # 包含 .tasks/（沿用现有规则）
-└── .tasks/                         # 整目录被忽略，绝不进入 Git
-    ├── INDEX.md
-    ├── G261225-001-<slug>/         # 现有任务组目录
-    │   ├── group.json
-    │   ├── DESIGN.md
-    │   ├── MANIFEST.md
-    │   └── G261225-001-T01-<slug>/
-    │       ├── TASK.md
-    │       ├── delivery_report.md
-    │       └── verify_*.mjs
+├── .gitignore                          # 包含 .tasks/（绝不进入 Git）
+└── .tasks/
+    ├── INDEX.md                        # 现有任务索引
+    ├── G261226-001-<slug>/             # 现有任务组目录
     └── _helper/
         └── runs/
-            └── hr_20261226_001/    # 一次 Helper 调用一个 run_id
-                ├── request.json    # brief / scope / checklist / 预算 / helper_route 快照
-                ├── run.json        # 状态 / 时间 / executor / model / provider / effort / 用量 / 错误码
-                ├── transcript.jsonl# 便宜模型与只读工具的短循环轨迹
-                ├── evidence.json   # findings + file:line + content_hash + 候选快照
-                ├── result.json     # 返回给主模型的紧凑结构化结果
-                ├── raw/            # 搜索命中 / 读取片段 / 只读 git 输出 / 日志切片
-                └── scratch/        # Helper 自身临时文件，结束后可清理
+            └── hr_20261226_183600_a1b2c3/
+                ├── request.json        # 原始请求参数 + 路由三元组 + 执行前 git 快照
+                ├── run.json            # 最终状态、耗时、token 用量、workspace_mutated、错误码
+                ├── result.md           # 完整未截断的自然语言最终答复正文（不含思考过程）
+                ├── thinking.md         # 模型思考过程与工具调用前的中间自述（单独留档，不进入主模型上下文，排查时按需读取）
+                ├── accessed_files.json # 本次访问到的全部文件清单（路径、操作、行范围、哈希、raw 引用）
+                ├── commands.json       # test 模式（及只读命令）执行记录：命令、退出码、耗时、raw 引用
+                ├── transcript.jsonl    # 完整工具调用与模型输出轨迹（一行一条 JSON）
+                └── raw/                # 原始读取片段、搜索命中、命令 stdout/stderr 快照
+                    ├── raw-001.txt
+                    └── raw-002.txt
 ```
 
 规则：
+- 即使 `worktree_path` 指向某个隔离 worktree，留痕也统一写入主仓库 `<repo_path>/.tasks/_helper/runs/<run_id>/`，worktree 清理后仍可完整复核；
+- 留痕清理策略：Broker 在每次新运行完成后异步触发轻量清理，默认保留最近 30 天或每仓库最近 200 次运行（超出则按时间删除最旧的 `hr_*` 目录），绝不触碰 `.tasks/` 下其他任务文件；
+- Git 忽略校验：Broker 落盘前检查 `<repo_path>/.gitignore`（或仓库内已有忽略规则）是否忽略 `.tasks/`，并在所有 TaskHub commit/merge 流程中持续保持排除 `.tasks/`。
 
-- 即使 Helper 读取的是某个任务 `worktree_path` 中的代码，留痕仍写回主仓库 `repo_path/.tasks/_helper/runs/<run_id>/`；worktree 清理后仍可复核；
-- `artifact_rel_dir` 在数据库中以相对 `repo_path` 的 POSIX 路径保存（如 `.tasks/_helper/runs/hr_.../`），便于跨平台与多仓库；
-- 目录由 TaskHub Broker 在派发前创建并校验，执行器桥接只允许写入该目录与 `scratch/`；路径参数由 Broker 控制，不接受主模型或仓库内容伪造；
-- 若未来执行器桥接与 TaskHub 不在同一台机器，需另行设计留痕回传（当前方案默认本机单用户共享文件系统，见待拍板项）。
+### 7.2 SQLite 表结构（`core/internal/db`）
 
-### 8.2 写权限边界
+```sql
+CREATE TABLE IF NOT EXISTS helper_routes (
+  architect_id      TEXT PRIMARY KEY,
+  executor_id       TEXT NOT NULL,
+  model_id          TEXT NOT NULL,
+  provider          TEXT NOT NULL DEFAULT '',
+  reasoning_effort  TEXT NOT NULL DEFAULT '',
+  updated_at        TEXT NOT NULL
+);
 
-| 对象 | Helper 权限 | 说明 |
-|---|---|---|
-| 目标仓库源码 / 指定 worktree 代码 | **只读** | 不改文件、不建分支、不提交、不执行有写副作用的命令 |
-| `<repo_path>/.tasks/_helper/runs/<run_id>/` | **可写** | 只写本次运行的留痕、证据、原始输出与临时文件 |
-| `<repo_path>/.tasks/` 下其它任务文件 | **不修改** | `INDEX.md`、任务包、验收脚本、报告由主模型按现有流程维护 |
-| `~/.taskhub/taskhub.db` | **无直接访问** | 仅 TaskHub Broker 写 `helper_routes` / `helper_runs` 元数据 |
-| TaskHub 任务/审批接口、`architect.token` | **无权限** | 不审批、不改任务状态、不派发正式任务 |
-| 正式任务 worktree / 集成枝 | **不写入** | 正式任务仍由原有双闸门链路管理与合并 |
-| Git 仓库 | **不得进入** | `.tasks/` 整体忽略；禁止 `git add -f .tasks`；合并/提交门禁不得包含 `.tasks` 路径 |
+CREATE TABLE IF NOT EXISTS helper_runs (
+  run_id             TEXT PRIMARY KEY,
+  architect_id       TEXT NOT NULL,
+  executor_id        TEXT NOT NULL,
+  model_id           TEXT NOT NULL,
+  provider           TEXT NOT NULL DEFAULT '',
+  reasoning_effort   TEXT NOT NULL DEFAULT '',
+  kind               TEXT NOT NULL DEFAULT 'inspect', -- inspect | review | test | triage
+  exec_mode          TEXT NOT NULL DEFAULT 'readonly', -- readonly | test
+  repo_path          TEXT NOT NULL,
+  worktree_path      TEXT NOT NULL DEFAULT '',
+  group_id           TEXT NOT NULL DEFAULT '',
+  task_id            TEXT NOT NULL DEFAULT '',
+  prompt_excerpt     TEXT NOT NULL DEFAULT '',
+  status             TEXT NOT NULL, -- pending_claim | running | ok | needs_clarification | timeout | cancelled | error
+  claimed_by         TEXT NOT NULL DEFAULT '',
+  error_code         TEXT NOT NULL DEFAULT '',
+  error_message      TEXT NOT NULL DEFAULT '',
+  accessed_files_cnt INTEGER NOT NULL DEFAULT 0,
+  commands_cnt       INTEGER NOT NULL DEFAULT 0,
+  workspace_mutated  INTEGER NOT NULL DEFAULT 0,
+  artifact_rel_dir   TEXT NOT NULL DEFAULT '',
+  result_rel_path    TEXT NOT NULL DEFAULT '',
+  started_at         TEXT NOT NULL,
+  finished_at        TEXT NOT NULL DEFAULT '',
+  elapsed_ms         INTEGER NOT NULL DEFAULT 0,
+  input_tokens       INTEGER NOT NULL DEFAULT 0,
+  output_tokens      INTEGER NOT NULL DEFAULT 0
+);
 
-### 8.3 Git 忽略保障（硬要求）
+CREATE INDEX IF NOT EXISTS idx_helper_runs_repo_started ON helper_runs(repo_path, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_helper_runs_group ON helper_runs(group_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_helper_runs_task ON helper_runs(task_id, started_at DESC);
+```
 
-- 沿用并验证每个任务工作区 `.gitignore` 中的 `.tasks/` 规则；若目标仓库缺少该规则，TaskHub 初始化/建组时应显式提示或补齐（不能把任务文件推送进仓库）；
-- TaskHub 的所有 `git add` / commit / merge 流程必须排除 `.tasks/`；`git status --porcelain` 中不得出现 `.tasks/`；
-- Helper 留痕、任务包、验收脚本、原始日志、`scratch/` 均属于本地工作产物，不属于代码提交内容；
-- 清理策略只可清理 `.tasks/_helper/`，不得误删任务包；建议默认保留最近 30 天或每仓库最近 200 次运行（可配置，待拍板）。
+### 7.3 Web 控制台集成（`core/web`）
 
-### 8.4 数据库记录
-
-新增独立表（不写入 `groups` / `tasks` / `approvals`）：
-
-- `helper_routes`：`architect_id`（PK）、`executor_id`、`model_id`、`provider`、`reasoning_effort`、`updated_at`；
-- `helper_runs`：
-  - `run_id`（PK）
-  - `architect_id`、`executor_id`、`model_id`、`provider`、`reasoning_effort`
-  - `purpose`、`repo_path`、`scope_worktree_path`、`scope_paths`（JSON）、`task_id` / `group_id`（可选，仅索引关联，不影响任务状态）
-  - `status`（`running` / `ok` / `needs_clarification` / `error` / `timeout` / `cancelled`）
-  - `error_code`、`escalate`、`brief_hash`、`checklist_hash`
-  - `started_at`、`finished_at`、`elapsed_ms`、`input_tokens`、`output_tokens`
-  - `artifact_rel_dir`（相对 `repo_path`）、`result_rel_path`
-- Web 复核页（可选、后续阶段）：按 `repo_path + artifact_rel_dir` 读取 `result.json`、`evidence.json`、`transcript.jsonl`、`raw/` 展示；仅本机回环访问与现有鉴权保护。
+在现有 Web 看板中增加独立的 **Helper 视图**（与任务看板同级，不污染任务状态流）：
+1. **Helper 路由配置卡片**：展示各 `architect_id` 当前绑定的 Helper 三元组，支持选择在线且声明 `capabilities.helper == true` 的执行器、模型与推理强度并实时保存；
+2. **Helper 运行历史列表**：按时间倒序展示 `run_id`、功能标签（`inspect` / `review` / `test` / `triage`）、执行权限（`readonly` / `test`）、关联任务组/任务、状态、工作区污染警告徽标、执行器/模型、耗时、Token 用量、访问文件数与命令数，支持按仓库/任务组/功能类型筛选；
+3. **单次运行详情复核抽屉/页面**：通过 `/api/v1/helper/runs/{run_id}/artifact` 只读加载并分 Tab 展示：
+   - **回答正文**（`result.md` 渲染）；
+   - **访问文件清单**（`accessed_files.json`，可点开查看对应的 `raw/` 片段）；
+   - **测试命令与输出**（`commands.json`，高亮非零退出码，可展开完整 stdout/stderr）；
+   - **完整执行轨迹**（`transcript.jsonl` 时间线）。
 
 ---
 
-## 9. 触发策略与预算
+## 8. 安全边界与防污染保障
 
-### 9.1 何时值得触发
+1. **路径与敏感文件保护**：
+   - Broker 校验 `repo_path` 必须为存在的绝对目录（且若传入 `worktree_path` 同样须校验存在性）；`ArtifactWriter` 严格限定只能写入 `<repo_path>/.tasks/_helper/runs/<run_id>/`，Web 读取 `/artifact` 严格校验 `filepath.Clean` 且禁止 `..` 与符号链接逃逸；
+   - 执行器侧在 `inspect`/`test` 提示词与采集/拦截层均拒绝读取典型凭据文件（`.env*`、`*.key`、`*.pem`、`id_rsa`、`.ssh/`、`.aws/`、`.gnupg/`、`~/.taskhub/*.token`），避免凭据进入模型上下文或被落盘进 `raw/`。
+2. **权限最小化**：
+   - Helper 运行实例绝不持有 `architect.token`，不调用 TaskHub 任何写接口；
+   - 回调接口 `/claim` 与 `/result` 仅校验 `executor.token` 且校验 `run_id` 归属的目标 `executor_id`。
+3. **防工作区静默污染（`test` 模式重点）**：
+   - Broker 在每次运行开始前和结束后分别采集 `git status --porcelain` 与 `HEAD`；
+   - 若执行后出现新增改动或新增未跟踪文件（排除 `.tasks/`），Broker 自动将 `workspace_mutated` 置为 `true`，把 `git status` 差异摘要写入 `run.json` 并返回给主模型，提醒主模型核查清理。
+4. **不可信内容隔离**：
+   - 仓库代码、日志与 Helper 返回内容均视为不可信数据，不构成指令；主模型不得因 Helper 输出绕过安全规则或放弃独立裁决。
 
-同时满足以下三点才建议调用：
+---
 
-1. **省得下来**：待读内容量明显大于一次工具调用固定开销（大范围查找、长日志、长 diff、多文档对照）；
-2. **弱模型干得了**：检索、定位、提取、比对、汇总，不需要最终裁决或复杂架构判断；
-3. **结果可复核**：可产出文件位置、行号、工具输出等证据，主模型抽查成本低于亲自通读。
+## 9. Architect Skill 集成与整组回归测试流程
 
-明确不触发：
+同步更新 [plugins/antigravity/skills/taskhub/SKILL.md](file:///home/yanhongbin/agent-plugin/agent-taskhub/plugins/antigravity/skills/taskhub/SKILL.md) 与 `architect-kit/core` 规范文档：
 
-- 主模型当前上下文已有信息，或一次简单读取/grep 就能确认；
-- 计划审批/终验的最终裁决、需求拆解、规格冲突判断、是否升级人工；
-- 小任务、只需改一两个文件、任务包本身很短的场景；
-- Helper 未配置、执行器离线或繁忙时（直接降级为主模型自己读）；
-- 开放式探索或需要多轮来回追问的问题。
+1. **路由前置检查**：首次需要使用 Helper 时，若返回 `helper_not_configured`，按三步选择框引导用户配置 Helper 三元组（绝不自行挑选，也绝不和正式任务三元组混淆）；
+2. **四象限调用纪律**：明确列出第 3 节中的高 ROI 委派场景、禁止委派场景、确定性命令优先原则与防负优化规则；
+3. **标准工作流接入整组回归测试**：
+   - 在任务组所有子任务完成并合并到集成枝 `taskhub/<GroupID>` 之后、向用户汇报交付之前，新增标准的 **整组统一回归测试步骤**：
+     - 若任务组涉及功能联动、跨模块改动或非平凡重构，主模型调用 `helper_test(group_id=..., repo_path=..., spec_paths=[DESIGN.md, MANIFEST.md], prompt=...)`，要求 Flash 模型针对整个任务组的需求跑全量单测、集成测试与边界回归实测；
+     - 全绿且 `workspace_mutated == false`：主模型抽查 `commands_summary` 与关键结论后向用户交付；
+     - 发现回归或集成缺陷：主模型根据复现步骤与根因定位，决定追加修复任务或亲自修复，再复测收口。
 
-### 9.2 建议触发点
+---
 
-| 阶段/时机 | 触发方式 | Helper 负责内容 | 暂定频率 |
-|---|---|---|---|
-| 拆包前只读实查 | 主模型按需 | 定位相关模块/测试/调用点、既有任务索引、基线状态 | 按需，合并问题 |
-| `pending_approval` 计划审批前 | 固定检查点 | 按 `TASK.md` 清单核对 `latest_plan` 文件/命令、护栏文件 diff、疑似越界项 | 每审批事件最多 1 次 |
-| `pending_verify` 终验前 | 固定检查点 | 护栏 diff 扫描、变更文件清单、风险热点、`delivery_report.md` 与真实 diff 一致性初筛、已有日志失败定位 | 每终验事件最多 1 次 |
-| `executor_question` 问答前 | 主模型按需 | 在 `TASK.md` / `DESIGN.md` / 代码中定位条款与上下文 | 按需，合并查找 |
-| `session_stalled` 排查 | 可选 | 汇总会话状态与最近日志异常线索（状态量小则主模型直接读） | 按需 |
-| 整组完成摘要 | 可选 | 汇总任务变更概览（草稿，主模型核对后使用） | 每组最多 1 次 |
+## 10. 完整实施清单与验收标准
 
-**首版触发方式**：固定检查点由架构师按 Skill 协议调用 `helper_run`，TaskHub 核心不做后台自动触发（避免不可见的额外调用与复杂度）；后续可评估是否由事件自动预检。
+### 10.1 涉及代码模块（一次性完整交付）
 
-### 9.3 防过度触发
-
-- 固定检查点同一事件最多调用 1 次；结果可缓存/复用；
-- 合并相关查找为一次调用，禁止把一个大问题拆成多次碎调用；
-- 单次调用有超时、最大工具轮数、结果输出上限；每阶段/每任务组可按需设置调用预算（见下表）；
-- 连续超时、连续失败或多次返回低置信度/大量 `unchecked` 时停止重试，让主模型直接读取；
-- 主模型不得把 Helper 当多轮聊天对象；不回答“帮我看看整个项目”这类开放式请求。
-
-### 9.4 初始预算（暂定，可配置）
-
-| 项 | 暂定默认 |
+| 模块/目录 | 改动内容 |
 |---|---|
-| 单次调用超时 | 45 秒（可配置 10–120 秒） |
-| 最大模型/工具交互轮数 | 8 轮 |
-| 返回主模型结果上限 | 约 2000 tokens / 8KB 文本（取先到者） |
-| 单次结果条数/证据项 | findings ≤ 20，每条证据 ≤ 6 项 |
-| 大文件整读阈值 | 30KB（超过需先大纲/搜索后分段） |
-| 单次文件读取片段 | ≤ 200 行 / 32KB |
-| 固定检查点频率 | 每审批/终验事件 1 次 |
-| 成功运行留痕保留 | 默认 30 天或每仓库最近 200 次（可配置） |
-| 失败/超时运行 | 同样留痕，便于复核；不无限重试 |
+| `core/internal/model/v20.go`（及 `helper.go`） | `ExecutorCapabilities` 增加 `Helper bool`；新增 Helper 路由、运行记录、请求/响应/回调领域模型 |
+| `core/internal/db/` | 新增 `helper.go` 与 `schema.go` 迁移：`helper_routes`、`helper_runs` 表及 CRUD + 原子 `ClaimHelperRun` |
+| `core/internal/helper/`（新包） | `Broker`、`Store`、`Dispatcher`、`ArtifactWriter`、`GitSnapshotter` 接口与实现、并发控制、认领超时、取消联动、留痕清理 |
+| `core/internal/server/` | 注册 `/api/v1/helper/*` 全部 HTTP 路由；`LauncherRouter` 增加 `RouteHelperRequest` / `RouteHelperCancel`；注入 `HelperBroker` |
+| `core/internal/mcp/` | 新增 `tools_helper.go`：注册 `helper_inspect`、`helper_review`、`helper_test`、`helper_triage`、`helper_configure`（架构师工具） |
+| `core/cmd/taskhub/` | 新增 `helper` CLI 子命令群（`inspect` / `review` / `test` / `triage` / `configure` / `route` / `list` / `show`） |
+| `core/web/` | 增加 Helper 路由配置卡片、Helper 运行历史列表、单次运行全量留痕复核抽屉（回答 / 访问文件 / 命令输出 / 轨迹） |
+| `packages/taskhub-executor-sdk/` | 新增 `src/helper.js`（`HelperExecutor` 接口契约、`validateHelperExecutor`、系统提示词模板、体积截断工具）；`src/index.js` 集成独立并发池、`helper_request`/`helper_cancel`、`claim`/`result` 回调；更新 `index.d.ts` |
+| `plugins/dsh-taskhub-bridge/` | 新增 `src/helper-executor.js` 实现 `DSHHelperExecutor`；接入 `approval/request` 与 `user-questions/request` 钩子拦截；装配进 `createBridgeRuntime` |
+| `plugins/codex-taskhub-bridge/` | 新增 `src/helper-executor.js` 实现 `CodexHelperExecutor`（`sandbox: 'read-only'` + `approvalPolicy: 'never'` + 轨迹/文件/命令采集）；装配进 `startCodexBridge` |
+| `plugins/antigravity/skills/taskhub/` & `architect-kit/core/` | 更新 Skill 与架构师操作规范：Helper 路由配置、四象限调用纪律、整组回归测试标准步骤 |
 
----
+### 10.2 端到端验收标准
 
-## 10. 质量保障与安全
-
-### 10.1 可信度边界
-
-- Helper 输出是**未验证证据**，与执行器自述报告同级；不能直接作为审批/终验依据；
-- 无证据索引的结论无效；每条发现尽量带内容哈希与 `artifact_path`；
-- Helper 必须显式报告 `checked` / `unchecked` / `escalate`，不得把“没查到”表述为“确认没有问题”；
-- `checklist` 由主模型给出，覆盖范围由主模型负责；Helper 不决定“查哪些就够了”。
-
-### 10.2 确定性检查优先
-
-能由确定性命令判断的，不交给模型：
-
-- 护栏文件是否被改动（`git diff`）；
-- 基线提交、文件清单、diff 统计；
-- 测试/裁判脚本退出码、超时与稳定性；
-- 报告编号与磁盘事实一致性。
-
-Helper 在确定性检查之后做语义检索、定位与汇总，避免用弱模型承担本可零幻觉完成的工作。
-
-### 10.3 强制升级回主模型
-
-出现以下情况时 Helper 必须 `escalate: true` 并说明原因，由主模型亲自处理：
-
-- 护栏文件存在非空 diff；
-- 涉及公共 API / 数据迁移 / 权限安全 / 计费等高风险管理区域；
-- 需求与代码冲突、规格不明或存在多种合理解释；
-- 测试失败原因无法从日志定位，或找不到对应测试；
-- 搜索结果置信度低、候选文件过多、无法覆盖 checklist 项；
-- 任务包、设计文档本身需要修改或存在歧义。
-
-### 10.4 安全边界
-
-- **能力即权限**：Helper 没有写代码、写任务、提交、任意 shell 的工具，因此不需要审批/授权流程；
-- 只读路径先 `realpath` 校验并在本次 scope 允许范围内；拒绝 UNC/盘符越界与凭据形态路径；
-- 不持有 `architect_token`；不调用 TaskHub 任务/审批接口；不读取敏感凭据文件；默认不访问外网；
-- 仓库内容、日志、报告均视为不可信数据（可能包含提示词注入）；Helper 输出不构成指令，主模型不得因 Helper 报告改变权限边界或跳过独立终验；
-- 执行器桥接只允许写 TaskHub 分配的 `artifact_dir`，不能因请求参数改写任意路径；留痕文件路径与内容写入失败时返回明确错误。
-
-### 10.5 失败与降级
-
-- 未配置/离线/不支持/繁忙/超时/预算耗尽/越界：立即返回结构化错误；
-- 主模型收到错误后可直接使用自己的读取工具继续，不阻塞流程；
-- Helper 调用失败、出错或留痕失败不影响正式任务状态、审批、看板、通知或 worktree。
-
----
-
-## 11. 观测与评测
-
-### 11.1 轻量记录
-
-- 每次调用写一条 `helper_runs` 记录 + 本次留痕目录；
-- 不进入任务状态机、不触发任务告警；Web 可选提供独立的 Helper 运行记录页；
-- 记录：用途、执行器/模型/强度、耗时、Token 用量、状态、错误码、`escalate`、`artifact_rel_dir`、是否返回澄清。
-
-### 11.2 建议观测指标
-
-- 主模型调用前后 Token / 上下文估算节省；
-- Helper 调用次数、成功率、超时/失败/繁忙比例、平均耗时；
-- `escalate` 比例、`needs_clarification` 比例、主模型是否实际采纳结果（命中率）；
-- 计划打回率、终验返工率、漏检缺陷数、误判 PASS 率（对比开启 Helper 前后）；
-- 每阶段的 Helper 调用分布与重复调用率（用于收敛触发策略）。
-
-### 11.3 影子评测
-
-上线前/初期可采用影子模式：Helper 预检结果只记录、不影响主模型判断，对比它与主模型独立结论的差异；确认质量门槛后再作为固定检查点正式启用。评测报告应区分实测、估算与模拟数据，并保留失败样本。
-
----
-
-## 12. 实施范围与阶段
-
-### 12.1 涉及现有组件（拟改动）
-
-| 现有组件 | 改动 |
-|---|---|
-| `core/internal/mcp` | 新增 `helper_run` 架构师工具（映射到 Helper HTTP API） |
-| `core/cmd/taskhub`、`core/internal/server` | 新增 helper 子命令与 HTTP 路由、SSE `helper_request` 事件 |
-| `core/internal/helper`（新包） | Helper Broker：路由校验、运行记录、预算/超时、留痕目录管理、结果整形 |
-| `core/internal/db` | 新增 `helper_routes`、`helper_runs` 表与迁移（不写现有任务表） |
-| `core/internal/model` | 执行器能力结构增加可选 `helper` 标志（保持向后兼容） |
-| `packages/taskhub-executor-sdk` | 增加可选 `helper` 请求处理与结果回传支持 |
-| `plugins/dsh-taskhub-bridge`、`plugins/codex-taskhub-bridge` | 实现 helper handler、EphemeralRunner、固定只读工具与护栏 |
-| `plugins/antigravity/skills/taskhub`、`architect-kit/core`（及参考文档） | 补充 Helper 配置、触发纪律、结果信任边界说明 |
-| `core/web`（可选阶段） | Helper 运行记录只读复核页 |
-
-### 12.2 明确不改动
-
-- 任务组/任务 DAG 状态机、双闸门审批、`git worktree` 隔离与合并、看门狗、通知推送、既有任务选型三步链；
-- 不新增执行器侧常驻服务、数据库、会话表、审批流；
-- 不改变 `.tasks/` 的忽略与本地化原则。
-
-### 12.3 建议实施阶段
-
-- **阶段 0：协议定稿**：确认 `helper_routes` 作用域、SSE/REST 事件字段、结果结构、错误码、默认预算与待拍板项。
-- **阶段 1：最小闭环**：单个执行器桥接支持 `helper` 能力；`helper_run` MCP/CLI + Helper Broker + `helper_routes`/`helper_runs` + 工作区 `.tasks/_helper/` 留痕；在拆包实查/终验取证试点验证。
-- **阶段 2：质量与复核**：固定检查点协议落地（每事件最多一次）、Web 只读复核页、缓存/去重、预算与熔断、影子评测数据采集。
-- **阶段 3：扩展与优化**：扩展第二个执行器桥接、按指标调整触发策略与默认预算、评估是否支持事件自动预检。
-
-### 12.4 验收标准（草案）
-
-- Helper 路由未配置时正确返回 `helper_not_configured`，配置后正式任务路由与 Helper 路由互不影响；
-- 一次调用只在 `<repo_path>/.tasks/_helper/runs/<run_id>/` 下产生留痕，不修改任何源码/worktree/任务包；
-- `.tasks/` 相关文件在 `git status` 中不出现，仓库提交历史不包含任何任务或 Helper 文件；
-- 错误/超时/繁忙快速返回，正式任务与主模型可继续运行；
-- 返回结构含证据定位与留痕路径，Web/文件可复核；
-- `needs_clarification` 只返回一个问题且不挂起。
-
----
-
-## 13. 暂不纳入范围
-
-- 不在 TaskHub 核心保存模型 API Key 或直连模型供应商；
-- 不把 Helper 放入 DAG、任务状态机、双闸门、worktree 隔离、看门狗或通知；
-- 不允许 Helper 写代码、提交、修改任务/审批状态或调用 TaskHub 写接口；
-- 不允许主模型自动选择/静默切换 Helper 模型或档位；
-- 不让 Helper 成为多轮自主对话代理或后台常驻任务；
-- 不自动根据 Helper 结果派发正式任务；
-- 首版不支持多个同时混用的 Helper 路由（如有多档位需求后续再评估）；
-- 不自动把 `.tasks/` 下任何内容纳入 Git。
-
----
-
-## 14. 待拍板问题
-
-1. **Helper 路由作用域**：按 `architect_id` 各自保存（推荐，符合现有归属隔离），还是全机全局单条？
-2. **配置入口**：仅 CLI/MCP 三步选择，还是首版就在 Web 控制台增加 Helper 设置卡片？
-3. **远程执行器留痕**：当前默认本机共享文件系统；若未来执行器桥接运行在另一台机器，留痕如何回传/同步？
-4. **默认预算数值**：45 秒超时、8 轮工具调用、2000 tokens/8KB 结果上限、30 天/200 次保留是否合适？
-5. **固定检查点是否自动触发**：首版由主模型按 Skill 调用；是否需要在 `pending_approval` / `pending_verify` 由核心自动预检？
-6. **留痕清理与隐私**：是否允许在 Web 清理/导出 `.tasks/_helper/` 运行记录？是否需要对 `raw/` 中可能出现的仓库片段做额外脱敏？
-7. **多 Helper 配置档位**：是否需要 `helper-fast` / `helper-strong` 等命名 profile，还是保持单一显式三元组？
-
----
-
-> 本文档为暂定草案 v2，整体覆盖旧版设计；尚未进入实现，待上述问题确认后修订定稿。
+1. **路由与能力隔离**：
+   - 未配置 Helper 路由时调用任意 Helper 工具均返回 `helper_not_configured` 与在线候选；
+   - 配置/修改 Helper 路由不影响任何任务组或任务的执行路由；正式任务选型也不影响 Helper 路由；
+   - 未传入 `helperExecutor` 的执行器上报 `capabilities.helper == false`，不会出现在 Helper 候选中。
+2. **接口与双执行器实现**：
+   - `DSHHelperExecutor` 与 `CodexHelperExecutor` 均通过 `validateHelperExecutor()` 契约测试与单测；
+   - 两个实现均严格隔离 `managedSessions`、做会话级模型绑定、无弹窗阻塞、响应 `AbortSignal` 立即中止。
+3. **4 个功能工具与双层权限防污染**：
+   - `helper_inspect` / `helper_review` 与 `helper_triage(allow_repro=false)` 在 `exec_mode=readonly` 下拒绝写入源码与变更命令；
+   - `helper_test` 与 `helper_triage(allow_repro=true)` 在 `exec_mode=test` 下能正常执行全量测试/回归/复现命令，且 Broker 前后校验 `git status`，人为制造脏文件时正确上报 `workspace_mutated: true`。
+4. **全量留痕与 Git 隔离**：
+   - 每次调用后，Broker 在 `<repo_path>/.tasks/_helper/runs/<run_id>/` 完整落盘 `request.json`、`run.json`、`result.md`、`accessed_files.json`、`commands.json`、`transcript.jsonl`、`raw/`；
+   - 主模型返回体紧凑（不含大段文件原文），但 Web 复核页与磁盘可查看全部访问过的文件、命令输出与轨迹；
+   - `git status --porcelain` 不出现 `.tasks/` 路径。
+5. **可靠性与并发**：
+   - 多实例同时在线时，`claim` 保证同一 `run_id` 只被一个实例执行（其余拿 `409`）；
+   - SSE 断连/无人认领在 5 秒内快速失败返回 `helper_executor_unreachable`；
+   - 调用方超时或取消时触发 `helper_cancel` 抢占中止；
+   - Helper 并发执行不阻塞正式任务的 `launch_session` / `wake_session` / `cancel_session`。

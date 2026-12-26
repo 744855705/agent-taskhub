@@ -5,7 +5,22 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
+
+const (
+	helperDefaultTimeoutSec = 600
+	helperMaxTimeoutSec     = 600
+	helperClientBuffer      = 30 * time.Second
+)
+
+func helperClientTimeout(timeoutSec int) time.Duration {
+	effective := timeoutSec
+	if effective <= 0 || effective > helperMaxTimeoutSec {
+		effective = helperDefaultTimeoutSec
+	}
+	return time.Duration(effective)*time.Second + helperClientBuffer
+}
 
 // v2.2 Helper 工具集：仅 Architect 可见，逐一映射到 /api/v1/helper/* 控制面。
 
@@ -176,7 +191,7 @@ func (s *Server) callHelperRun(ctx context.Context, kind string, args json.RawMe
 			body["allow_repro"] = *in.AllowRepro
 		}
 	}
-	return s.call(ctx, "POST", "/api/v1/helper/runs", body)
+	return s.callWithTimeout(ctx, "POST", "/api/v1/helper/runs", body, helperClientTimeout(in.TimeoutSec))
 }
 
 // helperConfigureTool 构造 helper_configure 工具：无参查询路由，传参更新路由。

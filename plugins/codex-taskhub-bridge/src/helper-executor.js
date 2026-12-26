@@ -9,21 +9,45 @@
  * Runtime dependencies: Node >= 20 built-ins only.
  */
 import {
+  archiveHelperSession,
   buildHelperPrompt,
+  formatHelperSessionTitle,
   isSensitivePath,
   normalizeHelperResult,
+  validateHelperSessionArchiver,
 } from '../../../packages/taskhub-executor-sdk/src/index.js';
 
 const DEFAULT_EXECUTOR_ID = 'codex';
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_INTERRUPT_TIMEOUT_MS = 2_000;
+const DEFAULT_ARCHIVE_TIMEOUT_MS = 5_000;
 const MAX_TEXT_CHARS = 32_000;
 const AGENT_ITEM_TYPES = new Set(['agentMessage', 'agent_message', 'agent-message']);
+const REASONING_ITEM_TYPES = new Set(['reasoning', 'thinking', 'thought', 'reasoningSummary', 'reasoning_summary']);
 const COMMAND_ITEM_TYPES = new Set(['commandExecution', 'command_execution', 'exec_command', 'shell', 'shell_command', 'shellCommand', 'command']);
 const COMMAND_TYPE_RE = /(command|exec|shell|terminal|bash)/i;
 const WRITE_TYPE_RE = /(write|edit|delete|remove|create|rename|move|patch|apply)/i;
 const SEARCH_TYPE_RE = /(search|grep|rg|glob|find|query|list|ls\b)/i;
 const FILE_ITEM_RE = /(file|read|view|cat|open|stat|inspect|get|fetch|head|tail|diff|blob)/i;
+
+/**
+ * Codex implementation of the shared HelperSessionArchiver interface.
+ * Archives completed helper threads via Codex app-server `thread/archive` (never deletes).
+ */
+export function createCodexHelperSessionArchiver(options = {}) {
+  const source = options && typeof options === 'object' ? options : {};
+  const resolveClient = typeof source.resolveClient === 'function' ? source.resolveClient : null;
+  const timeoutMs = readPositiveInt(source.requestTimeoutMs, DEFAULT_ARCHIVE_TIMEOUT_MS);
+  return {
+    async archive(threadId) {
+      const id = readString(threadId);
+      if (!id || !resolveClient) return;
+      const client = await resolveClient();
+      if (!client || typeof client.request !== 'function') return;
+      await withTimeout(client.request('thread/archive', { threadId: id }), timeoutMs);
+    },
+  };
+}
 
 /**
  * Create the Codex implementation of the independent HelperExecutor contract.
@@ -44,6 +68,16 @@ export class CodexHelperExecutor {
     this._getRpcClient = typeof source.getRpcClient === 'function' ? source.getRpcClient : null;
     this._requestTimeoutMs = readPositiveInt(source.requestTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS);
     this._log = normalizeLogger(source.logger);
+    this.sessionArchiver = source.sessionArchiver
+      ? validateHelperSessionArchiver(source.sessionArchiver)
+      : createCodexHelperSessionArchiver({
+        resolveClient: () => this._resolveClient(),
+        requestTimeoutMs: Math.min(this._requestTimeoutMs, DEFAULT_ARCHIVE_TIMEOUT_MS),
+      });
+  }
+
+  archiveSession(threadId, context = {}) {
+    return archiveHelperSession(this.sessionArchiver, threadId, context, this._log);
   }
 
   isHelperThread(threadId) {
@@ -102,6 +136,7 @@ export class CodexHelperExecutor {
     const assistantParts = new Map();
     const assistantOrder = [];
     const assistantFullSeen = new Map();
+    const thinkingParts = [];
     const accessedSeen = new Set();
     const commandByRawId = new Map();
     const commandResultSeen = new Set();
@@ -129,10 +164,15 @@ export class CodexHelperExecutor {
       transcript.push({ seq, timestamp: new Date().toISOString(), ...event });
     };
 
-    const assembleAnswer = () => assistantOrder
-      .map((key) => assistantParts.get(key) || '')
-      .filter(Boolean)
-      .join('\n');
+    const assembleOutput = () => {
+      const messages = assistantOrder
+        .map((key) => assistantParts.get(key) || '')
+        .filter(Boolean);
+      const answer = messages.length > 0 ? messages[messages.length - 1] : '';
+      const intermediate = messages.length > 1 ? messages.slice(0, -1) : [];
+      const thinking = [...thinkingParts, ...intermediate].filter(Boolean).join('\n\n---\n\n');
+      return { answer, thinking };
+    };
 
     const finish = (status, extra = {}) => {
       if (settled) return;
@@ -305,6 +345,14 @@ export class CodexHelperExecutor {
       const item = params.item && typeof params.item === 'object' ? params.item : null;
       if (!item) return;
       const itemType = readString(item.type) ?? readString(params.itemType) ?? '';
+      if (REASONING_ITEM_TYPES.has(itemType) || /reason|think/i.test(itemType)) {
+        const text = readText(item.text ?? item.summary ?? item.content ?? params.delta ?? item.delta);
+        if (text) {
+          thinkingParts.push(text);
+          addTranscript({ type: 'thinking', text: truncate(text, MAX_TEXT_CHARS) });
+        }
+        return;
+      }
       if (AGENT_ITEM_TYPES.has(itemType) || /agent[_-]?message/i.test(itemType)) {
         const itemId = readString(item.id) ?? readString(params.itemId) ?? readString(params.item_id) ?? '';
         if (method === 'item/delta') {
@@ -427,6 +475,13 @@ export class CodexHelperExecutor {
             startedAt,
             cancel: (message) => cancelRun('cancelled', 'helper_cancelled', message || 'helper cancelled'),
           });
+          const title = formatHelperSessionTitle(helperRequest.kind, helperRequest.runId);
+          void withTimeout(
+            client.request('thread/name/set', { threadId, name: title }),
+            Math.min(this._requestTimeoutMs, DEFAULT_INTERRUPT_TIMEOUT_MS),
+          ).catch((err) => {
+            log.debug('[codex-taskhub-helper] thread/name/set skipped (' + describeError(err) + ')');
+          });
           if (typeof client.onNotification === 'function') {
             unsubscribeNotifications = client.onNotification(onNotification);
           }
@@ -468,12 +523,22 @@ export class CodexHelperExecutor {
       if (unsubscribeClose) {
         try { unsubscribeClose(); } catch (err) { log.debug('[codex-taskhub-helper] close disposal failed (' + describeError(err) + ')'); }
       }
-      if (threadId) this.helperThreads.delete(threadId);
+      if (threadId) {
+        this.helperThreads.delete(threadId);
+        // Fire-and-forget best-effort archive so slow/unsupported thread/archive never delays helper result delivery.
+        void this.archiveSession(threadId, {
+          runId: helperRequest.runId,
+          kind: helperRequest.kind,
+          status: outcome.status,
+        });
+      }
     }
 
+    const assembled = assembleOutput();
     return normalizeHelperResult({
       status: outcome.status,
-      answer: assembleAnswer(),
+      answer: assembled.answer,
+      thinking: assembled.thinking,
       transcript,
       accessedFiles,
       commands,

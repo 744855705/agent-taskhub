@@ -115,6 +115,11 @@ func (fileArtifactWriter) WriteRunArtifacts(repoPath, runID string, bundle Artif
 	if err := writeFileArtifact(filepath.Join(runDir, "result.md"), []byte(resultBody)); err != nil {
 		return "", "", err
 	}
+	if strings.TrimSpace(bundle.Callback.Thinking) != "" {
+		if err := writeFileArtifact(filepath.Join(runDir, "thinking.md"), []byte(bundle.Callback.Thinking)); err != nil {
+			return "", "", err
+		}
+	}
 	accessed := bundle.Callback.AccessedFiles
 	if accessed == nil {
 		accessed = []model.HelperAccessedFile{}

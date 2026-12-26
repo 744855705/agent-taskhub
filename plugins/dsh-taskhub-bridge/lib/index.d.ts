@@ -64,6 +64,7 @@ export declare class DSHHelperExecutor {
   readonly id: string;
   readonly helperSessions: Map<string, unknown>;
   execute(request: unknown, context?: { signal?: AbortSignal; emitEvent?: (event: unknown) => void }): Promise<unknown>;
+  archiveSession(sessionId: string, context?: { runId?: string; kind?: string; status?: string }): Promise<boolean>;
   dispose(): void;
   isHelperSession(sessionId: string): boolean;
   handleApprovalRequest(request: unknown): string | undefined;
@@ -72,3 +73,6 @@ export declare class DSHHelperExecutor {
 
 /** Create a DSHHelperExecutor (same as new DSHHelperExecutor(options)). */
 export declare function createDSHHelperExecutor(options?: DSHHelperExecutorOptions): DSHHelperExecutor;
+
+/** Create a DeepSeek Harness HelperSessionArchiver (archives completed helper sessions without deleting). */
+export declare function createDSHHelperSessionArchiver(options?: { ctx: BridgeHostContext; log?: DSHHelperExecutorOptions['log'] }): { archive(sessionId: string): Promise<void> };

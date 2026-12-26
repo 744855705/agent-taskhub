@@ -7,9 +7,25 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/744855705/agent-taskhub/core/internal/model"
 )
+
+const (
+	helperDefaultTimeoutSec = 600
+	helperMaxTimeoutSec     = 600
+	helperClientBuffer      = 30 * time.Second
+)
+
+// helperClientTimeout 返回略大于 Broker 执行超时的客户端超时，避免早于服务端 600s 超时掐断连接。
+func helperClientTimeout(timeoutSec int) time.Duration {
+	effective := timeoutSec
+	if effective <= 0 || effective > helperMaxTimeoutSec {
+		effective = helperDefaultTimeoutSec
+	}
+	return time.Duration(effective)*time.Second + helperClientBuffer
+}
 
 // cmdHelper 分发 taskhub helper 子命令群。
 func cmdHelper(args []string) int {
@@ -40,7 +56,7 @@ func cmdHelperRun(kind string, args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/helper/runs", req)
+	return callAndPrintWithTimeout(roleArchitect, http.MethodPost, "/api/v1/helper/runs", req, helperClientTimeout(req.TimeoutSec))
 }
 
 // parseHelperRunArgs 解析 helper run 子命令参数并组装请求体。
