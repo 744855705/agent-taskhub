@@ -1313,7 +1313,7 @@ test('v2.0 executorId: defaults to dsh, honors config, and lets TASKHUB_EXECUTOR
   await runCase('dsh-env-override', { executorId: 'dsh-desktop' }, 'dsh-env-override');
 });
 
-test('v2.1 model catalog and selectModel: reports resolveModelInfo efforts and locks chosen model on launch', async (t) => {
+test('v2.1 model catalog and session-local model: reports resolveModelInfo efforts and locks model without mutating global default', async (t) => {
   const dir = tempTokenDir(t);
   const tokenPath = writeToken(dir);
   const live = new Set();
@@ -1353,7 +1353,8 @@ test('v2.1 model catalog and selectModel: reports resolveModelInfo efforts and l
   t.after(() => server.close());
 
   const host = createMockHost();
-  const selectCalls = [];
+  const sessionLocalSelections = [];
+  let globalSelectCalls = 0;
   const origGet = host.ctx.get.bind(host.ctx);
   const llmService = {
     listProviders: () => [{ id: 'openkodo' }],
@@ -1364,12 +1365,20 @@ test('v2.1 model catalog and selectModel: reports resolveModelInfo efforts and l
         defaultEffort: 'high',
       },
     }),
+    resolveCallConfig: async () => ({}),
   };
   const sc = origGet('sessionController');
-  sc.selectModel = async (req) => {
-    selectCalls.push(req);
-    return { selected: req };
+  sc.selectModel = async () => {
+    globalSelectCalls += 1;
+    throw new Error('must never call sessionController.selectModel which mutates global default');
   };
+  sc.resolveAgent = async () => ({
+    agent: {
+      model: {
+        select: (sel) => sessionLocalSelections.push(sel),
+      },
+    },
+  });
   host.ctx.get = (name) => (name === 'llm' ? llmService : origGet(name));
 
   await mountBridge(t, host.ctx, {
@@ -1404,10 +1413,11 @@ test('v2.1 model catalog and selectModel: reports resolveModelInfo efforts and l
       prompt: 'implement',
     });
   }
-  assert.ok(await waitFor(() => selectCalls.length === 1, { timeout: 3000 }));
-  assert.equal(selectCalls[0].provider, 'openkodo');
-  assert.equal(selectCalls[0].model, 'deepseek-v4.1-flash-1214');
-  assert.equal(selectCalls[0].reasoningEffort, 'low');
+  assert.ok(await waitFor(() => sessionLocalSelections.length === 1, { timeout: 3000 }));
+  assert.equal(globalSelectCalls, 0, 'global default model must NEVER be mutated');
+  assert.equal(sessionLocalSelections[0].provider, 'openkodo');
+  assert.equal(sessionLocalSelections[0].model, 'deepseek-v4.1-flash-1214');
+  assert.equal(sessionLocalSelections[0].reasoningEffort, 'low');
 });
 
 test('v2.1 late llm/adapters-updated refreshes DSH model catalog after initial empty boot', async (t) => {

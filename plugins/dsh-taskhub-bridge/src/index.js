@@ -309,9 +309,6 @@ class DSHExecutorAdapter {
 
     const requestedModel = readString(req?.model);
     if (requestedModel) {
-      if (typeof sessionController.selectModel !== 'function') {
-        throw new Error(`taskhub-bridge: host sessionController.selectModel unavailable for requested model ${requestedModel}`);
-      }
       let provider = readString(req?.modelProvider);
       let model = requestedModel;
       if (!provider) {
@@ -327,11 +324,11 @@ class DSHExecutorAdapter {
         }
       }
       const effort = readString(req?.reasoningEffort);
-      const selection = { sessionId, model };
+      const selection = { model };
       if (provider) selection.provider = provider;
       if (effort && effort !== 'default' && effort !== 'none') selection.reasoningEffort = effort;
-      await sessionController.selectModel(selection);
-      this._log.info(`[taskhub-bridge] selected model for ${req?.taskId ?? sessionId}: provider=${provider || '(default)'} model=${model} effort=${selection.reasoningEffort || 'default'}`);
+      await applySessionLocalModel(this._ctx, sessionController, session, sessionId, selection, this._log);
+      this._log.info(`[taskhub-bridge] applied session-local model for ${req?.taskId ?? sessionId}: provider=${provider || '(default)'} model=${model} effort=${selection.reasoningEffort || 'default'}`);
     }
 
     this._pendingPrompts.set(sessionId, typeof req?.prompt === 'string' ? req.prompt : '');
@@ -702,4 +699,31 @@ function createLogger(ctx) {
     debug: (message) => emit('debug', message),
     error: (message) => emit('error', message),
   };
+}
+
+/**
+ * Apply a model selection strictly to this one managed session without ever calling
+ * `sessionController.selectModel()` (which mutates the user's global `agentDefaultModel`).
+ */
+async function applySessionLocalModel(ctx, sessionController, session, sessionId, selection, log) {
+  const llm = softService(ctx, 'llm', log);
+  if (llm && typeof llm.resolveCallConfig === 'function' && selection.provider && selection.model) {
+    await llm.resolveCallConfig(selection);
+  }
+  if (typeof sessionController?.resolveAgent === 'function') {
+    const resolved = await sessionController.resolveAgent(sessionId);
+    if (resolved && typeof resolved === 'object' && 'error' in resolved && resolved.error) {
+      throw resolved.error;
+    }
+    const agent = resolved?.agent ?? resolved;
+    if (typeof agent?.model?.select === 'function') {
+      agent.model.select(selection);
+      return;
+    }
+  }
+  if (typeof session?.append === 'function') {
+    session.append('model/selection', selection);
+    return;
+  }
+  throw new Error(`taskhub-bridge: cannot apply session-local model (${selection.provider || ''}/${selection.model}) without mutating global default`);
 }
