@@ -75,6 +75,9 @@ export function createBridgeRuntime(adapter, config = {}) {
   const sessionStates = new Map();
   const stateQueues = new Map();
   let heartbeatTimer = null;
+  let modelSyncTimer = null;
+  let lastRegisteredModelsKey = null;
+  let registerInFlight = null;
   const lifetime = new AbortController();
   let stopped = false;
   let started = false;
@@ -253,14 +256,32 @@ export function createBridgeRuntime(adapter, config = {}) {
           void reportState(sessionId);
         }
       }
+      if (typeof adapter.listModels === 'function') {
+        void refreshRegistration({ onlyIfChanged: true });
+      }
     }, runtimeConfig.heartbeatMs);
     if (typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref();
   }
 
   function stopHeartbeat() {
+    if (modelSyncTimer) {
+      clearTimeout(modelSyncTimer);
+      modelSyncTimer = null;
+    }
     if (!heartbeatTimer) return;
     clearInterval(heartbeatTimer);
     heartbeatTimer = null;
+  }
+
+  function scheduleDelayedModelSync() {
+    if (stopped || lifetime.signal.aborted || typeof adapter.listModels !== 'function') return;
+    if (modelSyncTimer) clearTimeout(modelSyncTimer);
+    modelSyncTimer = setTimeout(() => {
+      modelSyncTimer = null;
+      if (stopped || lifetime.signal.aborted) return;
+      void refreshRegistration({ onlyIfChanged: true });
+    }, 1500);
+    if (typeof modelSyncTimer.unref === 'function') modelSyncTimer.unref();
   }
 
   function notifyManaged(sessionId, taskId) {
@@ -449,28 +470,36 @@ export function createBridgeRuntime(adapter, config = {}) {
     }
   }
 
-  async function registerExecutor() {
-    let models = [];
-    if (typeof adapter.listModels === 'function') {
-      try {
-        const raw = await adapter.listModels();
-        if (Array.isArray(raw)) {
-          models = raw
-            .filter((item) => item && typeof item === 'object' && readString(item.id))
-            .map((item) => ({
-              id: readString(item.id),
-              provider: readString(item.provider) ?? '',
-              display_name: readString(item.display_name ?? item.displayName) ?? readString(item.id),
-              reasoning_efforts: Array.isArray(item.reasoning_efforts ?? item.reasoningEfforts)
-                ? (item.reasoning_efforts ?? item.reasoningEfforts).map((e) => readString(e)).filter(Boolean)
-                : [],
-              default_effort: readString(item.default_effort ?? item.defaultEffort) ?? '',
-              is_default: Boolean(item.is_default ?? item.isDefault),
-            }));
-        }
-      } catch (err) {
-        log.debug(`[taskhub-bridge] adapter.listModels failed (${describeError(err)})`);
-      }
+  async function collectAdapterModels() {
+    if (typeof adapter.listModels !== 'function') return [];
+    try {
+      const raw = await adapter.listModels();
+      if (!Array.isArray(raw)) return [];
+      return raw
+        .filter((item) => item && typeof item === 'object' && readString(item.id))
+        .map((item) => ({
+          id: readString(item.id),
+          provider: readString(item.provider) ?? '',
+          display_name: readString(item.display_name ?? item.displayName) ?? readString(item.id),
+          reasoning_efforts: Array.isArray(item.reasoning_efforts ?? item.reasoningEfforts)
+            ? (item.reasoning_efforts ?? item.reasoningEfforts).map((e) => readString(e)).filter(Boolean)
+            : [],
+          default_effort: readString(item.default_effort ?? item.defaultEffort) ?? '',
+          is_default: Boolean(item.is_default ?? item.isDefault),
+        }));
+    } catch (err) {
+      log.debug(`[taskhub-bridge] adapter.listModels failed (${describeError(err)})`);
+      return [];
+    }
+  }
+
+  async function registerExecutor(options = {}) {
+    if (stopped || lifetime.signal.aborted) return;
+    const onlyIfChanged = options?.onlyIfChanged === true;
+    const models = await collectAdapterModels();
+    const modelsKey = JSON.stringify(models);
+    if (onlyIfChanged && lastRegisteredModelsKey !== null && modelsKey === lastRegisteredModelsKey) {
+      return;
     }
     const regPayload = {
       executor_id: adapter.id,
@@ -488,9 +517,28 @@ export function createBridgeRuntime(adapter, config = {}) {
     }
     const result = await request('POST', '/api/v1/executors/register', regPayload);
     if (result.status === 404) return;
-    if (!result.ok && result.status !== 0) {
+    if (result.ok) {
+      lastRegisteredModelsKey = modelsKey;
+      if (models.length === 0 && typeof adapter.listModels === 'function' && !onlyIfChanged) {
+        // Async host providers (e.g. DSH llm adapters) often finish mounting shortly after bridge startup.
+        scheduleDelayedModelSync();
+      }
+      return;
+    }
+    if (result.status !== 0) {
       log.debug(`[taskhub-bridge] executor registration failed with status ${result.status}`);
     }
+  }
+
+  function refreshRegistration(options = {}) {
+    if (stopped || lifetime.signal.aborted) return Promise.resolve();
+    if (registerInFlight) {
+      return registerInFlight.then(() => registerExecutor(options), () => registerExecutor(options));
+    }
+    registerInFlight = registerExecutor(options).finally(() => {
+      registerInFlight = null;
+    });
+    return registerInFlight;
   }
 
   async function handleLaunchSession(payload) {
@@ -791,6 +839,7 @@ export function createBridgeRuntime(adapter, config = {}) {
   return {
     start,
     dispose,
+    refreshRegistration,
     handleQuestion,
     request,
     isManagedSession: (sessionId) => managedSessions.has(sessionId),

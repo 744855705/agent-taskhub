@@ -129,6 +129,7 @@ export interface BridgeHttpResult {
 export interface BridgeRuntime {
   start(): () => void;
   dispose(): Promise<void>;
+  refreshRegistration(): Promise<void>;
   handleQuestion(request: unknown, next?: () => unknown): Promise<unknown>;
   request(
     method: string,

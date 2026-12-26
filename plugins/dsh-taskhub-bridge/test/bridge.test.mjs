@@ -1409,3 +1409,59 @@ test('v2.1 model catalog and selectModel: reports resolveModelInfo efforts and l
   assert.equal(selectCalls[0].model, 'deepseek-v4.1-flash-1214');
   assert.equal(selectCalls[0].reasoningEffort, 'low');
 });
+
+test('v2.1 late llm/adapters-updated refreshes DSH model catalog after initial empty boot', async (t) => {
+  const dir = tempTokenDir(t);
+  const tokenPath = writeToken(dir);
+  const live = new Set();
+  const registrations = [];
+  const server = await createServer(async (req, res) => {
+    if (req.url.startsWith('/api/v1/events/launcher')) {
+      writeSseHead(res);
+      live.add(res);
+      req.on('close', () => live.delete(res));
+      return;
+    }
+    const body = await readBody(req);
+    if (req.method === 'POST' && req.url === '/api/v1/executors/register') {
+      registrations.push(body);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/api/v1/tasks') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, tasks: [] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end('{}');
+  });
+  t.after(() => server.close());
+
+  const host = createMockHost();
+  const origGet = host.ctx.get.bind(host.ctx);
+  let providersReady = false;
+  const llmService = {
+    listProviders: () => (providersReady ? [{ id: 'openkodo' }] : []),
+    listModels: async () => (providersReady ? [{ id: 'deepseek-v4.1-flash-1214', name: 'DeepSeek Flash' }] : []),
+    resolveModelInfo: async () => ({ reasoning: { efforts: [{ id: 'low' }, { id: 'high' }], defaultEffort: 'high' } }),
+  };
+  host.ctx.get = (name) => (name === 'llm' ? llmService : origGet(name));
+
+  await mountBridge(t, host.ctx, {
+    serverUrl: server.baseUrl,
+    tokenPath,
+    reconnectBaseMs: 10,
+    reconnectMaxMs: 20,
+  });
+  assert.ok(await waitFor(() => registrations.length === 1 && live.size === 1, { timeout: 3000 }));
+  assert.equal(registrations[0].models, undefined);
+
+  // Now simulate DSH llm providers finishing async mount and publishing llm/adapters-updated.
+  providersReady = true;
+  await host.ctx.emit('llm/adapters-updated');
+  assert.ok(await waitFor(() => registrations.length >= 2 && Array.isArray(registrations[registrations.length - 1].models) && registrations[registrations.length - 1].models.length === 1, { timeout: 3000 }));
+  assert.equal(registrations[registrations.length - 1].models[0].provider, 'openkodo');
+  assert.equal(registrations[registrations.length - 1].models[0].id, 'deepseek-v4.1-flash-1214');
+});

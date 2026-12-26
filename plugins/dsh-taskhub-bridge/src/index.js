@@ -129,10 +129,30 @@ export async function apply(ctx, patch) {
     };
     registerHook('approval/request', handleApprovalRequest, { prepend: true });
     registerHook('user-questions/request', handleQuestionRequest, { prepend: true });
+
+    let catalogRefreshTimer = null;
+    const scheduleCatalogRefresh = () => {
+      if (catalogRefreshTimer) clearTimeout(catalogRefreshTimer);
+      catalogRefreshTimer = setTimeout(() => {
+        catalogRefreshTimer = null;
+        if (typeof runtime?.refreshRegistration === 'function') {
+          void runtime.refreshRegistration({ onlyIfChanged: true });
+        }
+      }, 250);
+      if (typeof catalogRefreshTimer.unref === 'function') catalogRefreshTimer.unref();
+    };
+    registerHook('llm/adapters-updated', scheduleCatalogRefresh);
+    registerHook('internal/service', (serviceName) => {
+      if (serviceName === 'llm' || serviceName === 'agentDefaultModel') scheduleCatalogRefresh();
+    });
     runtime.start();
 
     let disposed = false;
     return () => {
+      if (catalogRefreshTimer) {
+        clearTimeout(catalogRefreshTimer);
+        catalogRefreshTimer = null;
+      }
       if (disposed) return runtime.dispose();
       disposed = true;
       for (const dispose of hookDisposers.splice(0)) {
