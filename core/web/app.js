@@ -3,7 +3,7 @@
 
   var EVENT_KEYS = ["escalated", "merge_conflict", "group_done", "manual_gate", "task_done", "pending_verify", "rework"];
   var SSE_EVENTS = [
-    "group_created", "group_started", "group_done", "group_updated", "group_deleted", "task_claimed", "task_unlocked",
+    "group_created", "group_started", "group_done", "group_abandoned", "group_updated", "group_deleted", "task_claimed", "task_unlocked",
     "task_updated", "task_manual_held", "task_manual_released", "task_manual_gate_waiting", "task_progress",
     "plan_submitted", "plan_approved", "plan_rejected", "execution_started",
     "verify_submitted", "rework_requested", "merge_started", "merge_reverted", "task_done",
@@ -34,7 +34,7 @@
   var boardIssueLimit = 60;
   var boardRuntimeLimit = 60;
   var GROUP_STATUS_LABELS = {
-    staged: "📦 已暂存·待启动", running: "🟢 进行中", done: "✅ 已完成"
+    staged: "📦 已暂存·待启动", running: "🟢 进行中", done: "✅ 已完成", abandoned: "⛔ 已终止"
   };
   var state = {
     groups: [], tasks: [], observers: [], notifierConfig: null,
@@ -490,6 +490,14 @@
     return fallback || "默认路由";
   }
 
+  function isTerminalGroupStatus(st) { return st === "done" || st === "abandoned"; }
+
+  function groupStatusBadgeClass(status) {
+    if (status === "done" || status === "abandoned") { return status; }
+    if (status === "running") { return "in-progress"; }
+    return "staged";
+  }
+
   function matchesGroupBaseFilters(group, includeStatus) {
     if (state.repoFilter && group.repo_path !== state.repoFilter) { return false; }
     if (state.architectFilter && String(group.owner_architect || "").trim() !== state.architectFilter) { return false; }
@@ -503,7 +511,7 @@
     if (!includeStatus) { return true; }
     var st = String(group.status || "staged");
     if (state.groupStatusFilter === "all") { return true; }
-    if (state.groupStatusFilter === "active") { return st !== "done"; }
+    if (state.groupStatusFilter === "active") { return !isTerminalGroupStatus(st); }
     return st === state.groupStatusFilter;
   }
 
@@ -518,7 +526,7 @@
           repos.push(group.repo_path);
           repoCounts[group.repo_path] = 0;
         }
-        if (state.groupStatusFilter === "all" || (state.groupStatusFilter === "active" ? group.status !== "done" : group.status === state.groupStatusFilter)) {
+        if (state.groupStatusFilter === "all" || (state.groupStatusFilter === "active" ? !isTerminalGroupStatus(group.status) : group.status === state.groupStatusFilter)) {
           repoCounts[group.repo_path] += 1;
         }
       }
@@ -639,20 +647,22 @@
   }
 
   function updateGroupStatusCounts() {
-    var counts = { active: 0, running: 0, staged: 0, done: 0, all: 0 };
+    var counts = { active: 0, running: 0, staged: 0, done: 0, abandoned: 0, all: 0 };
     state.groups.forEach(function (group) {
       if (!matchesGroupBaseFilters(group, false)) { return; }
       var st = String(group.status || "staged");
       counts.all += 1;
       if (st === "done") {
         counts.done += 1;
+      } else if (st === "abandoned") {
+        counts.abandoned += 1;
       } else {
         counts.active += 1;
         if (st === "running") { counts.running += 1; }
         else { counts.staged += 1; }
       }
     });
-    ["active", "running", "staged", "done", "all"].forEach(function (key) {
+    ["active", "running", "staged", "done", "abandoned", "all"].forEach(function (key) {
       var el = byId("gcount-" + key);
       if (el) { el.textContent = String(counts[key]); }
     });
@@ -674,6 +684,8 @@
       return hasUrgent ? 0 : 1;
     }
     if (st === "staged") { return 2; }
+    if (st === "done") { return 3; }
+    if (st === "abandoned") { return 4; }
     return 3;
   }
 
@@ -869,7 +881,7 @@
     var deleteButton = status === "staged"
       ? `<button class="btn btn-danger btn-sm" type="button" data-delete-group="${escapeHtml(group.group_id)}">删除暂存</button>`
       : "";
-    var isDone = status === "done";
+    var isDone = isTerminalGroupStatus(status);
     var collapsed = isDone && !state.expandedDoneGroups[group.group_id];
     var collapseButton = isDone
       ? `<button class="btn btn-ghost btn-sm" type="button" data-toggle-group="${escapeHtml(group.group_id)}">${collapsed ? "展开任务" : "收起任务"}</button>`
@@ -897,7 +909,7 @@
               <span class="group-id">${escapeHtml(group.group_id)}</span>
               <h2>${escapeHtml(group.title || group.group_id)}</h2>
             </button>
-            <span class="status-badge status-${escapeHtml(status === "done" ? "done" : status === "running" ? "in-progress" : "staged")}">${escapeHtml(GROUP_STATUS_LABELS[status] || status)}</span>
+            <span class="status-badge status-${escapeHtml(groupStatusBadgeClass(status))}">${escapeHtml(GROUP_STATUS_LABELS[status] || status)}</span>
             <span class="dispatch-badge dispatch-${escapeHtml(mode)}">${escapeHtml(dispatchModeLabel(mode))}</span>
           </div>
           <p class="group-meta">
@@ -1315,7 +1327,7 @@
           <div class="hero-title-row">
             <span class="group-id">${escapeHtml(group.group_id)}</span>
             <h2 class="hero-title">${escapeHtml(group.title || group.group_id)}</h2>
-            <span class="status-badge status-${escapeHtml(status === "done" ? "done" : status === "running" ? "in-progress" : "staged")}">${escapeHtml(GROUP_STATUS_LABELS[status] || status)}</span>
+            <span class="status-badge status-${escapeHtml(groupStatusBadgeClass(status))}">${escapeHtml(GROUP_STATUS_LABELS[status] || status)}</span>
             <span class="dispatch-badge dispatch-${escapeHtml(mode)}">${escapeHtml(dispatchModeLabel(mode))}</span>
           </div>
           <div class="hero-meta-row">

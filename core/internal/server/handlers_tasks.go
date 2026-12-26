@@ -238,13 +238,22 @@ func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request) {
 	if statusFilter != "" {
 		filtered := make([]model.Group, 0, len(groups))
 		for _, g := range groups {
-			if string(g.Status) == statusFilter {
+			if groupMatchesStatusFilter(g.Status, statusFilter) {
 				filtered = append(filtered, g)
 			}
 		}
 		groups = filtered
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "groups": groups})
+}
+
+// groupMatchesStatusFilter 统一 ?status= 口径：active 表示所有非终态组
+// （不含 done 与 abandoned），其余取值按组状态精确匹配以保持既有兼容。
+func groupMatchesStatusFilter(status model.GroupStatus, filter string) bool {
+	if filter == "active" {
+		return status != model.GroupDone && status != model.GroupAbandoned
+	}
+	return string(status) == filter
 }
 
 // handleGetGroup 返回单个任务组的完整自包含详情（含 notes、manifest_path 与全量任务列表）。

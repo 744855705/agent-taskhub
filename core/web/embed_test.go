@@ -261,3 +261,27 @@ func TestConsoleV20ExecutorPanelMarkers(t *testing.T) {
 		t.Fatalf("app.js must not expose ownership transfer UI")
 	}
 }
+
+// TestConsoleAbandonedTerminalMarkers 验证 v3 终态「已终止」标签、计数与筛选入口已内嵌。
+func TestConsoleAbandonedTerminalMarkers(t *testing.T) {
+	html, err := FS.ReadFile("index.html")
+	if err != nil {
+		t.Fatalf("read index.html: %v", err)
+	}
+	js, err := FS.ReadFile("app.js")
+	if err != nil {
+		t.Fatalf("read app.js: %v", err)
+	}
+	page := string(html)
+	for _, marker := range []string{`data-group-status="abandoned"`, `id="gcount-abandoned"`, `已终止`} {
+		if !strings.Contains(page, marker) {
+			t.Fatalf("index.html missing %s", marker)
+		}
+	}
+	script := string(js)
+	for _, marker := range []string{"group_abandoned", "abandoned: \"⛔ 已终止\"", "isTerminalGroupStatus", "groupStatusBadgeClass"} {
+		if !strings.Contains(script, marker) {
+			t.Fatalf("app.js missing %s", marker)
+		}
+	}
+}

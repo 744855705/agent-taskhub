@@ -172,6 +172,8 @@ func eventStatus(eventType string) string {
 		return "running"
 	case "group_done":
 		return "group_done"
+	case "group_abandoned":
+		return "abandoned"
 	case "task_claimed":
 		return "planning"
 	case "task_unlocked":
