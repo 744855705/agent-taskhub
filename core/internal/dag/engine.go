@@ -19,6 +19,7 @@ const (
 	eventGroupCreated    = "group_created"
 	eventGroupStarted    = "group_started"
 	eventGroupDone       = "group_done"
+	eventGroupAbandoned  = "group_abandoned"
 	eventGroupUpdated    = "group_updated"
 	eventGroupDeleted    = "group_deleted"
 	eventTaskClaimed     = "task_claimed"

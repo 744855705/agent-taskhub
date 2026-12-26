@@ -227,6 +227,7 @@ select:focus, input:focus, textarea:focus { border-color: var(--accent); box-sha
 .status-badge.status-pending { color: #ffd98a; border-color: rgba(246, 183, 60, 0.45); background: var(--warn-bg); }
 .status-badge.status-running { color: #8ff0c6; border-color: rgba(61, 220, 151, 0.45); background: var(--ok-bg); }
 .status-badge.status-done { color: #a9c8ff; border-color: rgba(79, 140, 255, 0.45); background: var(--accent-bg); }
+.status-badge.status-abandoned { color: #d7c2ff; border-color: rgba(168, 130, 255, 0.5); background: rgba(168, 130, 255, 0.14); }
 .status-badge.status-ready { color: #b7c8df; }
 .status-badge.status-cancelled { color: #a99ab5; border-color: rgba(169, 154, 181, 0.4); }
 .status-badge.status-architect-message { color: #c9b6ff; border-color: rgba(155, 122, 255, 0.5); background: rgba(155, 122, 255, 0.16); }
@@ -410,6 +411,7 @@ tr:last-child td { border-bottom: none; }
 .notes-editor-actions { display: flex; gap: 0.45rem; }
 .group-card.group-status-staged { border-color: rgba(246, 183, 60, 0.35); }
 .group-card.group-status-done { opacity: 0.88; }
+.group-card.group-status-abandoned { opacity: 0.78; border-color: rgba(168, 130, 255, 0.35); }
 .group-title-link { display: inline-flex; align-items: center; gap: 0.5rem; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; text-align: left; }
 .group-title-link:hover h2 { color: var(--accent); text-decoration: underline; }
 
