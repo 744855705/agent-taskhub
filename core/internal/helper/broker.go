@@ -25,6 +25,8 @@ import (
 
 const (
 	defaultClaimTimeout     = 5 * time.Second
+	defaultHelperTimeout    = 30 * time.Minute
+	maxHelperTimeout        = 60 * time.Minute
 	defaultMaxConcurrent    = 3
 	maxCompactAnswerBytes   = 12 * 1024
 	maxAccessSummaryEntries = 30
@@ -158,13 +160,13 @@ type runWaiter struct {
 	expired     bool
 }
 
-// defaultPolicies 是各 kind 的默认执行模式与超时（统一默认 600s、上限 600s，避免误杀长耗时编译/测试任务）。
+// defaultPolicies 是各 kind 的默认执行模式与超时（统一默认 1800s（30 分钟）、上限 3600s（60 分钟），避免误杀长耗时核查与测试任务）。
 func defaultPolicies() map[string]KindPolicy {
 	return map[string]KindPolicy{
-		model.HelperKindInspect: {ExecMode: model.HelperExecModeReadonly, DefaultTimeout: 600 * time.Second, MaxTimeout: 600 * time.Second},
-		model.HelperKindReview:  {ExecMode: model.HelperExecModeReadonly, DefaultTimeout: 600 * time.Second, MaxTimeout: 600 * time.Second},
-		model.HelperKindTest:    {ExecMode: model.HelperExecModeTest, DefaultTimeout: 600 * time.Second, MaxTimeout: 600 * time.Second},
-		model.HelperKindTriage:  {ExecMode: model.HelperExecModeTest, DefaultTimeout: 600 * time.Second, MaxTimeout: 600 * time.Second},
+		model.HelperKindInspect: {ExecMode: model.HelperExecModeReadonly, DefaultTimeout: defaultHelperTimeout, MaxTimeout: maxHelperTimeout},
+		model.HelperKindReview:  {ExecMode: model.HelperExecModeReadonly, DefaultTimeout: defaultHelperTimeout, MaxTimeout: maxHelperTimeout},
+		model.HelperKindTest:    {ExecMode: model.HelperExecModeTest, DefaultTimeout: defaultHelperTimeout, MaxTimeout: maxHelperTimeout},
+		model.HelperKindTriage:  {ExecMode: model.HelperExecModeTest, DefaultTimeout: defaultHelperTimeout, MaxTimeout: maxHelperTimeout},
 	}
 }
 

@@ -3,7 +3,27 @@ package main
 import (
 	"net/url"
 	"testing"
+	"time"
 )
+
+// TestHelperClientTimeoutDefaultsAndMax 覆盖默认 1800s（30 分钟）、上限 3600s（60 分钟）。
+func TestHelperClientTimeoutDefaultsAndMax(t *testing.T) {
+	cases := []struct {
+		input int
+		want  time.Duration
+	}{
+		{0, 1830 * time.Second},
+		{1800, 1830 * time.Second},
+		{3600, 3630 * time.Second},
+		{3601, 3630 * time.Second},
+		{600, 630 * time.Second},
+	}
+	for _, tc := range cases {
+		if got := helperClientTimeout(tc.input); got != tc.want {
+			t.Fatalf("helperClientTimeout(%d) = %s, want %s", tc.input, got, tc.want)
+		}
+	}
+}
 
 // TestParseCapabilitiesCSVSupportsHelper 覆盖 register-executor --capabilities 支持 helper。
 func TestParseCapabilitiesCSVSupportsHelper(t *testing.T) {

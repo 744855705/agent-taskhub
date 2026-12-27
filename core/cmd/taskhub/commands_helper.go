@@ -13,16 +13,18 @@ import (
 )
 
 const (
-	helperDefaultTimeoutSec = 600
-	helperMaxTimeoutSec     = 600
+	helperDefaultTimeoutSec = 1800
+	helperMaxTimeoutSec     = 3600
 	helperClientBuffer      = 30 * time.Second
 )
 
-// helperClientTimeout 返回略大于 Broker 执行超时的客户端超时，避免早于服务端 600s 超时掐断连接。
+// helperClientTimeout 返回略大于 Broker 执行超时的客户端超时，避免早于服务端执行超时掐断连接。
 func helperClientTimeout(timeoutSec int) time.Duration {
 	effective := timeoutSec
-	if effective <= 0 || effective > helperMaxTimeoutSec {
+	if effective <= 0 {
 		effective = helperDefaultTimeoutSec
+	} else if effective > helperMaxTimeoutSec {
+		effective = helperMaxTimeoutSec
 	}
 	return time.Duration(effective)*time.Second + helperClientBuffer
 }
@@ -67,7 +69,7 @@ func parseHelperRunArgs(kind string, args []string) (model.HelperRunRequest, err
 	worktree := fs.String("worktree", "", "任务 worktree 绝对路径")
 	group := fs.String("group", "", "任务组 ID（仅索引关联）")
 	task := fs.String("task", "", "任务 ID（仅索引关联）")
-	timeout := fs.Int("timeout", 0, "本次调用超时（秒）")
+	timeout := fs.Int("timeout", 0, "本次调用超时（秒，默认 1800，上限 3600）")
 	focus := fs.String("focus-paths", "", "重点路径 CSV")
 	var includeGitHistory *bool
 	var baseRef, specPaths, testCommands, logPaths *string

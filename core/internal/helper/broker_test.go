@@ -660,6 +660,14 @@ func TestBrokerTimeoutDispatchesHelperCancel(t *testing.T) {
 	}
 }
 
+func TestDefaultHelperPoliciesTimeouts(t *testing.T) {
+	for kind, policy := range defaultPolicies() {
+		if policy.DefaultTimeout != 30*time.Minute || policy.MaxTimeout != 60*time.Minute {
+			t.Fatalf("kind %s default/max timeout = %s/%s, want 30m/60m", kind, policy.DefaultTimeout, policy.MaxTimeout)
+		}
+	}
+}
+
 func TestBrokerWorkspaceMutatedDetection(t *testing.T) {
 	t.Run("dirty file marks workspace_mutated", func(t *testing.T) {
 		fx := newBrokerFixture(t, nil)

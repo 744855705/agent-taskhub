@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // helperToolNames 是五个架构师专属 Helper 工具名。
@@ -18,6 +19,25 @@ var helperToolNames = []string{
 	"helper_test",
 	"helper_triage",
 	"helper_configure",
+}
+
+// TestHelperClientTimeoutDefaultsAndMax 覆盖默认 1800s（30 分钟）、上限 3600s（60 分钟）。
+func TestHelperClientTimeoutDefaultsAndMax(t *testing.T) {
+	cases := []struct {
+		input int
+		want  time.Duration
+	}{
+		{0, 1830 * time.Second},
+		{1800, 1830 * time.Second},
+		{3600, 3630 * time.Second},
+		{3601, 3630 * time.Second},
+		{600, 630 * time.Second},
+	}
+	for _, tc := range cases {
+		if got := helperClientTimeout(tc.input); got != tc.want {
+			t.Fatalf("helperClientTimeout(%d) = %s, want %s", tc.input, got, tc.want)
+		}
+	}
 }
 
 // TestHelperToolsRoleIsolation 覆盖：5 个 Helper 工具仅出现在 architect 工具集。

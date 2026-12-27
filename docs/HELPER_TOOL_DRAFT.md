@@ -42,10 +42,10 @@ Helper 的目标就是把这类工作整体剥离到执行器侧的独立临时�
 
 | 工具名（MCP / CLI） | 功能定位 | 底层执行权限 (`exec_mode`) | 典型适用场景 | 默认超时 / 上限 |
 |---|---|---|---|---|
-| **`helper_inspect`**<br/>`taskhub helper inspect` | **代码调研与事实查证** | `readonly` | 拆包前大范围代码摸底、变更影响面/波及范围排查、Git 历史考古溯源、第三方库/底层协议源码查证、执行器提问的文档与代码查证 | 600s / 600s |
-| **`helper_review`**<br/>`taskhub helper review` | **对照核查与专项体检** | `readonly` | 大 Diff / 多文件终验前对照 `TASK.md` & `delivery_report.md` 核对、长计划存在性与越界初筛、跨端一致性与文档漂移巡检、并行合并冲突意图梳理、专项代码体检初筛（资源泄漏/错误吞咽/安全边界/死代码）、整组变更摘要草稿 | 600s / 600s |
-| **`helper_test`**<br/>`taskhub helper test` | **整组回归与集成测试** | `test` | **整组任务合并到集成枝后的统一回归测试与需求级集成测试**、多场景边界黑盒实测、全量单测与集成测试执行汇总 | 600s / 600s |
-| **`helper_triage`**<br/>`taskhub helper triage` | **排障定位与复现试错** | `test`（默认）或 `readonly`（`allow_repro=false`） | 几千行测试/编译报错日志的根因提炼、`session_stalled` 现场收集、偶发 Bug 的死胡同猜想验证与最小复现步骤提取 | 600s / 600s |
+| **`helper_inspect`**<br/>`taskhub helper inspect` | **代码调研与事实查证** | `readonly` | 拆包前大范围代码摸底、变更影响面/波及范围排查、Git 历史考古溯源、第三方库/底层协议源码查证、执行器提问的文档与代码查证 | 1800s / 3600s |
+| **`helper_review`**<br/>`taskhub helper review` | **对照核查与专项体检** | `readonly` | 大 Diff / 多文件终验前对照 `TASK.md` & `delivery_report.md` 核对、长计划存在性与越界初筛、跨端一致性与文档漂移巡检、并行合并冲突意图梳理、专项代码体检初筛（资源泄漏/错误吞咽/安全边界/死代码）、整组变更摘要草稿 | 1800s / 3600s |
+| **`helper_test`**<br/>`taskhub helper test` | **整组回归与集成测试** | `test` | **整组任务合并到集成枝后的统一回归测试与需求级集成测试**、多场景边界黑盒实测、全量单测与集成测试执行汇总 | 1800s / 3600s |
+| **`helper_triage`**<br/>`taskhub helper triage` | **排障定位与复现试错** | `test`（默认）或 `readonly`（`allow_repro=false`） | 几千行测试/编译报错日志的根因提炼、`session_stalled` 现场收集、偶发 Bug 的死胡同猜想验证与最小复现步骤提取 | 1800s / 3600s |
 
 另配一个路由管理工具：**`helper_configure`**（`taskhub helper configure` / `route`），负责查询与配置当前架构师的独立 Helper 三元组。
 
@@ -450,7 +450,7 @@ type ExecutorCapabilities struct {
 | `focus_paths` | string[] | 否 | 提示优先关注的文件或目录，减少盲搜 |
 | `task_id` | string | 否 | 可选关联任务 ID（仅做留痕索引，不影响任务状态机） |
 | `group_id` | string | 否 | 可选关联任务组 ID（如整组回归测试时关联，仅做留痕索引） |
-| `timeout_sec` | int | 否 | 单次超时秒数覆盖（不传则统一默认 600s，上限 600s；超出 600s 的重型任务应委派正式 Task 处理） |
+| `timeout_sec` | int | 否 | 单次超时秒数覆盖（不传则统一默认 1800s（30 分钟），上限 3600s（60 分钟）；超出 3600s 的重型任务应委派正式 Task 处理） |
 
 #### 各功能工具的专属参数与行为差异
 

@@ -9,15 +9,17 @@ import (
 )
 
 const (
-	helperDefaultTimeoutSec = 600
-	helperMaxTimeoutSec     = 600
+	helperDefaultTimeoutSec = 1800
+	helperMaxTimeoutSec     = 3600
 	helperClientBuffer      = 30 * time.Second
 )
 
 func helperClientTimeout(timeoutSec int) time.Duration {
 	effective := timeoutSec
-	if effective <= 0 || effective > helperMaxTimeoutSec {
+	if effective <= 0 {
 		effective = helperDefaultTimeoutSec
+	} else if effective > helperMaxTimeoutSec {
+		effective = helperMaxTimeoutSec
 	}
 	return time.Duration(effective)*time.Second + helperClientBuffer
 }
@@ -58,7 +60,7 @@ func (s *Server) helperInspectTool() tool {
 			"include_git_history": boolProp("可选：是否包含只读 git 历史信息"),
 			"group_id":            strProp("可选：任务组 ID（仅索引关联）"),
 			"task_id":             strProp("可选：任务 ID（仅索引关联）"),
-			"timeout_sec":         numProp("可选：本次调用超时（秒）"),
+			"timeout_sec":         numProp("可选：本次调用超时（秒，默认 1800，上限 3600）"),
 		}, "prompt", "repo_path"),
 		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
 			return s.callHelperRun(ctx, "inspect", args)
@@ -80,7 +82,7 @@ func (s *Server) helperReviewTool() tool {
 			"focus_paths":   arrayProp("可选：重点查看的仓库相对路径列表"),
 			"group_id":      strProp("可选：任务组 ID（仅索引关联）"),
 			"task_id":       strProp("可选：任务 ID（仅索引关联）"),
-			"timeout_sec":   numProp("可选：本次调用超时（秒）"),
+			"timeout_sec":   numProp("可选：本次调用超时（秒，默认 1800，上限 3600）"),
 		}, "prompt", "repo_path"),
 		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
 			return s.callHelperRun(ctx, "review", args)
@@ -102,7 +104,7 @@ func (s *Server) helperTestTool() tool {
 			"focus_paths":   arrayProp("可选：重点查看的仓库相对路径列表"),
 			"group_id":      strProp("可选：任务组 ID（仅索引关联）"),
 			"task_id":       strProp("可选：任务 ID（仅索引关联）"),
-			"timeout_sec":   numProp("可选：本次调用超时（秒）"),
+			"timeout_sec":   numProp("可选：本次调用超时（秒，默认 1800，上限 3600）"),
 		}, "prompt", "repo_path"),
 		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
 			return s.callHelperRun(ctx, "test", args)
@@ -124,7 +126,7 @@ func (s *Server) helperTriageTool() tool {
 			"focus_paths":   arrayProp("可选：重点查看的仓库相对路径列表"),
 			"group_id":      strProp("可选：任务组 ID（仅索引关联）"),
 			"task_id":       strProp("可选：任务 ID（仅索引关联）"),
-			"timeout_sec":   numProp("可选：本次调用超时（秒）"),
+			"timeout_sec":   numProp("可选：本次调用超时（秒，默认 1800，上限 3600）"),
 		}, "prompt", "repo_path"),
 		handler: func(ctx context.Context, args json.RawMessage) (any, error) {
 			return s.callHelperRun(ctx, "triage", args)
