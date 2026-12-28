@@ -13,6 +13,10 @@ export interface TaskHubBridgeConfig {
   tokenPath?: string;
   /** Executor id registered to TaskHub; overridden by TASKHUB_EXECUTOR_ID. Default: dsh. */
   executorId?: string;
+  /** Explicit DSH profile slug; auto-detected from host context/env/argv when omitted. */
+  profile?: string;
+  /** Human-readable executor display name; defaults to DeepSeek Harness (<profile>). */
+  displayName?: string;
   /** Permission preset applied to managed conversations. Default: 'danger-full-access'. */
   permissionPreset?: string;
   /** First reconnect delay in milliseconds. Default: 1000. */
@@ -41,6 +45,31 @@ export interface BridgeHostContext {
 }
 
 export declare function apply(ctx: BridgeHostContext, patch?: TaskHubBridgeConfig): Promise<void>;
+
+/** Options for DSH profile detection and executor identity resolution. */
+export interface ProfileDetectionOptions {
+  ctx?: BridgeHostContext | null;
+  config?: { profile?: string; executorId?: string; displayName?: string };
+  patch?: { profile?: string; executorId?: string; displayName?: string };
+  env?: Record<string, string | undefined>;
+  argv?: string[];
+  cwd?: string;
+}
+
+export interface ExecutorIdentity {
+  executorId: string;
+  displayName: string;
+  profile: string;
+}
+
+/** Normalize a raw profile label into a stable lowercase slug (empty when unusable). */
+export declare function normalizeProfileSlug(raw: unknown): string;
+
+/** Detect the current DSH profile from config, host ctx, env, argv, and cwd. */
+export declare function detectProfile(options?: ProfileDetectionOptions): string;
+
+/** Resolve the TaskHub executor id, display name, and profile for this host. */
+export declare function resolveExecutorIdentity(options?: ProfileDetectionOptions): ExecutorIdentity;
 
 /** Expand `~` and rebase the default ~/.taskhub root onto TASKHUB_HOME. */
 export declare function resolveTokenPath(rawPath?: string, env?: Record<string, string | undefined>): string;
