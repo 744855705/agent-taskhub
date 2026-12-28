@@ -11,7 +11,7 @@ import (
 func (s *Server) listExecutorsTool() tool {
 	return tool{
 		Name:        "list_executors",
-		Description: "列出已注册执行器（ID、显示名、类型、能力、在线状态与活跃任务数），可按 online 过滤。",
+		Description: "列出已注册执行器（ID、显示名、类型、profile、能力、在线状态与活跃任务数），可按 online 过滤。",
 		InputSchema: jsonObject(map[string]any{
 			"online": map[string]any{
 				"type":        "boolean",

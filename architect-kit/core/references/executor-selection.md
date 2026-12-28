@@ -17,6 +17,7 @@ taskhub list-executors --online --architect <architect_id>
 |---|---|
 | `executor_id` | 执行器唯一 ID（写进 `default_executor` / `target_executor`） |
 | `display_name` | 展示名 |
+| `profile` | 执行器 Profile 标识（如 `web` / `desktop`），同类型多实例按 profile 区分并各自以独立 `executor_id` 注册；未识别时为空省略 |
 | `kind` | 执行器类型标签 |
 | `capabilities` | `auto_session` / `steer` / `interrupt` / `question_modal` |
 | `models[]` | 该执行器上报的可用模型目录，每项含 `id`、`provider`、`display_name`、`reasoning_efforts[]`、`default_effort`、`is_default` |

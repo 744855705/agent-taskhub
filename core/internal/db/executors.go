@@ -14,7 +14,7 @@ import (
 // executorSelectColumns 固定 executors 查询列顺序，并附带实时 active_tasks 统计。
 //
 // 活跃任务口径由 v2.0 契约锁定：非终态且任务定向到该执行器，或已被该执行器认领。
-const executorSelectColumns = `e.executor_id, e.display_name, e.kind,
+const executorSelectColumns = `e.executor_id, e.display_name, e.kind, e.profile,
 	e.auto_session, e.steer, e.interrupt, e.question_modal, e.helper,
 	e.models_json,
 	e.status, e.last_seen_at, e.created_at, e.updated_at,
@@ -38,7 +38,7 @@ func scanExecutor(sc executorScanner) (*model.ExecutorRecord, error) {
 		helperCap  int
 		modelsJSON string
 	)
-	if err := sc.Scan(&rec.ExecutorID, &rec.DisplayName, &rec.Kind,
+	if err := sc.Scan(&rec.ExecutorID, &rec.DisplayName, &rec.Kind, &rec.Profile,
 		&auto, &steer, &interrupt, &modal, &helperCap, &modelsJSON,
 		&rec.Status, &rec.LastSeenAt, &rec.CreatedAt, &rec.UpdatedAt,
 		&rec.ActiveTasks); err != nil {
@@ -94,13 +94,14 @@ func (s *Store) UpsertExecutor(ctx context.Context, rec model.ExecutorRecord) (*
 		}
 	}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO executors (executor_id, display_name, kind,
+		`INSERT INTO executors (executor_id, display_name, kind, profile,
 		   auto_session, steer, interrupt, question_modal, helper, models_json,
 		   status, last_seen_at, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(executor_id) DO UPDATE SET
 		   display_name   = excluded.display_name,
 		   kind           = excluded.kind,
+		   profile        = excluded.profile,
 		   auto_session   = excluded.auto_session,
 		   steer          = excluded.steer,
 		   interrupt      = excluded.interrupt,
@@ -110,7 +111,7 @@ func (s *Store) UpsertExecutor(ctx context.Context, rec model.ExecutorRecord) (*
 		   status         = excluded.status,
 		   last_seen_at   = excluded.last_seen_at,
 		   updated_at     = excluded.updated_at`,
-		executorID, rec.DisplayName, rec.Kind,
+		executorID, rec.DisplayName, rec.Kind, rec.Profile,
 		boolInt(rec.Capabilities.AutoSession), boolInt(rec.Capabilities.Steer),
 		boolInt(rec.Capabilities.Interrupt), boolInt(rec.Capabilities.QuestionModal),
 		boolInt(rec.Capabilities.Helper),

@@ -40,6 +40,8 @@ export interface ExecutorAdapter {
   id: string;
   displayName: string;
   kind: string;
+  /** Optional DSH profile slug this executor belongs to (e.g. web / desktop). */
+  profile?: string;
   capabilities: ExecutorCapabilities;
   createSession(req: CreateSessionRequest): Promise<{ sessionId: string }>;
   sendMessage(req: SendMessageRequest): Promise<boolean | void>;

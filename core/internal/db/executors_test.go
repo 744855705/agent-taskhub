@@ -187,3 +187,153 @@ func TestV20ExecutorPersistenceHeartbeatAndActiveTasks(t *testing.T) {
 		t.Fatalf("online executors after transition = %+v want only online codex", online)
 	}
 }
+
+// TestV20ExecutorProfilePersistenceAndIsolation 覆盖 profile 落库、更新与其他 executor 隔离。
+func TestV20ExecutorProfilePersistenceAndIsolation(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "taskhub.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	ctx := context.Background()
+
+	web, err := store.UpsertExecutor(ctx, model.ExecutorRecord{
+		ExecutorID:  "dsh-web",
+		DisplayName: "DSH Web",
+		Kind:        "dsh",
+		Profile:     "web",
+		Models:      []model.ExecutorModelInfo{{ID: "model-web", Provider: "p-web"}},
+		Status:      model.ExecutorStatusOnline,
+	})
+	if err != nil {
+		t.Fatalf("upsert dsh-web: %v", err)
+	}
+	if web.Profile != "web" {
+		t.Fatalf("dsh-web profile = %q want web", web.Profile)
+	}
+	if _, err := store.UpsertExecutor(ctx, model.ExecutorRecord{
+		ExecutorID:  "dsh-desktop",
+		DisplayName: "DSH Desktop",
+		Kind:        "dsh",
+		Profile:     "desktop",
+		Models:      []model.ExecutorModelInfo{{ID: "model-desk", Provider: "p-desk"}},
+		Status:      model.ExecutorStatusOnline,
+	}); err != nil {
+		t.Fatalf("upsert dsh-desktop: %v", err)
+	}
+
+	records, err := store.ListExecutors(ctx, false)
+	if err != nil {
+		t.Fatalf("list executors: %v", err)
+	}
+	byID := map[string]model.ExecutorRecord{}
+	for _, rec := range records {
+		byID[rec.ExecutorID] = rec
+	}
+	if byID["dsh-web"].Profile != "web" || byID["dsh-desktop"].Profile != "desktop" {
+		t.Fatalf("listed profiles = web:%q desktop:%q", byID["dsh-web"].Profile, byID["dsh-desktop"].Profile)
+	}
+
+	if _, err := store.UpsertExecutor(ctx, model.ExecutorRecord{
+		ExecutorID:  "dsh-web",
+		DisplayName: "DSH Web",
+		Kind:        "dsh",
+		Profile:     "web-v2",
+		Models:      []model.ExecutorModelInfo{{ID: "model-web-v2", Provider: "p-web"}},
+		Status:      model.ExecutorStatusOnline,
+	}); err != nil {
+		t.Fatalf("re-upsert dsh-web: %v", err)
+	}
+	webRecord, err := store.GetExecutor(ctx, "dsh-web")
+	if err != nil {
+		t.Fatalf("get dsh-web: %v", err)
+	}
+	if webRecord.Profile != "web-v2" || len(webRecord.Models) != 1 || webRecord.Models[0].ID != "model-web-v2" {
+		t.Fatalf("dsh-web after update = %+v", webRecord)
+	}
+	desktopRecord, err := store.GetExecutor(ctx, "dsh-desktop")
+	if err != nil {
+		t.Fatalf("get dsh-desktop: %v", err)
+	}
+	if desktopRecord.Profile != "desktop" || len(desktopRecord.Models) != 1 || desktopRecord.Models[0].ID != "model-desk" {
+		t.Fatalf("dsh-desktop must remain intact, got %+v", desktopRecord)
+	}
+}
+
+// TestV20LegacyExecutorsProfileColumnMigrationIdempotent 覆盖旧 executors 表缺 profile 列时的幂等补列与数据保留。
+func TestV20LegacyExecutorsProfileColumnMigrationIdempotent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "taskhub.db")
+	raw, err := sql.Open(driverName, path)
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	legacyStatements := []string{
+		`CREATE TABLE executors (
+			executor_id TEXT PRIMARY KEY,
+			display_name TEXT NOT NULL DEFAULT '',
+			kind TEXT NOT NULL DEFAULT '',
+			auto_session INTEGER NOT NULL DEFAULT 0,
+			steer INTEGER NOT NULL DEFAULT 0,
+			interrupt INTEGER NOT NULL DEFAULT 0,
+			question_modal INTEGER NOT NULL DEFAULT 0,
+			helper INTEGER NOT NULL DEFAULT 0,
+			models_json TEXT NOT NULL DEFAULT '[]',
+			status TEXT NOT NULL DEFAULT 'offline',
+			last_seen_at TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		)`,
+		"INSERT INTO executors (executor_id, display_name, kind, status, created_at, updated_at) VALUES ('dsh-legacy', 'Legacy', 'dsh', 'offline', 't0', 't0')",
+	}
+	for _, stmt := range legacyStatements {
+		if _, err := raw.Exec(stmt); err != nil {
+			_ = raw.Close()
+			t.Fatalf("prepare legacy executors table: %v", err)
+		}
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close raw sqlite: %v", err)
+	}
+
+	store, err := Open(path)
+	if err != nil {
+		t.Fatalf("open store on legacy executors table: %v", err)
+	}
+	ctx := context.Background()
+	legacy, err := store.GetExecutor(ctx, "dsh-legacy")
+	if err != nil {
+		t.Fatalf("get migrated legacy executor: %v", err)
+	}
+	if legacy.Profile != "" || legacy.DisplayName != "Legacy" || legacy.Kind != "dsh" {
+		t.Fatalf("legacy executor after migration = %+v", legacy)
+	}
+	if _, err := store.UpsertExecutor(ctx, model.ExecutorRecord{
+		ExecutorID: "dsh-web", DisplayName: "DSH Web", Kind: "dsh", Profile: "web",
+		Status: model.ExecutorStatusOnline,
+	}); err != nil {
+		t.Fatalf("upsert dsh-web after migration: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+
+	store, err = Open(path)
+	if err != nil {
+		t.Fatalf("reopen migrated db: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	legacy, err = store.GetExecutor(ctx, "dsh-legacy")
+	if err != nil {
+		t.Fatalf("re-read legacy executor: %v", err)
+	}
+	if legacy.Profile != "" || legacy.DisplayName != "Legacy" {
+		t.Fatalf("second migration changed legacy executor: %+v", legacy)
+	}
+	web, err := store.GetExecutor(ctx, "dsh-web")
+	if err != nil {
+		t.Fatalf("re-read dsh-web: %v", err)
+	}
+	if web.Profile != "web" {
+		t.Fatalf("second migration lost profile: %+v", web)
+	}
+}

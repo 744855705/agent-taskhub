@@ -537,6 +537,7 @@ tr:last-child td { border-bottom: none; }
 .executor-name { display: flex; flex-direction: column; gap: 0.15rem; min-width: 0; }
 .executor-name strong { font-size: 0.9rem; word-break: break-word; }
 .executor-name code { color: var(--muted); font-size: 0.74rem; word-break: break-all; }
+.executor-profile-badge { align-self: flex-start; display: inline-flex; align-items: center; padding: 0.06rem 0.42rem; border: 1px solid rgba(116, 160, 255, 0.45); border-radius: 999px; color: #9db8ff; background: var(--accent-bg); font-size: 0.7rem; line-height: 1.35; word-break: break-all; }
 .executor-status-badge { display: inline-flex; align-items: center; padding: 0.12rem 0.45rem; border-radius: 999px; font-size: 0.72rem; border: 1px solid var(--line); white-space: nowrap; }
 .executor-status-badge.is-online { color: #8ff0c6; border-color: rgba(61, 220, 151, 0.45); background: var(--ok-bg); }
 .executor-status-badge.is-offline { color: var(--muted); background: rgba(147, 160, 180, 0.08); }

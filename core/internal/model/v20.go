@@ -34,6 +34,7 @@ type ExecutorRecord struct {
 	ExecutorID   string               `json:"executor_id"`
 	DisplayName  string               `json:"display_name"`
 	Kind         string               `json:"kind"`
+	Profile      string               `json:"profile,omitempty"`
 	Capabilities ExecutorCapabilities `json:"capabilities"`
 	Models       []ExecutorModelInfo  `json:"models"`
 	Status       string               `json:"status"` // "online" | "offline"
