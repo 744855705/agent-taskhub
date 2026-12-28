@@ -15,6 +15,7 @@ func (s *Server) handleRegisterExecutor(w http.ResponseWriter, r *http.Request) 
 		ExecutorID   string                     `json:"executor_id"`
 		DisplayName  string                     `json:"display_name"`
 		Kind         string                     `json:"kind"`
+		Profile      string                     `json:"profile"`
 		Capabilities model.ExecutorCapabilities `json:"capabilities"`
 		Models       []model.ExecutorModelInfo  `json:"models"`
 	}
@@ -51,6 +52,7 @@ func (s *Server) handleRegisterExecutor(w http.ResponseWriter, r *http.Request) 
 		ExecutorID:   executorID,
 		DisplayName:  strings.TrimSpace(req.DisplayName),
 		Kind:         strings.TrimSpace(req.Kind),
+		Profile:      strings.TrimSpace(req.Profile),
 		Capabilities: req.Capabilities,
 		Models:       models,
 	})

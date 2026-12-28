@@ -46,6 +46,7 @@ func (r *SQLiteExecutorRegistry) Register(ctx context.Context, record model.Exec
 	}
 	record.DisplayName = strings.TrimSpace(record.DisplayName)
 	record.Kind = strings.TrimSpace(record.Kind)
+	record.Profile = strings.TrimSpace(record.Profile)
 	now := model.Now()
 	record.Status = model.ExecutorStatusOnline
 	record.LastSeenAt = now
