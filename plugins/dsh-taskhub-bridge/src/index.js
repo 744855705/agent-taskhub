@@ -13,6 +13,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { createBridgeRuntime, resolveTokenPath } from '../../../packages/taskhub-executor-sdk/src/index.js';
 import {
@@ -128,12 +129,139 @@ function slugFromProfilePackageJson(rawPath) {
   return '';
 }
 
-function extractProfileFromPath(rawPath) {
+function fileUrlToPathSafe(rawPath) {
   const value = readString(rawPath);
+  if (!value) return '';
+  if (!/^file:\/\//i.test(value)) return value;
+  try {
+    return fileURLToPath(value);
+  } catch {
+    return '';
+  }
+}
+
+function extractProfileFromPath(rawPath) {
+  const value = fileUrlToPathSafe(rawPath);
   if (!value) return '';
   const fromSegments = slugFromProfilePathSegments(value);
   if (fromSegments) return fromSegments;
   return slugFromProfilePackageJson(value);
+}
+
+function profileFromUserAgentSuffix(raw) {
+  const value = readString(raw);
+  if (!value) return '';
+  const match = /^dsh-profile\/(.+)$/i.exec(value);
+  if (!match) return '';
+  let decoded = match[1];
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // Keep raw segment if percent-decoding fails.
+  }
+  return normalizeProfileSlug(decoded);
+}
+
+function profileFromProfileContext(ctx) {
+  const profileContext = softGet(ctx, 'profileContext');
+  if (!profileContext) return '';
+  const direct = profileValueToSlug(profileContext);
+  if (direct) return direct;
+  if (typeof profileContext !== 'object') return '';
+  for (const field of ['dir', 'patchPath']) {
+    const slug = extractProfileFromPath(safeProperty(profileContext, field));
+    if (slug) return slug;
+  }
+  return '';
+}
+
+function profileFromLoader(ctx) {
+  const loader = softGet(ctx, 'loader');
+  if (!loader || typeof loader !== 'object') return '';
+  const directPaths = [
+    safeProperty(loader, 'baseDir'),
+    safeProperty(loader, 'filename'),
+    safeProperty(safeProperty(loader, 'context'), 'baseUrl'),
+    safeProperty(safeProperty(safeProperty(loader, 'root'), 'ctx'), 'baseUrl'),
+  ];
+  for (const candidate of directPaths) {
+    const slug = extractProfileFromPath(candidate);
+    if (slug) return slug;
+  }
+  try {
+    const entriesFn = safeProperty(loader, 'entries');
+    if (typeof entriesFn === 'function') {
+      const iterable = entriesFn.call(loader);
+      if (iterable && typeof iterable[Symbol.iterator] === 'function') {
+        for (const entry of iterable) {
+          const options = safeProperty(entry, 'options');
+          const config = safeProperty(options, 'config');
+          const candidates = [
+            safeProperty(config, 'path'),
+            safeProperty(options, 'path'),
+            safeProperty(safeProperty(safeProperty(entry, 'subtree'), 'context'), 'baseUrl'),
+          ];
+          for (const candidate of candidates) {
+            const slug = extractProfileFromPath(candidate);
+            if (slug) return slug;
+          }
+        }
+      }
+    }
+  } catch {
+    // Loader entry inspection is best-effort; never fail startup.
+  }
+  return '';
+}
+
+function launchEnvironmentValue(ctx, name) {
+  const snapshot = softGet(ctx, 'launchEnvironment');
+  if (!snapshot || typeof snapshot !== 'object') return '';
+  let getter;
+  try {
+    getter = snapshot.get;
+  } catch {
+    return '';
+  }
+  if (typeof getter !== 'function') return '';
+  try {
+    const entry = getter.call(snapshot, name);
+    if (typeof entry === 'string') return entry;
+    return readString(safeProperty(entry, 'value')) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function isDshCliScript(scriptPath) {
+  const value = readString(scriptPath);
+  if (!value) return false;
+  const base = path.basename(value).toLowerCase();
+  if (base === 'bin.js' || base === 'bin.mjs' || base === 'dsh' || base === 'dsh.js' || base === 'dsh.mjs') {
+    return true;
+  }
+  const normalized = value.replace(/\\/g, '/').toLowerCase();
+  return /\/apps\/cli\//.test(normalized) && !normalized.includes('desktop-host');
+}
+
+function profileFromCliArgv(argv) {
+  if (!Array.isArray(argv) || argv.length < 2) return '';
+  const cmd0 = readString(argv[0]);
+  const base0 = cmd0 ? path.basename(cmd0).toLowerCase() : '';
+  const isRuntime = ['node', 'nodejs', 'node.exe', 'electron', 'electron.exe', 'bun', 'deno'].includes(base0)
+    || base0.startsWith('node');
+  let startIndex = -1;
+  if (isRuntime) {
+    if (argv.length >= 3 && isDshCliScript(argv[1])) startIndex = 2;
+  } else if (base0 === 'dsh' || base0 === 'dsh.exe' || base0 === 'deepseek-harness') {
+    startIndex = 1;
+  }
+  if (startIndex < 0 || startIndex >= argv.length) return '';
+  const first = readString(argv[startIndex]);
+  if (!first || first.startsWith('-')) return '';
+  if (first === 'plugin') return '';
+  if (first.includes('/') || first.includes('\\')) return '';
+  return normalizeProfileSlug(first);
 }
 
 /** Detect the current DSH profile from explicit config, host context, env, argv, and cwd. */
@@ -148,7 +276,8 @@ export function detectProfile(options = {}) {
   } = options && typeof options === 'object' ? options : {};
   const cfg = config ?? patch;
 
-  const fromTaskHubEnv = normalizeProfileSlug(safeProperty(env, 'TASKHUB_EXECUTOR_PROFILE'));
+  const fromTaskHubEnv = normalizeProfileSlug(safeProperty(env, 'TASKHUB_EXECUTOR_PROFILE'))
+    || normalizeProfileSlug(launchEnvironmentValue(ctx, 'TASKHUB_EXECUTOR_PROFILE'));
   if (fromTaskHubEnv) return fromTaskHubEnv;
 
   const fromConfig = normalizeProfileSlug(safeProperty(cfg, 'profile'));
@@ -159,18 +288,22 @@ export function detectProfile(options = {}) {
     if (fromCtxProfile) return fromCtxProfile;
     const fromCtxProfileService = profileValueToSlug(softGet(ctx, 'profile'));
     if (fromCtxProfileService) return fromCtxProfileService;
+    const fromCtxProfileContext = profileFromProfileContext(ctx);
+    if (fromCtxProfileContext) return fromCtxProfileContext;
     const ctxPathReaders = [
+      () => safeProperty(ctx, 'baseUrl'),
       () => safeProperty(ctx, 'baseDir'),
+      () => safeProperty(safeProperty(ctx, 'root'), 'baseUrl'),
       () => safeProperty(safeProperty(ctx, 'root'), 'baseDir'),
       () => safeProperty(safeProperty(ctx, 'app'), 'baseDir'),
       () => safeProperty(ctx, 'cwd'),
-      () => safeProperty(softGet(ctx, 'loader'), 'baseDir'),
-      () => safeProperty(softGet(ctx, 'loader'), 'filename'),
     ];
     for (const readPath of ctxPathReaders) {
       const slug = extractProfileFromPath(readPath());
       if (slug) return slug;
     }
+    const fromLoader = profileFromLoader(ctx);
+    if (fromLoader) return fromLoader;
   }
 
   const fromHostProfile = normalizeProfileSlug(safeProperty(env, 'DSH_PROFILE'));
@@ -179,6 +312,20 @@ export function detectProfile(options = {}) {
   if (fromHostProfileName) return fromHostProfileName;
   const fromHostProfileDir = extractProfileFromPath(safeProperty(env, 'DSH_PROFILE_DIR'));
   if (fromHostProfileDir) return fromHostProfileDir;
+  const fromUserAgentSuffix = profileFromUserAgentSuffix(safeProperty(env, 'DSH_USER_AGENT_SUFFIX'));
+  if (fromUserAgentSuffix) return fromUserAgentSuffix;
+  if (ctx) {
+    const launchEnvReaders = [
+      () => normalizeProfileSlug(launchEnvironmentValue(ctx, 'DSH_PROFILE')),
+      () => normalizeProfileSlug(launchEnvironmentValue(ctx, 'DSH_PROFILE_NAME')),
+      () => extractProfileFromPath(launchEnvironmentValue(ctx, 'DSH_PROFILE_DIR')),
+      () => profileFromUserAgentSuffix(launchEnvironmentValue(ctx, 'DSH_USER_AGENT_SUFFIX')),
+    ];
+    for (const readLaunchEnv of launchEnvReaders) {
+      const slug = readLaunchEnv();
+      if (slug) return slug;
+    }
+  }
 
   if (Array.isArray(argv)) {
     for (let index = 0; index < argv.length; index += 1) {
@@ -197,6 +344,8 @@ export function detectProfile(options = {}) {
         if (slug) return slug;
       }
     }
+    const fromCliPositional = profileFromCliArgv(argv);
+    if (fromCliPositional) return fromCliPositional;
   }
 
   return extractProfileFromPath(cwd) || '';

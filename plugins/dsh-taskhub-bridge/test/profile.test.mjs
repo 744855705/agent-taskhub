@@ -455,3 +455,232 @@ test('reconnect hydration only adopts tasks addressed to the current profile exe
   await delay(80);
   assert.equal(mock.state.stateReports.some((report) => report.taskId === 'T-DESKTOP-OTHER'), false);
 });
+
+test('detectProfile reads real DSH host sources: profileContext, baseUrl, loader, launchEnvironment, and USER_AGENT suffix', () => {
+  // Cordis profileContext service provided by DSH runProfile()
+  assert.equal(
+    detectProfile({
+      ctx: {
+        get: (name) => (name === 'profileContext'
+          ? { name: 'Web', dir: '/home/u/.dsh/profiles/web', patchPath: '/home/u/.dsh/profiles/web/cordis.patch.yml' }
+          : undefined),
+      },
+      env: {},
+      argv: [],
+      cwd: '/tmp',
+    }),
+    'web',
+  );
+  assert.equal(
+    detectProfile({
+      ctx: { get: (name) => (name === 'profileContext' ? { dir: '/tmp/u/.dsh/profiles/custom-dir' } : undefined) },
+      env: {},
+      argv: [],
+      cwd: '/tmp',
+    }),
+    'custom-dir',
+  );
+
+  // Cordis ctx.baseUrl (file:// URL set by boot() / Include)
+  assert.equal(
+    detectProfile({ ctx: { baseUrl: 'file:///home/u/.dsh/profiles/web/' }, env: {}, argv: [], cwd: '/tmp' }),
+    'web',
+  );
+  assert.equal(
+    detectProfile({ ctx: { baseUrl: 'file:///home/u/.dsh/profiles/My%20Work/' }, env: {}, argv: [], cwd: '/tmp' }),
+    'my-work',
+  );
+  assert.equal(
+    detectProfile({ ctx: { root: { baseUrl: 'file:///home/u/.dsh/profiles/root-prof/' } }, env: {}, argv: [], cwd: '/tmp' }),
+    'root-prof',
+  );
+
+  // Cordis Loader service (context.baseUrl + include entry options.config.path)
+  assert.equal(
+    detectProfile({
+      ctx: {
+        get: (name) => (name === 'loader'
+          ? { context: { baseUrl: 'file:///home/u/.dsh/profiles/web/' } }
+          : undefined),
+      },
+      env: {},
+      argv: [],
+      cwd: '/tmp',
+    }),
+    'web',
+  );
+  assert.equal(
+    detectProfile({
+      ctx: {
+        get: (name) => (name === 'loader'
+          ? {
+              entries: () => [
+                { options: { id: 'include', config: { path: 'file:///home/u/.dsh/profiles/desktop/cordis.yml' } } },
+              ],
+            }
+          : undefined),
+      },
+      env: {},
+      argv: [],
+      cwd: '/tmp',
+    }),
+    'desktop',
+  );
+
+  // DSH_USER_AGENT_SUFFIX set by runProfile()
+  assert.equal(
+    detectProfile({ env: { DSH_USER_AGENT_SUFFIX: 'dsh-profile/web' }, argv: [], cwd: '/tmp' }),
+    'web',
+  );
+  assert.equal(
+    detectProfile({ env: { DSH_USER_AGENT_SUFFIX: 'dsh-profile/My%20Work' }, argv: [], cwd: '/tmp' }),
+    'my-work',
+  );
+
+  // launchEnvironment snapshot (e.g. .env layers not materialized into process.env)
+  assert.equal(
+    detectProfile({
+      ctx: { get: (name) => (name === 'launchEnvironment' ? { get: (key) => (key === 'DSH_PROFILE' ? { value: 'beta' } : undefined) } : undefined) },
+      env: {},
+      argv: [],
+      cwd: '/tmp',
+    }),
+    'beta',
+  );
+  assert.equal(
+    detectProfile({
+      ctx: { get: (name) => (name === 'launchEnvironment' ? { get: (key) => (key === 'TASKHUB_EXECUTOR_PROFILE' ? { value: 'override-from-dotenv' } : undefined) } : undefined) },
+      env: {},
+      argv: [],
+      cwd: '/tmp',
+    }),
+    'override-from-dotenv',
+  );
+});
+
+test('detectProfile reads DSH CLI positional profile shorthand without misparsing desktop-host argv', () => {
+  assert.equal(
+    detectProfile({
+      env: {},
+      argv: ['/usr/bin/node', '/home/u/deepseek-harness/apps/cli/lib/bin.js', 'web'],
+      cwd: '/tmp',
+    }),
+    'web',
+  );
+  assert.equal(
+    detectProfile({
+      env: {},
+      argv: ['/usr/bin/node', '/home/u/deepseek-harness/apps/cli/lib/bin.js', 'headless', 'run tests'],
+      cwd: '/tmp',
+    }),
+    'headless',
+  );
+  assert.equal(
+    detectProfile({
+      env: {},
+      argv: ['/home/u/.local/bin/dsh', 'Rescue'],
+      cwd: '/tmp',
+    }),
+    'rescue',
+  );
+  // Electron desktop-host argv must not treat runtimeDir/projectDir as profile
+  assert.equal(
+    detectProfile({
+      env: {},
+      argv: ['/opt/electron', '/home/u/dsh-desktop-host/lib/index.js', '/home/u/runtime', '/home/u/project'],
+      cwd: '/tmp',
+    }),
+    '',
+  );
+  // Positional shorthand must not parse -p
+  assert.equal(
+    detectProfile({
+      env: {},
+      argv: ['/usr/bin/node', '/home/u/deepseek-harness/apps/cli/lib/bin.js', '-p', 'web'],
+      cwd: '/tmp',
+    }),
+    '',
+  );
+  // CLI plugin subcommand is not a booted profile
+  assert.equal(
+    detectProfile({
+      env: {},
+      argv: ['/usr/bin/node', '/home/u/deepseek-harness/apps/cli/lib/bin.js', 'plugin', 'add', 'x'],
+      cwd: '/tmp',
+    }),
+    '',
+  );
+});
+
+test('detectProfile prioritizes profileContext/baseUrl over suffix and stays safe on throwing strict proxies', () => {
+  assert.equal(
+    detectProfile({
+      ctx: {
+        get: (name) => (name === 'profileContext' ? { name: 'web' } : undefined),
+        baseUrl: 'file:///home/u/.dsh/profiles/fallback-base/',
+      },
+      env: { DSH_USER_AGENT_SUFFIX: 'dsh-profile/fallback-suffix' },
+      argv: ['/usr/bin/node', '/home/u/deepseek-harness/apps/cli/lib/bin.js', 'fallback-argv'],
+      cwd: '/tmp/u/.dsh/profiles/fallback-cwd',
+    }),
+    'web',
+  );
+
+  const hostileProxy = new Proxy({}, {
+    get() {
+      throw new Error('strict proxy denied');
+    },
+  });
+  const throwingCtx = {
+    get baseUrl() { throw new Error('denied baseUrl'); },
+    get profile() { throw new Error('denied profile'); },
+    get(name) {
+      if (name === 'loader' || name === 'profileContext' || name === 'launchEnvironment') {
+        return hostileProxy;
+      }
+      if (name === 'profile') throw new Error('denied profile service');
+      return undefined;
+    },
+  };
+  assert.equal(detectProfile({ ctx: throwingCtx, env: {}, argv: [], cwd: '/tmp' }), '');
+});
+
+test('apply detects profile from DSH profileContext/baseUrl and positional CLI argv', async (t) => {
+  const tokenPath = writeToken(t);
+  const mock = await createTaskHubMock(t, { tasks: [] });
+
+  const profileContextHost = await createHost('/tmp/neutral');
+  profileContextHost.ctx.baseUrl = 'file:///home/u/.dsh/profiles/desktop-app/';
+  const originalGet = profileContextHost.ctx.get;
+  profileContextHost.ctx.get = (name) => (name === 'profileContext' ? { name: 'web' } : originalGet(name));
+  await apply(profileContextHost.ctx, {
+    serverUrl: mock.baseUrl,
+    tokenPath,
+    reconnectBaseMs: 10,
+    reconnectMaxMs: 20,
+    env: {},
+    argv: [],
+    cwd: '/tmp',
+  });
+  t.after(() => profileContextHost.ctx.dispose());
+  assert.ok(await waitFor(() => mock.state.streams.has('dsh-web') && mock.state.registrations.some((item) => item.executor_id === 'dsh-web')));
+  const regWeb = mock.state.registrations.find((item) => item.executor_id === 'dsh-web');
+  assert.equal(regWeb.display_name, 'DeepSeek Harness (web)');
+  assert.equal(regWeb.profile, 'web');
+
+  const cliHost = await createHost('/tmp/neutral-cli');
+  await apply(cliHost.ctx, {
+    serverUrl: mock.baseUrl,
+    tokenPath,
+    reconnectBaseMs: 10,
+    reconnectMaxMs: 20,
+    env: {},
+    argv: ['/usr/bin/node', '/home/u/deepseek-harness/apps/cli/lib/bin.js', 'staging'],
+    cwd: '/tmp',
+  });
+  t.after(() => cliHost.ctx.dispose());
+  assert.ok(await waitFor(() => mock.state.streams.has('dsh-staging') && mock.state.registrations.some((item) => item.executor_id === 'dsh-staging')));
+  const regStaging = mock.state.registrations.find((item) => item.executor_id === 'dsh-staging');
+  assert.equal(regStaging.display_name, 'DeepSeek Harness (staging)');
+  assert.equal(regStaging.profile, 'staging');
+});

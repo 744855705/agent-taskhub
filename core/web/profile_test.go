@@ -47,3 +47,47 @@ func TestConsoleProfileBadgeAndDropdownMarkers(t *testing.T) {
 		}
 	}
 }
+
+// TestConsoleExecutorStatusTabsMarkers 验证执行器在线/离线列表通过标题旁的 tab 切换。
+func TestConsoleExecutorStatusTabsMarkers(t *testing.T) {
+	js, err := FS.ReadFile("app.js")
+	if err != nil {
+		t.Fatalf("read app.js: %v", err)
+	}
+	script := string(js)
+	for _, marker := range []string{
+		`executorStatusTab: "online"`,
+		`<h3>🛰️ 执行器在线状态</h3>`,
+		`class="executor-title-row"`,
+		`class="executor-status-tabs"`,
+		`data-executor-status-tab="online"`,
+		`data-executor-status-tab="offline"`,
+		`var onlineList = list.filter`,
+		`var offlineList = list.filter`,
+		`var visibleList = statusTab === "offline" ? offlineList : onlineList`,
+		`暂无在线执行器`,
+		`暂无离线执行器`,
+		`button[data-executor-status-tab]`,
+	} {
+		if !strings.Contains(script, marker) {
+			t.Fatalf("app.js missing executor status tab marker %s", marker)
+		}
+	}
+	if strings.Contains(script, "console.") {
+		t.Fatalf("app.js must not contain console.*")
+	}
+	css, err := FS.ReadFile("app.css")
+	if err != nil {
+		t.Fatalf("read app.css: %v", err)
+	}
+	cssText := string(css)
+	for _, marker := range []string{".executor-title-row", ".executor-status-tabs", ".executor-status-tab"} {
+		if !strings.Contains(cssText, marker) {
+			t.Fatalf("app.css missing executor status tab style %s", marker)
+		}
+	}
+	lowerCSS := strings.ToLower(cssText)
+	if strings.Contains(lowerCSS, "http://") || strings.Contains(lowerCSS, "https://") {
+		t.Fatalf("app.css must not contain external HTTP reference")
+	}
+}

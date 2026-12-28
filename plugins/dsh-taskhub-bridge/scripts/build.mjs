@@ -59,6 +59,7 @@ const TYPES = [
   '',
   '/** Structural subset of the cordis context the bridge relies on. */',
   'export interface BridgeHostContext {',
+  '  baseUrl?: string;',
   '  logger?: {',
   '    info?(message: string): void;',
   '    warn?(message: string): void;',

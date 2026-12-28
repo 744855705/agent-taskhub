@@ -46,7 +46,7 @@
     activeTab: "board", issues: [], runtimeByTask: {},
     issueBusy: false, messageBusy: false, nudgeBusy: false, questionBusy: false,
     groupStatusFilter: "active", repoFilter: "", datePreset: "all", dateFrom: "", dateTo: "", groupSearch: "",
-    architectFilter: "", executorFilter: "", executors: [], executorsError: "",
+    architectFilter: "", executorFilter: "", executors: [], executorsError: "", executorStatusTab: "online",
     editingNotesGroupId: "", notesBusy: false, expandedDoneGroups: {},
     selectedGroupId: null, taskNotesBusy: false, groupDetailNotesBusy: false,
     groupDetailData: null, taskDetailBundle: null,
@@ -647,46 +647,60 @@
     var box = byId("executor-strip");
     if (!box) { return; }
     var list = Array.isArray(state.executors) ? state.executors : [];
+    var onlineList = list.filter(function (record) { return String(record && record.status || "") === "online"; });
+    var offlineList = list.filter(function (record) { return String(record && record.status || "") !== "online"; });
+    var statusTab = state.executorStatusTab === "offline" ? "offline" : "online";
+    var visibleList = statusTab === "offline" ? offlineList : onlineList;
     var headHtml = `<div class="executor-strip-head">
       <div>
-        <h3>🛰️ 执行器在线状态</h3>
+        <div class="executor-title-row">
+          <h3>🛰️ 执行器在线状态</h3>
+          <div class="executor-status-tabs" role="tablist" aria-label="执行器在线与离线切换">
+            <button type="button" class="executor-status-tab${statusTab === "online" ? " active" : ""}" role="tab" aria-selected="${statusTab === "online" ? "true" : "false"}" data-executor-status-tab="online">🟢 在线 <span class="executor-tab-count">${escapeHtml(onlineList.length)}</span></button>
+            <button type="button" class="executor-status-tab${statusTab === "offline" ? " active" : ""}" role="tab" aria-selected="${statusTab === "offline" ? "true" : "false"}" data-executor-status-tab="offline">⚪ 离线 <span class="executor-tab-count">${escapeHtml(offlineList.length)}</span></button>
+          </div>
+        </div>
         <p class="muted">GET /api/v1/executors · 已注册执行器、能力标签与当前负载（随看板与实时事件自动刷新）</p>
       </div>
       <button class="btn btn-ghost btn-sm" type="button" data-executor-refresh="1">刷新执行器</button>
     </div>`;
     var errorHtml = state.executorsError ? `<div class="notice error" role="alert">${escapeHtml(state.executorsError)}</div>` : "";
-    var bodyHtml = list.length ? `<div class="executor-grid">` + list.map(function (record) {
-      var executorId = String(record.executor_id || "").trim();
-      var displayName = String(record.display_name || "").trim() || executorId || "未命名执行器";
-      var profile = String(record.profile || "").trim();
-      var online = String(record.status || "") === "online";
-      var activeTasks = Number(record.active_tasks) || 0;
-      var models = Array.isArray(record.models) ? record.models : [];
-      var modelsSummary = models.length
-        ? models.slice(0, 4).map(function (m) {
-            var label = String(m.display_name || m.id || "").trim();
-            var effs = Array.isArray(m.reasoning_efforts) && m.reasoning_efforts.length ? " (" + m.reasoning_efforts.join("/") + ")" : "";
-            return `<span class="cap-tag">${escapeHtml(label + effs)}</span>`;
-          }).join("") + (models.length > 4 ? `<span class="cap-tag">+${models.length - 4} 更多</span>` : "")
-        : `<span class="muted">暂无上报模型</span>`;
-      return `<article class="executor-card ${online ? "executor-online" : "executor-offline"}" data-executor-id="${escapeHtml(executorId)}">
-        <div class="executor-head">
-          <div class="executor-name">
-            <strong>${escapeHtml(displayName)}</strong>
-            <code>${escapeHtml(executorId || "—")}</code>
-            ${profile ? `<span class="executor-profile-badge" data-executor-profile="${escapeHtml(profile)}">profile: ${escapeHtml(profile)}</span>` : ""}
-          </div>
-          <span class="executor-status-badge ${online ? "is-online" : "is-offline"}">${online ? "🟢 在线" : "⚪ 离线"}</span>
-        </div>
-        <div class="executor-meta">
-          <span>运行中 <strong>${escapeHtml(activeTasks)}</strong></span>
-          <span>可用模型 <strong>${escapeHtml(models.length)}</strong></span>
-          <span>最近心跳 <code>${escapeHtml(formatTime(record.last_seen_at))}</code></span>
-        </div>
-        <div class="executor-caps">${capabilityBadges(record.capabilities)}</div>
-        <div class="executor-caps" title="可用模型与推理强度">${modelsSummary}</div>
-      </article>`;
-    }).join("") + `</div>` : `<div class="empty executor-empty">暂无已注册执行器。执行器完成注册或心跳后，会在这里展示在线状态、能力标签与当前负载。</div>`;
+    var bodyHtml = !list.length
+      ? `<div class="empty executor-empty">暂无已注册执行器。执行器完成注册或心跳后，会在这里展示在线状态、能力标签与当前负载。</div>`
+      : (!visibleList.length
+        ? `<div class="empty executor-empty">${statusTab === "offline" ? "暂无离线执行器。" : "暂无在线执行器。"}</div>`
+        : `<div class="executor-grid">` + visibleList.map(function (record) {
+          var executorId = String(record.executor_id || "").trim();
+          var displayName = String(record.display_name || "").trim() || executorId || "未命名执行器";
+          var profile = String(record.profile || "").trim();
+          var online = String(record.status || "") === "online";
+          var activeTasks = Number(record.active_tasks) || 0;
+          var models = Array.isArray(record.models) ? record.models : [];
+          var modelsSummary = models.length
+            ? models.slice(0, 4).map(function (m) {
+                var label = String(m.display_name || m.id || "").trim();
+                var effs = Array.isArray(m.reasoning_efforts) && m.reasoning_efforts.length ? " (" + m.reasoning_efforts.join("/") + ")" : "";
+                return `<span class="cap-tag">${escapeHtml(label + effs)}</span>`;
+              }).join("") + (models.length > 4 ? `<span class="cap-tag">+${models.length - 4} 更多</span>` : "")
+            : `<span class="muted">暂无上报模型</span>`;
+          return `<article class="executor-card ${online ? "executor-online" : "executor-offline"}" data-executor-id="${escapeHtml(executorId)}">
+            <div class="executor-head">
+              <div class="executor-name">
+                <strong>${escapeHtml(displayName)}</strong>
+                <code>${escapeHtml(executorId || "—")}</code>
+                ${profile ? `<span class="executor-profile-badge" data-executor-profile="${escapeHtml(profile)}">profile: ${escapeHtml(profile)}</span>` : ""}
+              </div>
+              <span class="executor-status-badge ${online ? "is-online" : "is-offline"}">${online ? "🟢 在线" : "⚪ 离线"}</span>
+            </div>
+            <div class="executor-meta">
+              <span>运行中 <strong>${escapeHtml(activeTasks)}</strong></span>
+              <span>可用模型 <strong>${escapeHtml(models.length)}</strong></span>
+              <span>最近心跳 <code>${escapeHtml(formatTime(record.last_seen_at))}</code></span>
+            </div>
+            <div class="executor-caps">${capabilityBadges(record.capabilities)}</div>
+            <div class="executor-caps" title="可用模型与推理强度">${modelsSummary}</div>
+          </article>`;
+        }).join("") + `</div>`);
     box.innerHTML = headHtml + errorHtml + bodyHtml;
   }
 
@@ -3662,6 +3676,12 @@
       renderBoard();
     });
     byId("executor-strip").addEventListener("click", function (event) {
+      var tabBtn = event.target.closest("button[data-executor-status-tab]");
+      if (tabBtn) {
+        state.executorStatusTab = tabBtn.getAttribute("data-executor-status-tab") === "offline" ? "offline" : "online";
+        renderExecutorStrip();
+        return;
+      }
       var btn = event.target.closest("button[data-executor-refresh]");
       if (!btn) { return; }
       void loadBoard();

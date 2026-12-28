@@ -529,6 +529,14 @@ tr:last-child td { border-bottom: none; }
 .executor-strip { border: 1px solid var(--line-soft); border-radius: var(--radius); background: var(--panel); padding: 0.85rem 0.95rem; margin-bottom: 1rem; }
 .executor-strip-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.65rem; }
 .executor-strip-head h3 { margin-bottom: 0.2rem; }
+.executor-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 0.6rem; margin-bottom: 0.2rem; }
+.executor-title-row h3 { margin-bottom: 0; }
+.executor-status-tabs { display: inline-flex; align-items: center; gap: 0.35rem; }
+.executor-status-tab { display: inline-flex; align-items: center; gap: 0.28rem; padding: 0.18rem 0.58rem; border-radius: 999px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.03); color: var(--muted); font-size: 0.76rem; line-height: 1.35; cursor: pointer; transition: border-color 0.15s, background 0.15s, color 0.15s; }
+.executor-status-tab:hover { border-color: var(--accent); color: var(--text); }
+.executor-status-tab.active { border-color: var(--accent); background: var(--accent-bg); color: #eef5ff; font-weight: 600; }
+.executor-status-tab[data-executor-status-tab="online"].active { border-color: rgba(61, 220, 151, 0.55); background: var(--ok-bg); color: #8ff0c6; }
+.executor-tab-count { opacity: 0.82; font-weight: 500; }
 .executor-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 0.65rem; }
 .executor-card { display: flex; flex-direction: column; gap: 0.45rem; padding: 0.65rem 0.75rem; border: 1px solid var(--line); border-radius: 10px; background: rgba(11, 14, 20, 0.42); }
 .executor-card.executor-online { border-color: rgba(61, 220, 151, 0.45); }
