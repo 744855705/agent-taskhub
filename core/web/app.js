@@ -569,10 +569,33 @@
     }
   }
 
+  function executorProfileInfoShown(name, profile) {
+    if (!name || !profile) { return false; }
+    var lowerName = name.toLowerCase();
+    var lowerProfile = profile.toLowerCase();
+    var markers = ["(" + lowerProfile + ")", "[" + lowerProfile + "]", "[profile:" + lowerProfile + "]", "profile:" + lowerProfile];
+    for (var i = 0; i < markers.length; i++) {
+      if (lowerName.indexOf(markers[i]) !== -1) { return true; }
+    }
+    return false;
+  }
+
+  function executorDisplayLabel(record) {
+    var executorId = String(record && record.executor_id || "").trim();
+    var name = String(record && record.display_name || "").trim();
+    var profile = String(record && record.profile || "").trim();
+    var label = name && name !== executorId ? name + " · " + executorId : (name || executorId);
+    if (profile && !executorProfileInfoShown(name, profile)) {
+      label = name && name !== executorId
+        ? name + " [profile:" + profile + "] · " + executorId
+        : label + " [profile:" + profile + "]";
+    }
+    return label;
+  }
+
   function executorOptionLabel(executorId) {
     var record = state.executors.find(function (item) { return String(item.executor_id || "") === executorId; });
-    var name = record && String(record.display_name || "").trim();
-    return name && name !== executorId ? name + " · " + executorId : executorId;
+    return executorDisplayLabel(record ? record : { executor_id: executorId });
   }
 
   function renderAssignmentFilters() {
@@ -635,6 +658,7 @@
     var bodyHtml = list.length ? `<div class="executor-grid">` + list.map(function (record) {
       var executorId = String(record.executor_id || "").trim();
       var displayName = String(record.display_name || "").trim() || executorId || "未命名执行器";
+      var profile = String(record.profile || "").trim();
       var online = String(record.status || "") === "online";
       var activeTasks = Number(record.active_tasks) || 0;
       var models = Array.isArray(record.models) ? record.models : [];
@@ -650,6 +674,7 @@
           <div class="executor-name">
             <strong>${escapeHtml(displayName)}</strong>
             <code>${escapeHtml(executorId || "—")}</code>
+            ${profile ? `<span class="executor-profile-badge" data-executor-profile="${escapeHtml(profile)}">profile: ${escapeHtml(profile)}</span>` : ""}
           </div>
           <span class="executor-status-badge ${online ? "is-online" : "is-offline"}">${online ? "🟢 在线" : "⚪ 离线"}</span>
         </div>
@@ -780,8 +805,7 @@
     if (!preferredExecutor && eligible.length) { preferredExecutor = String(eligible[0].executor_id || ""); }
     execSelect.innerHTML = `<option value="">请选择在线且支持 Helper 的执行器…</option>` + eligible.map(function (record) {
       var id = String(record.executor_id || "");
-      var name = String(record.display_name || "").trim();
-      return `<option value="${escapeHtml(id)}">${escapeHtml(name && name !== id ? name + " · " + id : id)}</option>`;
+      return `<option value="${escapeHtml(id)}">${escapeHtml(executorDisplayLabel(record))}</option>`;
     }).join("");
     var hasPreferred = eligible.some(function (record) { return String(record.executor_id || "") === preferredExecutor; });
     execSelect.value = hasPreferred ? preferredExecutor : "";

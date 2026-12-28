@@ -385,12 +385,18 @@ TaskHub 明确区分两条授权通道，二者互不继承：
 - 架构师发布任务前若用户**未指定执行器**，必须先查在线列表再让用户选择：
 
 ```bash
-taskhub list-executors --online      # 在线执行器：executor_id / display_name / kind / capabilities / active_tasks / last_seen_at
+taskhub list-executors --online      # 在线执行器：executor_id / display_name / profile / kind / capabilities / active_tasks / last_seen_at
 taskhub list-executors               # 含离线执行器
 ```
 
 - 路由优先级：任务级 `target_executor` > 组级 `default_executor` > 未指定（历史广播兜底）；`gated` 派发前先确认目标执行器在线。
-- 相关 CLI：`taskhub register-executor --id ... --name ... --kind ... --capabilities auto_session,steer,interrupt,question_modal`、`taskhub pending-actions --architect <id>`。
+- 相关 CLI：`taskhub register-executor --id ... --name ... --profile ... --kind ... --capabilities auto_session,steer,interrupt,question_modal`、`taskhub pending-actions --architect <id>`。
+- **DeepSeek Harness 多 Profile 并行识别**：同一台机器同时运行多个 DSH profile（如 `web` 与 `desktop`）时，桥接会自动探测当前 profile 并以独立执行器注册：
+  - 默认按 profile 注册为 `dsh-<profile>`，展示名 `DeepSeek Harness (<profile>)`；各 profile 拥有独立的 `executor_id`、在线状态、模型目录与事件路由，互不覆盖、互不抢事件。
+  - 自动探测优先级（高 → 低）：`TASKHUB_EXECUTOR_PROFILE` 环境变量 → `cordis.patch.yml` 中的 `profile` 配置 → Cordis/DSH 宿主上下文（`ctx.profile` 或配置文件路径中的 `profiles/<name>`）→ `DSH_PROFILE` / `DSH_PROFILE_NAME` / `DSH_PROFILE_DIR` → 启动参数 `--profile <name>`（不解析 `-p`）→ 当前工作目录 → 回退空。
+  - 可用 `TASKHUB_EXECUTOR_PROFILE` 显式指定 profile，或在 `cordis.patch.yml` 中配置 `profile`；`TASKHUB_EXECUTOR_ID`（或配置中的 `executorId`）可手动覆盖最终 `executor_id`，显式指定优先于 profile 推导。
+  - 未识别到 profile 时保持原有兼容行为：`executor_id` 仍为 `dsh`、展示名 `DeepSeek Harness`，注册载荷省略空 `profile` 字段。
+  - 注册与查询：`taskhub register-executor --profile <profile>` 可写入 `profile`，`taskhub list-executors` 返回的每条执行器记录新增 `profile` 字段；Web 控制台执行器卡片展示 `profile` 徽标，筛选与 Helper 路由下拉标签在需要时附带 `[profile:<profile>]`。
 
 ### 12.3 architect-kit 与 4 个架构师客户端适配器
 
