@@ -48,6 +48,179 @@ const DEFAULT_CONFIG = {
   questionTimeoutMs: 300_000,
 };
 
+/** Normalize an arbitrary profile label into a stable executor-id slug. */
+export function normalizeProfileSlug(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  return trimmed
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}_-]+/gu, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function safeProperty(target, key) {
+  try {
+    if (target === null || target === undefined) return undefined;
+    return target[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function softGet(ctx, name) {
+  try {
+    if (!ctx || typeof ctx !== 'object') return undefined;
+    const get = ctx.get;
+    if (typeof get !== 'function') return undefined;
+    return get.call(ctx, name);
+  } catch {
+    return undefined;
+  }
+}
+
+function profileValueToSlug(value) {
+  if (typeof value === 'string') return normalizeProfileSlug(value);
+  if (value && typeof value === 'object') {
+    for (const field of ['name', 'id', 'profile']) {
+      const candidate = safeProperty(value, field);
+      if (typeof candidate === 'string') {
+        const slug = normalizeProfileSlug(candidate);
+        if (slug) return slug;
+      }
+    }
+  }
+  return '';
+}
+
+function slugFromProfilePathSegments(rawPath) {
+  const matches = Array.from(rawPath.matchAll(/profiles[\\/]+([^\\/]+)/gi));
+  for (let index = matches.length - 1; index >= 0; index -= 1) {
+    const slug = normalizeProfileSlug(matches[index][1]);
+    if (slug) return slug;
+  }
+  return '';
+}
+
+function slugFromProfilePackageJson(rawPath) {
+  let candidates;
+  try {
+    const stat = fs.statSync(rawPath);
+    candidates = stat.isDirectory()
+      ? [path.join(rawPath, 'package.json')]
+      : [path.join(path.dirname(rawPath), 'package.json')];
+  } catch {
+    candidates = [path.join(path.dirname(rawPath), 'package.json')];
+  }
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8'));
+      const name = typeof parsed?.name === 'string' ? parsed.name.trim() : '';
+      const match = /^dsh-profile-(.+)$/i.exec(name);
+      if (!match) continue;
+      const slug = normalizeProfileSlug(match[1]);
+      if (slug) return slug;
+    } catch {
+      // Unreadable or malformed package.json simply carries no profile hint.
+    }
+  }
+  return '';
+}
+
+function extractProfileFromPath(rawPath) {
+  const value = readString(rawPath);
+  if (!value) return '';
+  const fromSegments = slugFromProfilePathSegments(value);
+  if (fromSegments) return fromSegments;
+  return slugFromProfilePackageJson(value);
+}
+
+/** Detect the current DSH profile from explicit config, host context, env, argv, and cwd. */
+export function detectProfile(options = {}) {
+  const {
+    ctx,
+    config,
+    patch,
+    env = process.env,
+    argv = process.argv,
+    cwd = process.cwd(),
+  } = options && typeof options === 'object' ? options : {};
+  const cfg = config ?? patch;
+
+  const fromTaskHubEnv = normalizeProfileSlug(safeProperty(env, 'TASKHUB_EXECUTOR_PROFILE'));
+  if (fromTaskHubEnv) return fromTaskHubEnv;
+
+  const fromConfig = normalizeProfileSlug(safeProperty(cfg, 'profile'));
+  if (fromConfig) return fromConfig;
+
+  if (ctx) {
+    const fromCtxProfile = profileValueToSlug(safeProperty(ctx, 'profile'));
+    if (fromCtxProfile) return fromCtxProfile;
+    const fromCtxProfileService = profileValueToSlug(softGet(ctx, 'profile'));
+    if (fromCtxProfileService) return fromCtxProfileService;
+    const ctxPathReaders = [
+      () => safeProperty(ctx, 'baseDir'),
+      () => safeProperty(safeProperty(ctx, 'root'), 'baseDir'),
+      () => safeProperty(safeProperty(ctx, 'app'), 'baseDir'),
+      () => safeProperty(ctx, 'cwd'),
+      () => safeProperty(softGet(ctx, 'loader'), 'baseDir'),
+      () => safeProperty(softGet(ctx, 'loader'), 'filename'),
+    ];
+    for (const readPath of ctxPathReaders) {
+      const slug = extractProfileFromPath(readPath());
+      if (slug) return slug;
+    }
+  }
+
+  const fromHostProfile = normalizeProfileSlug(safeProperty(env, 'DSH_PROFILE'));
+  if (fromHostProfile) return fromHostProfile;
+  const fromHostProfileName = normalizeProfileSlug(safeProperty(env, 'DSH_PROFILE_NAME'));
+  if (fromHostProfileName) return fromHostProfileName;
+  const fromHostProfileDir = extractProfileFromPath(safeProperty(env, 'DSH_PROFILE_DIR'));
+  if (fromHostProfileDir) return fromHostProfileDir;
+
+  if (Array.isArray(argv)) {
+    for (let index = 0; index < argv.length; index += 1) {
+      const arg = argv[index];
+      if (typeof arg !== 'string') continue;
+      if (arg === '--profile') {
+        const next = argv[index + 1];
+        if (typeof next === 'string' && next.trim() && !next.trim().startsWith('-')) {
+          const slug = normalizeProfileSlug(next);
+          if (slug) return slug;
+        }
+        continue;
+      }
+      if (arg.startsWith('--profile=')) {
+        const slug = normalizeProfileSlug(arg.slice('--profile='.length));
+        if (slug) return slug;
+      }
+    }
+  }
+
+  return extractProfileFromPath(cwd) || '';
+}
+
+/** Resolve the TaskHub executor id/display name for this host instance. */
+export function resolveExecutorIdentity(options = {}) {
+  const {
+    ctx,
+    config,
+    patch,
+    env = process.env,
+    argv = process.argv,
+    cwd = process.cwd(),
+  } = options && typeof options === 'object' ? options : {};
+  const cfg = config ?? patch;
+  const profile = detectProfile({ ctx, config: cfg, env, argv, cwd });
+  const explicitId = readString(safeProperty(env, 'TASKHUB_EXECUTOR_ID')) ?? readString(safeProperty(cfg, 'executorId'));
+  const executorId = explicitId ?? (profile ? `dsh-${profile}` : 'dsh');
+  const explicitDisplayName = readString(safeProperty(cfg, 'displayName'));
+  const displayName = explicitDisplayName ?? (profile ? `DeepSeek Harness (${profile})` : 'DeepSeek Harness');
+  return { executorId, displayName, profile };
+}
+
 /**
  * Mount the bridge for one host instance.
  *
@@ -55,7 +228,7 @@ const DEFAULT_CONFIG = {
  * @param {object} [patch] plugin config supplied by the cordis patch entry
  */
 export async function apply(ctx, patch) {
-  const config = normalizeConfig(patch);
+  const config = normalizeConfig(patch, ctx);
   if (config.enabled === false) return;
 
   const log = createLogger(ctx);
@@ -63,6 +236,7 @@ export async function apply(ctx, patch) {
     log.error('[taskhub-bridge] invalid serverUrl in config, bridge stays idle');
     return;
   }
+  log.info(`[taskhub-bridge] executor identity executorId=${config.executorId} profile=${config.profile || '(none)'}`);
 
   const lifetime = new AbortController();
   const managedSessions = new Map();
@@ -206,7 +380,8 @@ export async function apply(ctx, patch) {
 class DSHExecutorAdapter {
   constructor({ ctx, config, log, lifetimeSignal, onManagedChange, getRuntime }) {
     this.id = config.executorId;
-    this.displayName = 'DeepSeek Harness';
+    this.displayName = config.displayName;
+    this.profile = config.profile || undefined;
     this.kind = 'dsh';
     this.capabilities = { autoSession: true, steer: true, interrupt: true, questionModal: true };
     this._ctx = ctx;
@@ -667,12 +842,26 @@ export async function resolveLaunchWorkspace(registry, targetPath, log) {
   return registry.create(targetPath);
 }
 
-function normalizeConfig(patch) {
+function normalizeConfig(patch, ctx) {
+  const rawPatch = readConfigObject(patch);
   const merged = {
     ...DEFAULT_CONFIG,
-    ...readConfigObject(patch),
+    ...rawPatch,
   };
-  const envExecutorId = readString(process.env?.TASKHUB_EXECUTOR_ID);
+  const env = rawPatch.env !== undefined ? rawPatch.env : process.env;
+  const argv = rawPatch.argv !== undefined ? rawPatch.argv : process.argv;
+  const cwd = rawPatch.cwd !== undefined ? rawPatch.cwd : process.cwd();
+  const identity = resolveExecutorIdentity({
+    ctx,
+    config: {
+      executorId: readString(rawPatch.executorId),
+      displayName: readString(rawPatch.displayName),
+      profile: rawPatch.profile,
+    },
+    env,
+    argv,
+    cwd,
+  });
   const preset = typeof merged.permissionPreset === 'string' && merged.permissionPreset.trim()
     ? merged.permissionPreset.trim()
     : DEFAULT_CONFIG.permissionPreset;
@@ -682,7 +871,9 @@ function normalizeConfig(patch) {
     enabled: merged.enabled !== false,
     serverUrl: normalizeServerUrl(merged.serverUrl),
     tokenPath: typeof merged.tokenPath === 'string' && merged.tokenPath.trim() ? merged.tokenPath.trim() : DEFAULT_TOKEN_PATH,
-    executorId: envExecutorId ?? readString(merged.executorId) ?? DEFAULT_CONFIG.executorId,
+    executorId: identity.executorId,
+    displayName: identity.displayName,
+    profile: identity.profile,
     permissionPreset: preset,
     reconnectBaseMs: base,
     reconnectMaxMs: max,

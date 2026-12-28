@@ -19,6 +19,18 @@ import { apply, inject, name, resolveTokenPath } from '../lib/index.js';
 
 const TOKEN = 'secret-executor-token';
 
+// Host profile env vars must not leak into identity assertions when tests run inside a DSH profile shell.
+const PROFILE_ENV_KEYS = ['TASKHUB_EXECUTOR_PROFILE', 'DSH_PROFILE', 'DSH_PROFILE_NAME', 'DSH_PROFILE_DIR'];
+const savedProfileEnv = new Map(PROFILE_ENV_KEYS.map((key) => [key, process.env[key]]));
+for (const key of PROFILE_ENV_KEYS) delete process.env[key];
+process.on('exit', () => {
+  for (const key of PROFILE_ENV_KEYS) {
+    const value = savedProfileEnv.get(key);
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+});
+
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }

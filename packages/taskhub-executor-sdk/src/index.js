@@ -62,6 +62,9 @@ export function validateAdapter(adapter) {
       throw new TypeError(`ExecutorAdapter.${field} must be a non-empty string`);
     }
   }
+  if (adapter.profile !== undefined && typeof adapter.profile !== 'string') {
+    throw new TypeError('ExecutorAdapter.profile must be a string when provided');
+  }
   const capabilities = adapter.capabilities;
   if (!capabilities || typeof capabilities !== 'object' || Array.isArray(capabilities)) {
     throw new TypeError('ExecutorAdapter.capabilities must be an object');
@@ -347,6 +350,10 @@ export function createBridgeRuntime(adapter, config = {}) {
       const taskId = readString(task?.task_id);
       const sessionId = readString(task?.session_id);
       if (!taskId || !sessionId) continue;
+      const targetExecutor = readString(task?.target_executor);
+      const assignedExecutor = readString(task?.executor);
+      if (targetExecutor && targetExecutor !== adapter.id) continue;
+      if (assignedExecutor && assignedExecutor !== adapter.id) continue;
       const status = readString(task?.status);
       if (status && TERMINAL_TASK_STATUSES.has(status)) continue;
       if (!managedSessions.has(sessionId)) markManaged(sessionId, taskId);
@@ -519,12 +526,12 @@ export function createBridgeRuntime(adapter, config = {}) {
   }
 
   async function registerExecutor(options = {}) {
-    if (stopped || lifetime.signal.aborted) return;
+    if (stopped || lifetime.signal.aborted) return false;
     const onlyIfChanged = options?.onlyIfChanged === true;
     const models = await collectAdapterModels();
     const modelsKey = JSON.stringify(models);
     if (onlyIfChanged && lastRegisteredModelsKey !== null && modelsKey === lastRegisteredModelsKey) {
-      return;
+      return true;
     }
     const capabilities = {
       auto_session: adapter.capabilities.autoSession,
@@ -533,17 +540,21 @@ export function createBridgeRuntime(adapter, config = {}) {
       question_modal: adapter.capabilities.questionModal,
     };
     if (helperExecutor) capabilities.helper = true;
+    const profile = readString(adapter.profile);
     const regPayload = {
       executor_id: adapter.id,
       display_name: adapter.displayName,
       kind: adapter.kind,
       capabilities,
     };
+    if (profile) {
+      regPayload.profile = profile;
+    }
     if (models.length > 0) {
       regPayload.models = models;
     }
     const result = await request('POST', '/api/v1/executors/register', regPayload);
-    if (result.status === 404) return;
+    if (result.status === 404) return true;
     if (result.ok) {
       if (models.length > 0) {
         lastRegisteredModelsKey = modelsKey;
@@ -555,12 +566,13 @@ export function createBridgeRuntime(adapter, config = {}) {
           scheduleDelayedModelSync();
         }
       }
-      return;
+      return true;
     }
     lastRegisteredModelsKey = null;
     if (result.status !== 0) {
       log.debug(`[taskhub-bridge] executor registration failed with status ${result.status}`);
     }
+    return false;
   }
 
   function refreshRegistration(options = {}) {
@@ -994,7 +1006,7 @@ export function createBridgeRuntime(adapter, config = {}) {
     const token = readToken();
     if (!token) return false;
 
-    await registerExecutor();
+    const registered = await registerExecutor();
     if (stopped || lifetime.signal.aborted) return false;
 
     const controller = new AbortController();
@@ -1018,10 +1030,13 @@ export function createBridgeRuntime(adapter, config = {}) {
       }
       established = true;
       log.info('[taskhub-bridge] subscribed to TaskHub launcher stream');
-      // Always force-register after the SSE stream is live so late-starting or restarted TaskHub
-      // servers immediately receive executor capabilities and the full model catalog.
-      lastRegisteredModelsKey = null;
-      await refreshRegistration({ onlyIfChanged: false });
+      // Only force a second registration after the SSE stream is live when the first attempt
+      // did not get a server response (transient drop or restarted TaskHub). A successful first
+      // registration (including legacy 404 servers) must not be duplicated.
+      if (!registered) {
+        lastRegisteredModelsKey = null;
+        await refreshRegistration({ onlyIfChanged: false });
+      }
       await hydrateManagedSessions();
       await consumeStream(response.body);
       return established;
