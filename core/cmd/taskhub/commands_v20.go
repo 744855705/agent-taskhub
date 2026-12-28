@@ -29,6 +29,7 @@ func cmdRegisterExecutor(args []string) int {
 	id := fs.String("id", "", "执行器 ID")
 	name := fs.String("name", "", "显示名")
 	kind := fs.String("kind", "", "执行器类型标签（自定义字符串）")
+	profile := fs.String("profile", "", "执行器 Profile 标识（可选）")
 	capabilities := fs.String("capabilities", "", "能力 CSV：auto_session,steer,interrupt,question_modal,helper")
 	if _, err := parseArgs(fs, args); err != nil {
 		return fail(err)
@@ -44,6 +45,7 @@ func cmdRegisterExecutor(args []string) int {
 		"executor_id":  strings.TrimSpace(*id),
 		"display_name": strings.TrimSpace(*name),
 		"kind":         strings.TrimSpace(*kind),
+		"profile":      strings.TrimSpace(*profile),
 		"capabilities": caps,
 	})
 }
