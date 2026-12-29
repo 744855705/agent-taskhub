@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env pwsh
+#!/usr/bin/env pwsh
 [CmdletBinding()]
 param(
     [string]$OutDir = ''
@@ -30,6 +30,25 @@ if ([string]::IsNullOrWhiteSpace($env:GOSUMDB)) {
 }
 $env:CGO_ENABLED = '0'
 
+$VersionFile = Join-Path $RepoRoot 'VERSION'
+if (-not (Test-Path -LiteralPath $VersionFile -PathType Leaf)) {
+    throw "未找到版本文件：$VersionFile"
+}
+$BuildVersion = (Get-Content -LiteralPath $VersionFile -Raw).Trim()
+if ([string]::IsNullOrWhiteSpace($BuildVersion)) {
+    throw "VERSION 文件为空：$VersionFile"
+}
+$BuildCommit = 'unknown'
+try {
+    $resolvedCommit = & git -C $RepoRoot rev-parse --short HEAD 2>$null
+    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($resolvedCommit)) {
+        $BuildCommit = $resolvedCommit.Trim()
+    }
+} catch {
+    $BuildCommit = 'unknown'
+}
+$LdFlags = "-X github.com/744855705/agent-taskhub/core/internal/daemon.Version=$BuildVersion -X github.com/744855705/agent-taskhub/core/internal/daemon.Commit=$BuildCommit"
+
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
 
 $targets = @(
@@ -46,7 +65,7 @@ try {
         $env:GOARCH = $target.GOARCH
         $outFile = Join-Path $DistDir $target.File
         Write-Host "==> 编译 $($target.GOOS)/$($target.GOARCH) -> $outFile"
-        & go build -trimpath -o $outFile ./cmd/taskhub
+        & go build -trimpath -ldflags $LdFlags -o $outFile ./cmd/taskhub
         if ($LASTEXITCODE -ne 0) {
             throw "go build 失败：$($target.GOOS)/$($target.GOARCH) (exit $LASTEXITCODE)"
         }

@@ -369,6 +369,17 @@ if [ -z "${GOSUMDB:-}" ]; then
 fi
 
 mkdir -p "$BIN_DIR"
+VERSION_FILE="$REPO_ROOT/VERSION"
+if [ ! -f "$VERSION_FILE" ]; then
+  echo "错误：未找到版本文件 $VERSION_FILE" >&2
+  exit 1
+fi
+BUILD_VERSION="$(tr -d '[:space:]' < "$VERSION_FILE")"
+BUILD_COMMIT="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || true)"
+if [ -z "$BUILD_COMMIT" ]; then
+  BUILD_COMMIT="unknown"
+fi
+LDFLAGS="-X github.com/744855705/agent-taskhub/core/internal/daemon.Version=${BUILD_VERSION} -X github.com/744855705/agent-taskhub/core/internal/daemon.Commit=${BUILD_COMMIT}"
 TMP_BIN=""
 cleanup() {
   if [ -n "$TMP_BIN" ] && [ -e "$TMP_BIN" ]; then
@@ -378,7 +389,7 @@ cleanup() {
 trap cleanup EXIT
 TMP_BIN="$(mktemp "$BIN_DIR/.taskhub.XXXXXX")"
 echo "==> 编译当前平台 taskhub..."
-(cd "$REPO_ROOT/core" && CGO_ENABLED=0 go build -trimpath -o "$TMP_BIN" ./cmd/taskhub)
+(cd "$REPO_ROOT/core" && CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o "$TMP_BIN" ./cmd/taskhub)
 chmod 0755 "$TMP_BIN"
 mv -f "$TMP_BIN" "$BIN_PATH"
 TMP_BIN=""

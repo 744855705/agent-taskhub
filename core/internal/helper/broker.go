@@ -35,6 +35,9 @@ const (
 	envMaxConcurrency       = "TASKHUB_HELPER_MAX_CONCURRENCY"
 	dispatchTimeout         = 3 * time.Second
 	failurePersistTimeout   = 5 * time.Second
+
+	defaultArtifactRetentionDays = 30
+	defaultArtifactMaxKeep       = 200
 )
 
 // Store 是 Helper 路由与运行记录的持久层接口，由 *db.Store 适配。
@@ -133,6 +136,10 @@ type Options struct {
 	ClaimTimeout  time.Duration
 	MaxConcurrent int
 	Policies      map[string]KindPolicy
+
+	// ArtifactRetentionDays / ArtifactMaxKeep 控制留痕自动清理（默认 30 天 / 200 份）。
+	ArtifactRetentionDays int
+	ArtifactMaxKeep       int
 }
 
 // Broker 持有 Helper 调用的进程内协调状态（等待认领、等待完成、并发槽位）。
@@ -145,6 +152,9 @@ type Broker struct {
 	claimTimeout  time.Duration
 	maxConcurrent int
 	policies      map[string]KindPolicy
+
+	artifactRetentionDays int
+	artifactMaxKeep       int
 
 	mu      sync.Mutex
 	waiters map[string]*runWaiter
@@ -198,6 +208,14 @@ func NewBroker(opts Options) (*Broker, error) {
 	if maxConcurrent <= 0 {
 		maxConcurrent = defaultMaxConcurrent
 	}
+	artifactRetentionDays := opts.ArtifactRetentionDays
+	if artifactRetentionDays <= 0 {
+		artifactRetentionDays = defaultArtifactRetentionDays
+	}
+	artifactMaxKeep := opts.ArtifactMaxKeep
+	if artifactMaxKeep <= 0 {
+		artifactMaxKeep = defaultArtifactMaxKeep
+	}
 	policies := defaultPolicies()
 	for kind, policy := range opts.Policies {
 		if strings.TrimSpace(policy.ExecMode) == "" {
@@ -220,8 +238,11 @@ func NewBroker(opts Options) (*Broker, error) {
 		claimTimeout:  claimTimeout,
 		maxConcurrent: maxConcurrent,
 		policies:      policies,
-		waiters:       make(map[string]*runWaiter),
-		active:        make(map[string]int),
+
+		artifactRetentionDays: artifactRetentionDays,
+		artifactMaxKeep:       artifactMaxKeep,
+		waiters:               make(map[string]*runWaiter),
+		active:                make(map[string]int),
 	}, nil
 }
 
@@ -698,6 +719,7 @@ func (b *Broker) completeRun(ctx context.Context, record *model.HelperRunRecord,
 	if _, err := b.store.UpdateHelperRunResult(ctx, *record); err != nil {
 		return nil, NewError(model.HelperErrRunner, "update helper run: "+err.Error())
 	}
+	b.cleanupOldRuns(record.RepoPath)
 	return resp, nil
 }
 
@@ -719,15 +741,15 @@ func (b *Broker) persistFailure(record *model.HelperRunRecord, route *model.Help
 	record.ArtifactRelDir = relDir
 	record.ResultRelPath = resultRelPath
 	resp := &model.HelperRunResponse{
-		RunID:         record.RunID,
-		Status:        status,
-		Kind:          record.Kind,
-		ExecMode:      record.ExecMode,
-		ErrorCode:     code,
-		ErrorMessage:  message,
-		Snapshot:      afterSnap,
+		RunID:          record.RunID,
+		Status:         status,
+		Kind:           record.Kind,
+		ExecMode:       record.ExecMode,
+		ErrorCode:      code,
+		ErrorMessage:   message,
+		Snapshot:       afterSnap,
 		ArtifactRelDir: relDir,
-		ResultRelPath: resultRelPath,
+		ResultRelPath:  resultRelPath,
 	}
 	bundle := ArtifactBundle{
 		Request: req,
@@ -760,7 +782,18 @@ func (b *Broker) persistFailure(record *model.HelperRunRecord, route *model.Help
 	if _, err := b.store.UpdateHelperRunResult(ctx, *record); err != nil {
 		return fmt.Errorf("persist run: %w", err)
 	}
+	b.cleanupOldRuns(record.RepoPath)
 	return nil
+}
+
+// cleanupOldRuns 在留痕成功写入后同步清理过期/超额的旧运行目录；
+// CleanupOldRuns 本身不返回错误，清理失败绝不阻断主结果返回。
+func (b *Broker) cleanupOldRuns(repoPath string) {
+	if b == nil || b.artifacts == nil || strings.TrimSpace(repoPath) == "" {
+		return
+	}
+	maxAge := time.Duration(b.artifactRetentionDays) * 24 * time.Hour
+	b.artifacts.CleanupOldRuns(repoPath, maxAge, b.artifactMaxKeep)
 }
 
 // policyFor 返回 kind 对应的执行模式与超时策略。
@@ -865,8 +898,8 @@ func (b *Broker) helperCandidates(ctx context.Context) ([]Candidate, error) {
 }
 
 // validateModelSelection 校验所选模型、provider 与推理强度档位。
-	// 规则：执行器必须已上报 models[]；模型存在；provider 若填写需匹配；
-	// 模型无档位时仅 default 合法，有档位时 effort 必须命中。
+// 规则：执行器必须已上报 models[]；模型存在；provider 若填写需匹配；
+// 模型无档位时仅 default 合法，有档位时 effort 必须命中。
 func validateModelSelection(rec *model.ExecutorRecord, modelID, provider, effort string) error {
 	if rec == nil {
 		return errors.New("executor record is nil")
