@@ -212,7 +212,7 @@ func createExecutorNode(t *testing.T, h *harness, nodeID, agentID string) string
 		t.Fatalf("node hello: got %d (%v)", code, body)
 	}
 	code, approved := clusterRequest(t, h, http.MethodPost, "/api/v1/auth/nodes/"+nodeID+"/approve",
-		map[string]string{"Authorization": "Bearer " + testArchitectToken}, map[string]any{})
+		map[string]string{"Authorization": "Bearer " + h.archToken}, map[string]any{})
 	if code != http.StatusOK {
 		t.Fatalf("node approve: got %d (%v)", code, approved)
 	}
@@ -269,7 +269,7 @@ func TestClusterAdminLoginSessionAndCSRF(t *testing.T) {
 	}
 	// 执行器静态 Token 不得进入管理员端点。
 	code, _ = clusterRequest(t, h, http.MethodGet, "/api/v1/auth/nodes",
-		map[string]string{"Authorization": "Bearer " + testExecutorToken}, nil)
+		map[string]string{"Authorization": "Bearer " + h.execToken}, nil)
 	if code != http.StatusForbidden {
 		t.Fatalf("executor token on admin endpoint: got %d want 403", code)
 	}
@@ -486,7 +486,7 @@ func TestClusterSmartHTTPPushAndHookPolicy(t *testing.T) {
 	nodeToken := createExecutorNode(t, h, "node-push", "dsh")
 
 	taskID := h.createGroup("G080")
-	h.mustDo(http.MethodPost, "/api/v1/groups/G080/start", testArchitectToken, nil, http.StatusOK)
+	h.mustDo(http.MethodPost, "/api/v1/groups/G080/start", h.archToken, nil, http.StatusOK)
 	h.finishTask("G080", taskID, "sess-push")
 
 	work := t.TempDir()
@@ -549,7 +549,7 @@ func TestClusterMergeTaskContextReportAndDeleteBranch(t *testing.T) {
 	nodeToken := createExecutorNode(t, h, "node-merge", "dsh")
 
 	taskID := h.createGroup("G090")
-	h.mustDo(http.MethodPost, "/api/v1/groups/G090/start", testArchitectToken, nil, http.StatusOK)
+	h.mustDo(http.MethodPost, "/api/v1/groups/G090/start", h.archToken, nil, http.StatusOK)
 	h.finishTask("G090", taskID, "sess-merge")
 
 	// 造一个真实合并提交，并把 base/任务分支预置到托管裸仓（--no-verify 仅用于测试夹具）。
@@ -583,7 +583,7 @@ func TestClusterMergeTaskContextReportAndDeleteBranch(t *testing.T) {
 	runGit(t, bareDir, "fetch", work, "task-branch:refs/heads/taskhub/G090/task/"+taskID)
 
 	code, created := clusterRequest(t, h, http.MethodPost, "/api/v1/groups/G090/git/merge",
-		map[string]string{"Authorization": "Bearer " + testArchitectToken}, map[string]any{
+		map[string]string{"Authorization": "Bearer " + h.archToken}, map[string]any{
 			"task_id":             taskID,
 			"requirement_summary": "add b.txt to the repository",
 			"change_summary":      "adds b.txt",
@@ -597,7 +597,7 @@ func TestClusterMergeTaskContextReportAndDeleteBranch(t *testing.T) {
 	}
 	// 同组互斥锁：活跃合并任务存在时再次创建必须 409。
 	code, secondCreate := clusterRequest(t, h, http.MethodPost, "/api/v1/groups/G090/git/merge",
-		map[string]string{"Authorization": "Bearer " + testArchitectToken}, map[string]any{"task_id": taskID})
+		map[string]string{"Authorization": "Bearer " + h.archToken}, map[string]any{"task_id": taskID})
 	if code != http.StatusConflict {
 		t.Fatalf("second active merge task: got %d want 409 (%v)", code, secondCreate)
 	}
@@ -664,7 +664,7 @@ func TestClusterMergeTaskContextReportAndDeleteBranch(t *testing.T) {
 
 	// 坏样本：血缘不可验证的 merge_commit 必须被驳回并把合并任务记为 failed。
 	code, badCreated := clusterRequest(t, h, http.MethodPost, "/api/v1/groups/G090/git/merge",
-		map[string]string{"Authorization": "Bearer " + testArchitectToken}, map[string]any{"task_id": taskID})
+		map[string]string{"Authorization": "Bearer " + h.archToken}, map[string]any{"task_id": taskID})
 	if code != http.StatusAccepted {
 		t.Fatalf("create second merge task: got %d (%v)", code, badCreated)
 	}
@@ -694,7 +694,7 @@ func TestClusterMergeTaskContextReportAndDeleteBranch(t *testing.T) {
 
 	// 删除留档任务分支 ref。
 	code, deleted := clusterRequest(t, h, http.MethodDelete, "/api/v1/groups/G090/git/branches/"+taskID,
-		map[string]string{"Authorization": "Bearer " + testArchitectToken}, nil)
+		map[string]string{"Authorization": "Bearer " + h.archToken}, nil)
 	if code != http.StatusOK || deleted["deleted"] != true {
 		t.Fatalf("delete archived branch: got %d (%v)", code, deleted)
 	}

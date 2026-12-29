@@ -32,7 +32,7 @@ export const name = 'taskhub-bridge';
 export const inject = [];
 
 const CLIENT_TIME_ZONE = 'Asia/Shanghai';
-const DEFAULT_TOKEN_PATH = '~/.taskhub/executor.token';
+const DEFAULT_TOKEN_PATH = '';
 const DEFAULT_EXECUTOR_ID = 'dsh';
 const MAX_EXCERPT_CHARS = 600;
 

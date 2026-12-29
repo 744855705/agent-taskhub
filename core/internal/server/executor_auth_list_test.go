@@ -22,7 +22,7 @@ func TestListExecutorsIncludesUnauthorizedNodesAndApproves(t *testing.T) {
 	}
 
 	// 2. GET /api/v1/executors includes the pending executor with auth_status=pending & node_id
-	authHdr := map[string]string{"Authorization": "Bearer " + testArchitectToken}
+	authHdr := map[string]string{"Authorization": "Bearer " + h.archToken}
 	code, listResp := clusterRequest(t, h, http.MethodGet, "/api/v1/executors", authHdr, nil)
 	if code != http.StatusOK {
 		t.Fatalf("list executors = %d", code)

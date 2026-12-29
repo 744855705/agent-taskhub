@@ -47,9 +47,8 @@ func generateUISecret() (string, error) {
 	return hex.EncodeToString(buf), nil
 }
 
-// authenticate 解析 Authorization: Bearer <token> 并判定角色。
-//
-// 用常数时间比较，避免按响应时间逐字节试探 Token。
+// authenticate 仅认可 TaskHub 签发的节点访问令牌（Node Token，格式 thn_<id>.<secret>），
+// 不再接受旧版静态 architect.token / executor.token。
 func (s *Server) authenticate(r *http.Request) (roleLevel, bool) {
 	header := strings.TrimSpace(r.Header.Get("Authorization"))
 	const prefix = "Bearer "
@@ -57,67 +56,75 @@ func (s *Server) authenticate(r *http.Request) (roleLevel, bool) {
 		return roleNone, false
 	}
 	token := strings.TrimSpace(header[len(prefix):])
-	if token == "" {
+	if token == "" || s.authSvc == nil {
 		return roleNone, false
 	}
-	if secureEqual(token, s.opts.ArchitectToken) {
+	_, node, err := s.authSvc.AuthenticateNodeToken(r.Context(), token)
+	if err != nil {
+		return roleNone, false
+	}
+	switch node.Role {
+	case RoleArchitect:
 		return roleArchitect, true
-	}
-	if secureEqual(token, s.opts.ExecutorToken) {
+	case RoleExecutor:
 		return roleExecutor, true
+	default:
+		return roleNone, false
 	}
-	return roleNone, false
 }
 
-// guard 包住 Agent 协议端点：只认 Bearer Token，先鉴权再校验最低角色等级。
+// guard 包住 Agent 协议端点：只认 Node Token，先鉴权再校验最低角色等级。
 func (s *Server) guard(min roleLevel, fn http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		level, ok := s.authenticate(r)
 		if !ok {
-			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token")
+			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid node token")
 			return
 		}
 		if level < min {
 			// 执行器触碰 Architect 专用写端点：必须严格 403，不得降级成 401。
-			writeError(w, http.StatusForbidden, "forbidden", "this endpoint requires the architect token")
+			writeError(w, http.StatusForbidden, "forbidden", "this endpoint requires an architect node token")
 			return
 		}
 		fn(w, r.WithContext(context.WithValue(r.Context(), roleCtxKey, level)))
 	}
 }
 
-// guardWithUICookie 用于看板读端点与人工运维操作：
-//   - 若请求带了 Authorization 头，严格走 Bearer 鉴权（含 executor 越权 403）；
-//   - 否则仅当携带首页签发的 SameSite=Strict 回环 UI Cookie 时放行，无 Cookie 一律 401。
+func isMutatingMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
+}
+
+// guardWithUICookie 用于看板端点与人工运维操作：
+//   - 带 Authorization 头时严格走 Node Token 鉴权（含 executor 越权 403）；
+//   - 否则必须携带已登录的 Admin Session Cookie（写操作须带 X-CSRF-Token），不再放行回环免登。
 func (s *Server) guardWithUICookie(min roleLevel, fn http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
 			s.guard(min, fn)(w, r)
 			return
 		}
-		if s.hasValidUICookie(r) {
-			fn(w, r.WithContext(context.WithValue(r.Context(), roleCtxKey, roleArchitect)))
+		sess, ok := s.adminSession(r)
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid admin session")
 			return
 		}
-		writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token")
-	}
-}
-
-// guardLocalUI 用于仅绑回环的本地控制台管理接口（推送配置、扫码、投递台账、看板 SSE）：
-//   - 若请求带了 Authorization 头，严格走 Bearer 鉴权（executor 越权仍返回 403）；
-//   - 若未带头，仅放行来自回环地址且非跨站（防 CSRF）的本地请求。
-func (s *Server) guardLocalUI(min roleLevel, fn http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
-			s.guard(min, fn)(w, r)
-			return
-		}
-		if !isLoopbackRemote(r.RemoteAddr) || !isLocalOriginAllowed(r) {
-			writeError(w, http.StatusForbidden, "forbidden", "cross-origin or non-loopback local UI request rejected")
+		if isMutatingMethod(r.Method) && !s.authSvc.VerifyCSRF(sess, strings.TrimSpace(r.Header.Get(csrfHeader))) {
+			writeError(w, http.StatusForbidden, "csrf_invalid", "missing or invalid csrf token")
 			return
 		}
 		fn(w, r.WithContext(context.WithValue(r.Context(), roleCtxKey, roleArchitect)))
 	}
+}
+
+// guardLocalUI 统一收口到与 guardWithUICookie 相同的严格鉴权（Node Token 或 Admin Session），
+// 彻底移除旧版回环免登绕过。
+func (s *Server) guardLocalUI(min roleLevel, fn http.HandlerFunc) http.HandlerFunc {
+	return s.guardWithUICookie(min, fn)
 }
 
 // hasValidUICookie 校验来自本地浏览器看板的 SameSite=Strict 会话 Cookie。

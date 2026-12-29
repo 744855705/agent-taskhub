@@ -50,18 +50,12 @@ func cmdServe(args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	architect, executor, err := daemon.EnsureTokens(home)
-	if err != nil {
-		return fail(err)
-	}
 	logger := log.New(os.Stderr, "taskhub: ", log.LstdFlags)
 	srv, err := server.New(server.Options{
-		HomeDir:        home,
-		Addr:           normalized,
-		Version:        daemon.Version,
-		ArchitectToken: architect,
-		ExecutorToken:  executor,
-		Logger:         logger,
+		HomeDir: home,
+		Addr:    normalized,
+		Version: daemon.Version,
+		Logger:  logger,
 	})
 	if err != nil {
 		return fail(err)

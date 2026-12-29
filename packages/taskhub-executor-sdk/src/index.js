@@ -40,7 +40,7 @@ export const DEFAULT_SERVER_URL = 'http://127.0.0.1:7420';
 /** Default session-state heartbeat interval in milliseconds. */
 export const DEFAULT_HEARTBEAT_MS = 30_000;
 
-const DEFAULT_TOKEN_PATH = '~/.taskhub/executor.token';
+const DEFAULT_TOKEN_PATH = '~/.taskhub-agent/credentials/bridge-executor.json';
 const DEFAULT_RECONNECT_BASE_MS = 1000;
 const DEFAULT_RECONNECT_MAX_MS = 5_000;
 const DEFAULT_QUESTION_POLL_MS = 1000;
@@ -133,7 +133,7 @@ export function validateAdapter(adapter) {
  */
 export function createBridgeRuntime(adapter, config = {}) {
   validateAdapter(adapter);
-  const runtimeConfig = normalizeRuntimeConfig(config);
+  const runtimeConfig = normalizeRuntimeConfig(config, adapter);
   const log = createLogger(runtimeConfig.logger);
   const instanceId = runtimeConfig.instanceId;
   const managedSessions = new Map();
@@ -160,21 +160,163 @@ export function createBridgeRuntime(adapter, config = {}) {
   function readToken() {
     try {
       const raw = fs.readFileSync(runtimeConfig.tokenPath, 'utf8').trim();
-      if (raw) {
-        tokenWarned = false;
-        return raw;
+      if (!raw) {
+        return null;
       }
-      if (!tokenWarned) {
-        tokenWarned = true;
-        log.warn(`[taskhub-bridge] executor token is empty at ${runtimeConfig.tokenPath}`);
+      if (raw.startsWith('{')) {
+        const parsed = JSON.parse(raw);
+        const tok = readString(parsed?.node_token ?? parsed?.token);
+        if (tok) {
+          tokenWarned = false;
+          return tok;
+        }
+        return null;
       }
+      tokenWarned = false;
+      return raw;
+    } catch {
       return null;
+    }
+  }
+
+  function writeNodeToken(token, nodeId) {
+    try {
+      fs.mkdirSync(path.dirname(runtimeConfig.tokenPath), { recursive: true, mode: 0o700 });
+      const payload = JSON.stringify({
+        node_id: nodeId,
+        agent_id: adapter.id,
+        role: 'executor',
+        server_url: runtimeConfig.serverUrl,
+        node_token: token,
+        updated_at: new Date().toISOString(),
+      }, null, 2) + '\n';
+      fs.writeFileSync(runtimeConfig.tokenPath, payload, { mode: 0o600 });
+      tokenWarned = false;
     } catch (err) {
-      if (!tokenWarned) {
-        tokenWarned = true;
-        log.warn(`[taskhub-bridge] cannot read executor token at ${runtimeConfig.tokenPath} (${err?.code ?? 'error'})`);
+      log.warn(`[taskhub-bridge] failed to persist node token to ${runtimeConfig.tokenPath}: ${describeError(err)}`);
+    }
+  }
+
+  function clearStoredToken() {
+    try {
+      fs.rmSync(runtimeConfig.tokenPath, { force: true });
+    } catch {
+      // ignore
+    }
+  }
+
+  /**
+   * Register this executor as an unauthorized node via POST /api/v1/nodes/hello
+   * and wait on Channel A SSE (/api/v1/nodes/pending/stream) until an admin
+   * clicks Approve in the TaskHub console (or issues a Node Token).
+   */
+  async function waitForNodeAuthorization() {
+    const nodeId = `node-${adapter.id}`;
+    const helloBody = {
+      node_id: nodeId,
+      role: 'executor',
+      host_app: adapter.kind || 'executor',
+      agent_id: adapter.id,
+      hostname: os.hostname(),
+      protocol_version: 'v1',
+    };
+    let pendingToken = '';
+    try {
+      const res = await fetch(`${runtimeConfig.serverUrl}/api/v1/nodes/hello`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(helloBody),
+        signal: lifetime.signal,
+      });
+      if (!res.ok) {
+        await drain(res);
+        return false;
       }
-      return null;
+      const data = await res.json();
+      pendingToken = readString(data?.pending_token) ?? '';
+      if (!pendingToken) return false;
+      log.info(`[taskhub-bridge] node ${nodeId} registered as pending; waiting for admin approval in TaskHub console`);
+    } catch (err) {
+      if (!stopped && !lifetime.signal.aborted) {
+        log.debug(`[taskhub-bridge] nodes/hello failed (${describeError(err)})`);
+      }
+      return false;
+    }
+
+    const controller = new AbortController();
+    const onLifetimeAbort = () => controller.abort(new Error('bridge disposed'));
+    lifetime.signal.addEventListener('abort', onLifetimeAbort, { once: true });
+    try {
+      const streamRes = await fetch(
+        `${runtimeConfig.serverUrl}/api/v1/nodes/pending/stream?node_id=${encodeURIComponent(nodeId)}`,
+        {
+          method: 'GET',
+          headers: {
+            authorization: `Bearer ${pendingToken}`,
+            accept: 'text/event-stream',
+            'cache-control': 'no-cache',
+          },
+          signal: controller.signal,
+        },
+      );
+      if (!streamRes.ok || !streamRes.body) {
+        await drain(streamRes);
+        return false;
+      }
+      const reader = streamRes.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      try {
+        while (!stopped && !lifetime.signal.aborted) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf = (buf + decoder.decode(value, { stream: true })).replace(/\r\n/g, '\n');
+          let sep = buf.indexOf('\n\n');
+          while (sep !== -1) {
+            const frame = buf.slice(0, sep);
+            buf = buf.slice(sep + 2);
+            let eventName = '';
+            const dataLines = [];
+            for (const line of frame.split('\n')) {
+              if (line.startsWith('event:')) eventName = line.slice(6).trim();
+              else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+            }
+            if (eventName === 'node_authorized' && dataLines.length > 0) {
+              const payload = JSON.parse(dataLines.join('\n'));
+              const tok = readString(payload?.node_token ?? payload?.token);
+              if (tok) {
+                writeNodeToken(tok, nodeId);
+                try {
+                  await fetch(`${runtimeConfig.serverUrl}/api/v1/nodes/${encodeURIComponent(nodeId)}/confirm`, {
+                    method: 'POST',
+                    headers: {
+                      authorization: `Bearer ${tok}`,
+                      'content-type': 'application/json',
+                    },
+                    body: JSON.stringify({ fingerprint: payload?.fingerprint || '' }),
+                    signal: lifetime.signal,
+                  });
+                } catch {
+                  // best effort confirm
+                }
+                log.info(`[taskhub-bridge] node ${nodeId} authorized; connecting with Node Token`);
+                return true;
+              }
+            }
+            sep = buf.indexOf('\n\n');
+          }
+        }
+      } finally {
+        try { await reader.cancel(); } catch {}
+      }
+      return false;
+    } catch (err) {
+      if (!stopped && !lifetime.signal.aborted && !controller.signal.aborted) {
+        log.debug(`[taskhub-bridge] pending/stream closed (${describeError(err)})`);
+      }
+      return false;
+    } finally {
+      lifetime.signal.removeEventListener('abort', onLifetimeAbort);
     }
   }
 
@@ -1082,8 +1224,13 @@ export function createBridgeRuntime(adapter, config = {}) {
   }
 
   async function subscribeOnce() {
-    const token = readToken();
-    if (!token) return false;
+    let token = readToken();
+    if (!token) {
+      const authorized = await waitForNodeAuthorization();
+      if (!authorized || stopped || lifetime.signal.aborted) return false;
+      token = readToken();
+      if (!token) return false;
+    }
 
     const registered = await registerExecutor();
     if (stopped || lifetime.signal.aborted) return false;
@@ -1104,7 +1251,12 @@ export function createBridgeRuntime(adapter, config = {}) {
       });
       if (!response.ok) {
         await drain(response);
-        log.debug(`[taskhub-bridge] launcher stream rejected with status ${response.status}`);
+        if (response.status === 401) {
+          log.warn('[taskhub-bridge] node token rejected (401/revoked); clearing stored token and re-requesting approval');
+          clearStoredToken();
+        } else {
+          log.debug(`[taskhub-bridge] launcher stream rejected with status ${response.status}`);
+        }
         return false;
       }
       established = true;
@@ -1241,14 +1393,15 @@ export function resolveTokenPath(rawPath, env = process.env) {
   return path.resolve(raw);
 }
 
-function normalizeRuntimeConfig(config) {
+function normalizeRuntimeConfig(config, adapter) {
   const raw = readConfigObject(config);
   const env = raw.env && typeof raw.env === 'object' ? raw.env : process.env;
   const serverUrl = normalizeServerUrl(raw.serverUrl ?? DEFAULT_SERVER_URL);
   if (!serverUrl) throw new TypeError('taskhub-executor-sdk: invalid serverUrl');
   const reconnectBaseMs = positiveInteger(raw.reconnectBaseMs, DEFAULT_RECONNECT_BASE_MS);
   const reconnectMaxMs = Math.max(reconnectBaseMs, positiveInteger(raw.reconnectMaxMs, DEFAULT_RECONNECT_MAX_MS));
-  const tokenPath = readString(raw.tokenPath) ?? DEFAULT_TOKEN_PATH;
+  const adapterId = readString(adapter?.id) ?? 'executor';
+  const tokenPath = readString(raw.tokenPath) ?? `~/.taskhub-agent/credentials/bridge-${adapterId}.json`;
   const rawHelperExecutor = raw.helperExecutor;
   const helperExecutor = rawHelperExecutor === undefined || rawHelperExecutor === null
     ? null

@@ -70,28 +70,10 @@ func captureEscalatedNotifications(t *testing.T, s *Server) *notificationCapture
 
 func newRecoveryHarness(t *testing.T, probe func(context.Context, *dag.GroupRecovery, []model.Task) (bool, string)) *harness {
 	t.Helper()
-	home := t.TempDir()
-	s, err := New(Options{
-		HomeDir:        home,
-		Addr:           "127.0.0.1:0",
-		Version:        "test",
-		ArchitectToken: testArchitectToken,
-		ExecutorToken:  testExecutorToken,
-		RecoveryTick:   time.Hour,
-		RecoveryProbe:  probe,
+	return newHarnessWithOptions(t, Options{
+		RecoveryTick:  time.Hour,
+		RecoveryProbe: probe,
 	})
-	if err != nil {
-		t.Fatalf("new recovery server: %v", err)
-	}
-	ts := httptest.NewServer(s.Handler())
-	t.Cleanup(func() {
-		ts.Close()
-		if err := s.Close(); err != nil {
-			t.Logf("close server: %v", err)
-		}
-	})
-	repo, base := newGitRepo(t)
-	return &harness{t: t, server: s, http: ts, repo: repo, base: base}
 }
 
 func TestGroupRecoveryLadderUniqueAttachExhaustAndManualRelease(t *testing.T) {
@@ -154,11 +136,11 @@ func TestGroupRecoveryLadderUniqueAttachExhaustAndManualRelease(t *testing.T) {
 	}
 
 	// 组级派发与未开启任务认领均被阻塞。
-	code, body := h.do(http.MethodPost, "/api/v1/groups/G-REC-1/dispatch", testArchitectToken, nil)
+	code, body := h.do(http.MethodPost, "/api/v1/groups/G-REC-1/dispatch", h.archToken, nil)
 	if code != http.StatusConflict || interveneErrCode(body) != "group_recovery_active" {
 		t.Fatalf("dispatch during recovery = %d %v, want 409 group_recovery_active", code, body)
 	}
-	code, body = h.do(http.MethodPost, "/api/v1/tasks/"+ids[2]+"/claim", testExecutorToken, map[string]any{
+	code, body = h.do(http.MethodPost, "/api/v1/tasks/"+ids[2]+"/claim", h.execToken, map[string]any{
 		"executor": "dsh", "session_id": "blocked-claim",
 	})
 	if code != http.StatusConflict || interveneErrCode(body) != "group_recovery_active" {
@@ -223,7 +205,7 @@ func TestGroupRecoveryLadderUniqueAttachExhaustAndManualRelease(t *testing.T) {
 			t.Fatalf("attached task %s must remain paused after exhaustion, got %s", id, task.Status)
 		}
 	}
-	code, body = h.do(http.MethodPost, "/api/v1/groups/G-REC-1/dispatch", testArchitectToken, nil)
+	code, body = h.do(http.MethodPost, "/api/v1/groups/G-REC-1/dispatch", h.archToken, nil)
 	if code != http.StatusConflict || interveneErrCode(body) != "group_recovery_active" {
 		t.Fatalf("dispatch after exhaustion = %d %v, want 409 group_recovery_active", code, body)
 	}
@@ -238,7 +220,7 @@ func TestGroupRecoveryLadderUniqueAttachExhaustAndManualRelease(t *testing.T) {
 	}
 
 	// 人工介入 resume 手动解除组级全线暂停并恢复挂靠任务。
-	h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[0]+"/intervene", testArchitectToken, map[string]any{
+	h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[0]+"/intervene", h.archToken, map[string]any{
 		"action": "resume", "reason": "manual recover after exhausted",
 	}, http.StatusOK)
 	if rec, _ = engine.GetGroupRecovery(ctx, "G-REC-1"); rec != nil {
@@ -250,7 +232,7 @@ func TestGroupRecoveryLadderUniqueAttachExhaustAndManualRelease(t *testing.T) {
 			t.Fatalf("released task %s must restore prior status planning, got %s", id, task.Status)
 		}
 	}
-	h.mustDo(http.MethodPost, "/api/v1/groups/G-REC-1/dispatch", testArchitectToken, nil, http.StatusOK)
+	h.mustDo(http.MethodPost, "/api/v1/groups/G-REC-1/dispatch", h.archToken, nil, http.StatusOK)
 }
 
 func TestGroupRecoverySuccessPushAndUnblock(t *testing.T) {
@@ -309,7 +291,7 @@ func TestGroupRecoverySuccessPushAndUnblock(t *testing.T) {
 	if capture.countContaining(ids[0]) < 1 || capture.countContaining(ids[1]) < 1 {
 		t.Fatalf("success push must list restored attached tasks: %v", capture.all())
 	}
-	h.mustDo(http.MethodPost, "/api/v1/groups/G-REC-2/dispatch", testArchitectToken, nil, http.StatusOK)
+	h.mustDo(http.MethodPost, "/api/v1/groups/G-REC-2/dispatch", h.archToken, nil, http.StatusOK)
 }
 
 func TestQuotaPauseNoAutoSwitchAndKeepSessionReassign(t *testing.T) {
@@ -338,7 +320,7 @@ func TestQuotaPauseNoAutoSwitchAndKeepSessionReassign(t *testing.T) {
 	if capture.countContaining("不会擅自切换模型或供应商") < 1 {
 		t.Fatalf("quota push must state no auto model switching: %v", capture.all())
 	}
-	code, body := h.do(http.MethodPost, "/api/v1/groups/G-REC-3/dispatch", testArchitectToken, nil)
+	code, body := h.do(http.MethodPost, "/api/v1/groups/G-REC-3/dispatch", h.archToken, nil)
 	if code != http.StatusConflict || interveneErrCode(body) != "group_recovery_active" {
 		t.Fatalf("dispatch during quota pause = %d %v, want 409", code, body)
 	}
@@ -352,7 +334,7 @@ func TestQuotaPauseNoAutoSwitchAndKeepSessionReassign(t *testing.T) {
 
 	// 人工 reassign keep_session=true：同会话换供应商原地续跑。
 	keepBefore, _ := engine.GetTask(ctx, ids[0])
-	h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[0]+"/intervene", testArchitectToken, map[string]any{
+	h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[0]+"/intervene", h.archToken, map[string]any{
 		"action": "reassign", "keep_session": true, "provider": "backup-provider",
 		"reason": "quota exhausted, switch provider",
 	}, http.StatusOK)
@@ -364,7 +346,7 @@ func TestQuotaPauseNoAutoSwitchAndKeepSessionReassign(t *testing.T) {
 	if rec, _ = engine.GetGroupRecovery(ctx, "G-REC-3"); rec != nil {
 		t.Fatalf("manual reassign must clear quota recovery, got %+v", rec)
 	}
-	h.mustDo(http.MethodPost, "/api/v1/groups/G-REC-3/dispatch", testArchitectToken, nil, http.StatusOK)
+	h.mustDo(http.MethodPost, "/api/v1/groups/G-REC-3/dispatch", h.archToken, nil, http.StatusOK)
 }
 
 func TestWatchdogTriggersQuotaAndBackoffAfterTwoNudges(t *testing.T) {

@@ -65,53 +65,10 @@ var interveneActionLabels = map[string]string{
 	InterveneCancel:    "终止任务",
 }
 
-// guardIntervene 兼容四类架构师身份并严格拒绝执行器：
-//   - 本地 Architect Bearer Token / 执行器 Bearer（执行器 403）；
-//   - 架构师 Node Token（执行器角色节点 403）；
-//   - 看板 UI Cookie（guardWithUICookie 同款）；
-//   - Admin Session Cookie（写操作要求 X-CSRF-Token）。
+// guardIntervene 统一使用严格管理员/架构师鉴权（Node Token architect 或 Admin Session + CSRF），
+// 严格拒绝执行器（403）与未鉴权请求（401）。
 func (s *Server) guardIntervene(fn http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
-			if level, ok := s.authenticate(r); ok {
-				if level < roleArchitect {
-					writeError(w, http.StatusForbidden, "forbidden", "this endpoint requires the architect token")
-					return
-				}
-				fn(w, r.WithContext(context.WithValue(r.Context(), roleCtxKey, roleArchitect)))
-				return
-			}
-			token := bearerTokenFromHeader(r.Header.Get("Authorization"))
-			if token != "" {
-				if _, node, err := s.authSvc.AuthenticateNodeToken(r.Context(), token); err == nil {
-					if node.Role != RoleArchitect {
-						writeError(w, http.StatusForbidden, "forbidden", "this endpoint requires an architect identity")
-						return
-					}
-					fn(w, r.WithContext(context.WithValue(r.Context(), roleCtxKey, roleArchitect)))
-					return
-				}
-			}
-			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token")
-			return
-		}
-		if s.hasValidUICookie(r) {
-			fn(w, r.WithContext(context.WithValue(r.Context(), roleCtxKey, roleArchitect)))
-			return
-		}
-		sess, ok := s.adminSession(r)
-		if !ok {
-			writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid admin session")
-			return
-		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			if !s.authSvc.VerifyCSRF(sess, strings.TrimSpace(r.Header.Get(csrfHeader))) {
-				writeError(w, http.StatusForbidden, "csrf_invalid", "missing or invalid CSRF token")
-				return
-			}
-		}
-		fn(w, r.WithContext(context.WithValue(r.Context(), roleCtxKey, roleArchitect)))
-	}
+	return s.guardAdmin(true, fn)
 }
 
 // handleIntervene 是 5 档统一分级介入入口。

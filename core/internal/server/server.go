@@ -130,14 +130,6 @@ func New(opts Options) (*Server, error) {
 	if strings.TrimSpace(opts.HomeDir) == "" {
 		return nil, errors.New("server: empty home dir")
 	}
-	architect := strings.TrimSpace(opts.ArchitectToken)
-	executor := strings.TrimSpace(opts.ExecutorToken)
-	if architect == "" || executor == "" {
-		return nil, errors.New("server: both architect and executor tokens are required")
-	}
-	if architect == executor {
-		return nil, errors.New("server: architect and executor tokens must differ")
-	}
 	home, err := filepath.Abs(opts.HomeDir)
 	if err != nil {
 		return nil, fmt.Errorf("server: resolve home dir %q: %w", opts.HomeDir, err)

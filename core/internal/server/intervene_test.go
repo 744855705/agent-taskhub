@@ -37,14 +37,14 @@ func createGroupWithTaskCount(t *testing.T, h *harness, groupID string, count in
 		"default_reasoning_effort": "medium",
 		"tasks":                    tasks,
 	}
-	h.mustDo(http.MethodPost, "/api/v1/groups", testArchitectToken, payload, http.StatusCreated)
-	h.mustDo(http.MethodPost, "/api/v1/groups/"+groupID+"/start", testArchitectToken, nil, http.StatusOK)
+	h.mustDo(http.MethodPost, "/api/v1/groups", h.archToken, payload, http.StatusCreated)
+	h.mustDo(http.MethodPost, "/api/v1/groups/"+groupID+"/start", h.archToken, nil, http.StatusOK)
 	return ids
 }
 
 func claimForIntervene(t *testing.T, h *harness, taskID, sessionID string) {
 	t.Helper()
-	h.mustDo(http.MethodPost, "/api/v1/tasks/"+taskID+"/claim", testExecutorToken, map[string]any{
+	h.mustDo(http.MethodPost, "/api/v1/tasks/"+taskID+"/claim", h.execToken, map[string]any{
 		"executor":   "dsh",
 		"session_id": sessionID,
 	}, http.StatusOK)
@@ -87,7 +87,7 @@ func TestInterveneFiveActionsBoundariesAndDiagnosis(t *testing.T) {
 	if _, err := h.server.store.DB().Exec(`UPDATE task_runtime_state SET nudge_count=2, stalled_emitted=1, last_error='polluted' WHERE task_id=?`, ids[0]); err != nil {
 		t.Fatalf("seed runtime state: %v", err)
 	}
-	resetResp := h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[0]+"/intervene", testArchitectToken, map[string]any{
+	resetResp := h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[0]+"/intervene", h.archToken, map[string]any{
 		"action": "reset", "reason": "context pollution", "auto_dispatch": false,
 	}, http.StatusOK)
 	if resetResp["status"] != "ready" {
@@ -112,7 +112,7 @@ func TestInterveneFiveActionsBoundariesAndDiagnosis(t *testing.T) {
 	// 2) resume：保留会话与 worktree。
 	claimForIntervene(t, h, ids[1], "sess-resume")
 	resumeBefore, _ := engine.GetTask(ctx, ids[1])
-	h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[1]+"/intervene", testArchitectToken, map[string]any{
+	h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[1]+"/intervene", h.archToken, map[string]any{
 		"action": "resume", "reason": "provider network timeout recovered",
 	}, http.StatusOK)
 	resumeAfter, _ := engine.GetTask(ctx, ids[1])
@@ -126,7 +126,7 @@ func TestInterveneFiveActionsBoundariesAndDiagnosis(t *testing.T) {
 	// 3) reassign keep_session=true：保留会话与 worktree，仅更新 provider/可选参数。
 	claimForIntervene(t, h, ids[2], "sess-reassign-keep")
 	keepBefore, _ := engine.GetTask(ctx, ids[2])
-	h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[2]+"/intervene", testArchitectToken, map[string]any{
+	h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[2]+"/intervene", h.archToken, map[string]any{
 		"action": "reassign", "keep_session": true, "provider": "new-provider", "model": "new-model",
 		"executor": "new-executor", "reasoning_effort": "high", "reason": "switch provider only",
 	}, http.StatusOK)
@@ -144,7 +144,7 @@ func TestInterveneFiveActionsBoundariesAndDiagnosis(t *testing.T) {
 	// 4) reassign keep_session=false：归档旧会话、更新配置、销毁 worktree 并回 ready。
 	claimForIntervene(t, h, ids[3], "sess-reassign-new")
 	newBefore, _ := engine.GetTask(ctx, ids[3])
-	h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[3]+"/intervene", testArchitectToken, map[string]any{
+	h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[3]+"/intervene", h.archToken, map[string]any{
 		"action": "reassign", "keep_session": false, "preserve_worktree": false,
 		"provider": "p2", "model": "m2", "executor": "e2", "reasoning_effort": "high",
 		"auto_dispatch": false, "reason": "switch model",
@@ -164,7 +164,7 @@ func TestInterveneFiveActionsBoundariesAndDiagnosis(t *testing.T) {
 
 	// reset-session 快捷别名等价 action=reset。
 	claimForIntervene(t, h, ids[3], "sess-alias")
-	aliasResp := h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[3]+"/reset-session", testArchitectToken, map[string]any{
+	aliasResp := h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[3]+"/reset-session", h.archToken, map[string]any{
 		"reason": "alias reset", "auto_dispatch": false,
 	}, http.StatusOK)
 	if aliasResp["action"] != "reset" || aliasResp["status"] != "ready" {
@@ -174,7 +174,7 @@ func TestInterveneFiveActionsBoundariesAndDiagnosis(t *testing.T) {
 	// 5) hard_block：强停但保留 worktree 现场与 session，置 manual_hold + escalated。
 	claimForIntervene(t, h, ids[4], "sess-hard")
 	hardBefore, _ := engine.GetTask(ctx, ids[4])
-	h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[4]+"/intervene", testArchitectToken, map[string]any{
+	h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[4]+"/intervene", h.archToken, map[string]any{
 		"action": "hard_block", "reason": "system hard constraint",
 	}, http.StatusOK)
 	hardAfter, _ := engine.GetTask(ctx, ids[4])
@@ -189,7 +189,7 @@ func TestInterveneFiveActionsBoundariesAndDiagnosis(t *testing.T) {
 	// 6) cancel：销毁 worktree、清空会话、置 cancelled。
 	claimForIntervene(t, h, ids[5], "sess-cancel")
 	cancelBefore, _ := engine.GetTask(ctx, ids[5])
-	h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[5]+"/intervene", testArchitectToken, map[string]any{
+	h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[5]+"/intervene", h.archToken, map[string]any{
 		"action": "cancel", "reason": "manual terminate",
 	}, http.StatusOK)
 	cancelAfter, _ := engine.GetTask(ctx, ids[5])
@@ -201,7 +201,7 @@ func TestInterveneFiveActionsBoundariesAndDiagnosis(t *testing.T) {
 	}
 
 	// 终态任务拒绝介入：cancelled → 409 task_terminal_cannot_intervene。
-	code, body := h.do(http.MethodPost, "/api/v1/tasks/"+ids[5]+"/intervene", testArchitectToken, map[string]any{
+	code, body := h.do(http.MethodPost, "/api/v1/tasks/"+ids[5]+"/intervene", h.archToken, map[string]any{
 		"action": "resume", "reason": "should fail",
 	})
 	if code != http.StatusConflict || interveneErrCode(body) != "task_terminal_cannot_intervene" {
@@ -211,7 +211,7 @@ func TestInterveneFiveActionsBoundariesAndDiagnosis(t *testing.T) {
 	if _, err := h.server.store.DB().Exec(`UPDATE tasks SET status='done' WHERE task_id=?`, ids[1]); err != nil {
 		t.Fatalf("mark done: %v", err)
 	}
-	code, body = h.do(http.MethodPost, "/api/v1/tasks/"+ids[1]+"/intervene", testArchitectToken, map[string]any{
+	code, body = h.do(http.MethodPost, "/api/v1/tasks/"+ids[1]+"/intervene", h.archToken, map[string]any{
 		"action": "reset", "reason": "should fail",
 	})
 	if code != http.StatusConflict || interveneErrCode(body) != "task_terminal_cannot_intervene" {
@@ -220,7 +220,7 @@ func TestInterveneFiveActionsBoundariesAndDiagnosis(t *testing.T) {
 
 	// 执行器越权：intervene 与 reset-session 均 403。
 	for _, path := range []string{"/api/v1/tasks/" + ids[0] + "/intervene", "/api/v1/tasks/" + ids[0] + "/reset-session"} {
-		code, body = h.do(http.MethodPost, path, testExecutorToken, map[string]any{"action": "resume"})
+		code, body = h.do(http.MethodPost, path, h.execToken, map[string]any{"action": "resume"})
 		if code != http.StatusForbidden {
 			t.Fatalf("executor POST %s = %d %v, want 403", path, code, body)
 		}
@@ -231,7 +231,7 @@ func TestInterveneFiveActionsBoundariesAndDiagnosis(t *testing.T) {
 	if _, err := engine.UpdateRuntimeState(ctx2, ids[4], "sess-hard", model.RuntimeError, "", "", "repetition loop detected: context pollution"); err != nil {
 		t.Fatalf("update runtime repetition: %v", err)
 	}
-	detail := h.mustDo(http.MethodGet, "/api/v1/tasks/"+ids[4]+"/detail", testArchitectToken, nil, http.StatusOK)
+	detail := h.mustDo(http.MethodGet, "/api/v1/tasks/"+ids[4]+"/detail", h.archToken, nil, http.StatusOK)
 	diag, _ := detail["diagnosis"].(map[string]any)
 	if diag == nil || diag["recommended_action"] != "reset" || diag["category"] != "context_pollution" {
 		t.Fatalf("repetition diagnosis mismatch: %v", detail["diagnosis"])
@@ -239,7 +239,7 @@ func TestInterveneFiveActionsBoundariesAndDiagnosis(t *testing.T) {
 	if _, err := engine.UpdateRuntimeState(ctx2, ids[2], "sess-reassign-keep", model.RuntimeError, "", "", "insufficient balance: quota exceeded"); err != nil {
 		t.Fatalf("update runtime quota: %v", err)
 	}
-	detail = h.mustDo(http.MethodGet, "/api/v1/tasks/"+ids[2]+"/detail", testArchitectToken, nil, http.StatusOK)
+	detail = h.mustDo(http.MethodGet, "/api/v1/tasks/"+ids[2]+"/detail", h.archToken, nil, http.StatusOK)
 	diag, _ = detail["diagnosis"].(map[string]any)
 	if diag == nil || diag["recommended_action"] != "reassign" || diag["category"] != "quota" {
 		t.Fatalf("quota diagnosis mismatch: %v", detail["diagnosis"])
@@ -247,7 +247,7 @@ func TestInterveneFiveActionsBoundariesAndDiagnosis(t *testing.T) {
 	if _, err := engine.UpdateRuntimeState(ctx2, ids[2], "sess-reassign-keep", model.RuntimeError, "", "", "502 bad gateway timeout"); err != nil {
 		t.Fatalf("update runtime network: %v", err)
 	}
-	detail = h.mustDo(http.MethodGet, "/api/v1/tasks/"+ids[2]+"/detail", testArchitectToken, nil, http.StatusOK)
+	detail = h.mustDo(http.MethodGet, "/api/v1/tasks/"+ids[2]+"/detail", h.archToken, nil, http.StatusOK)
 	diag, _ = detail["diagnosis"].(map[string]any)
 	if diag == nil || diag["recommended_action"] != "resume" || diag["category"] != "network_provider" {
 		t.Fatalf("network diagnosis mismatch: %v", detail["diagnosis"])
@@ -289,8 +289,8 @@ func TestInterveneAuthAdminSessionUICookieAndNodeToken(t *testing.T) {
 		t.Fatalf("GET / did not issue %s cookie", uiSessionCookie)
 	}
 	code, resp = clusterRequest(t, h, http.MethodPost, path, map[string]string{"Cookie": uiCookie}, body)
-	if code != http.StatusOK {
-		t.Fatalf("ui cookie = %d %v, want 200", code, resp)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("legacy unauthenticated ui cookie = %d %v, want 401", code, resp)
 	}
 
 	// 架构师 Node Token 放行；执行器 Node Token 403。
@@ -309,7 +309,7 @@ func TestInterveneAuthAdminSessionUICookieAndNodeToken(t *testing.T) {
 			t.Fatalf("node hello %s: %d %v", role, code, hello)
 		}
 		code, approved := clusterRequest(t, h, http.MethodPost, "/api/v1/auth/nodes/"+nodeID+"/approve",
-			map[string]string{"Authorization": "Bearer " + testArchitectToken}, map[string]any{})
+			map[string]string{"Authorization": "Bearer " + h.archToken}, map[string]any{})
 		if code != http.StatusOK {
 			t.Fatalf("node approve %s: %d %v", role, code, approved)
 		}
