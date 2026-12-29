@@ -233,7 +233,7 @@ export function createBridgeRuntime(adapter, config = {}) {
   function ensureSessionState(sessionId) {
     let state = sessionStates.get(sessionId);
     if (!state) {
-      state = { runtimeStatus: 'unknown', pendingInput: '', excerpt: '', lastError: '' };
+      state = { runtimeStatus: 'unknown', pendingInput: '', excerpt: '', lastError: '', usage: null };
       sessionStates.set(sessionId, state);
     }
     return state;
@@ -259,6 +259,13 @@ export function createBridgeRuntime(adapter, config = {}) {
       last_assistant_excerpt: state.excerpt,
       last_error: state.lastError,
     };
+    if (state.usage) {
+      payload.usage = {
+        input_tokens: state.usage.inputTokens,
+        output_tokens: state.usage.outputTokens,
+        cached_input_tokens: state.usage.cachedInputTokens,
+      };
+    }
     const previous = stateQueues.get(sessionId) || Promise.resolve();
     const next = previous.then(async () => {
       if (stopped || lifetime.signal.aborted) return;
@@ -409,6 +416,13 @@ export function createBridgeRuntime(adapter, config = {}) {
       }
       case 'question': {
         void reportState(sessionId, { runtimeStatus: 'waiting_question', pendingInput: 'question' });
+        return;
+      }
+      case 'usage': {
+        const usage = normalizeUsageEvent(event);
+        if (!usage) return;
+        ensureSessionState(sessionId).usage = usage;
+        void reportState(sessionId);
         return;
       }
       default:
@@ -1259,6 +1273,25 @@ function readString(value) {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   return trimmed ? trimmed : undefined;
+}
+
+/** Untrusted-input guard for token counts: only finite, non-negative numbers survive. */
+function readTokenCount(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
+  return Math.trunc(value);
+}
+
+/** Normalize an adapter usage event into the three tracked token counters, or null when absent/invalid. */
+function normalizeUsageEvent(event) {
+  const input = readTokenCount(event.inputTokens ?? event.input_tokens);
+  const output = readTokenCount(event.outputTokens ?? event.output_tokens);
+  const cached = readTokenCount(event.cachedInputTokens ?? event.cached_input_tokens);
+  if (input === null && output === null && cached === null) return null;
+  return {
+    inputTokens: input ?? 0,
+    outputTokens: output ?? 0,
+    cachedInputTokens: cached ?? 0,
+  };
 }
 
 async function drain(response) {

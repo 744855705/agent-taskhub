@@ -33,8 +33,13 @@ type Group struct {
 	Status                 GroupStatus `json:"status"`
 	// DispatchMode 取值见 DispatchGated/DispatchAuto；旧库迁移后为 "gated"。
 	DispatchMode string `json:"dispatch_mode"`
-	CreatedAt    string `json:"created_at"`
-	UpdatedAt    string `json:"updated_at"`
+	// IsolationMode 是组级隔离模式，合法值见 IsolationWorktree/IsolationNone（空串表示未显式配置）。
+	IsolationMode string `json:"isolation_mode,omitempty"`
+	// MaxTokens / MaxDurationSec 是组级可选预算护栏；0 表示不限制。
+	MaxTokens      int64  `json:"max_tokens,omitempty"`
+	MaxDurationSec int64  `json:"max_duration_sec,omitempty"`
+	CreatedAt      string `json:"created_at"`
+	UpdatedAt      string `json:"updated_at"`
 }
 
 // Task 是单个任务的全量状态快照。
@@ -67,26 +72,35 @@ type Task struct {
 	TargetModelProvider   string `json:"target_model_provider"`
 	TargetReasoningEffort string `json:"target_reasoning_effort"`
 	SessionID             string `json:"session_id"`
-	PlanRev            int    `json:"plan_rev"`
-	ApprovalID         string `json:"approval_id"`
-	ApprovedScopeJSON  string `json:"approved_scope_json"`
-	PatchPath          string `json:"patch_path"`
-	DeliveryReportPath string `json:"delivery_report_path"`
-	RejectCount        int    `json:"reject_count"`
-	ReworkCount        int    `json:"rework_count"`
-	MaxRejects         int    `json:"max_rejects"`
-	MaxReworks         int    `json:"max_reworks"`
-	LastSeq            int64  `json:"last_seq"`
-	EscalationReason   string `json:"escalation_reason"`
+	PlanRev               int    `json:"plan_rev"`
+	ApprovalID            string `json:"approval_id"`
+	ApprovedScopeJSON     string `json:"approved_scope_json"`
+	PatchPath             string `json:"patch_path"`
+	DeliveryReportPath    string `json:"delivery_report_path"`
+	RejectCount           int    `json:"reject_count"`
+	ReworkCount           int    `json:"rework_count"`
+	MaxRejects            int    `json:"max_rejects"`
+	MaxReworks            int    `json:"max_reworks"`
+	LastSeq               int64  `json:"last_seq"`
+	EscalationReason      string `json:"escalation_reason"`
 	// EffectiveBaseCommit 记录本任务实际的基线提交：链式推进时等于上游任务的
 	// merge_commit，首次派发时等于组 Base Commit，保证「从哪一版开工」可回溯。
 	EffectiveBaseCommit string `json:"effective_base_commit"`
 	// MergeCommit 记录本任务合并回集成分支后的提交 SHA（done 后才有值）。
 	MergeCommit string `json:"merge_commit"`
 	// ReportRev 是交付报告提交次数，每次 SubmitVerify 自增，便于识别被驳回后重交。
-	ReportRev int    `json:"report_rev"`
-	CreatedAt string `json:"created_at"`
-	UpdatedAt string `json:"updated_at"`
+	ReportRev int `json:"report_rev"`
+	// InputTokens / OutputTokens / CachedInputTokens 是正式任务累计 Token 用量。
+	InputTokens       int64 `json:"input_tokens"`
+	OutputTokens      int64 `json:"output_tokens"`
+	CachedInputTokens int64 `json:"cached_input_tokens"`
+	// LastFailureFingerprint / SameFailureStreak 记录最近一次失败指纹与连续命中次数。
+	LastFailureFingerprint string `json:"last_failure_fingerprint,omitempty"`
+	SameFailureStreak      int    `json:"same_failure_streak,omitempty"`
+	// ScopeCheckJSON 保存最近一次确定性 Scope/Guardrail 校验结果 JSON。
+	ScopeCheckJSON string `json:"scope_check_json,omitempty"`
+	CreatedAt      string `json:"created_at"`
+	UpdatedAt      string `json:"updated_at"`
 }
 
 // PlanSubmission 是执行器提交的施工计划（双闸门第一道闸门的输入）。

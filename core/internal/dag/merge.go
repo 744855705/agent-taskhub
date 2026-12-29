@@ -96,6 +96,8 @@ func (e *Engine) CompleteTask(ctx context.Context, taskID, commitSHA string) (co
 			return fmt.Errorf("%w: complete requires merging or pending_verify, task %s is %s", model.ErrInvalidTransition, taskID, t.Status)
 		}
 		t.Status = model.StatusDone
+		// 终验通过（ApproveDelivery 落点）属于正向推进：失败指纹连续计数清零。
+		clearFailureFingerprint(t)
 		// 合并提交是链式推进下一波任务的基线来源，必须随 done 一起持久化。
 		t.MergeCommit = commitSHA
 		s, err := appendEventTx(ctx, tx, t.GroupID, t.TaskID, eventTaskDone, eventPayload(
@@ -304,6 +306,8 @@ func (e *Engine) ResolveEscalation(ctx context.Context, taskID, action, reason s
 			t.ReworkCount = 0
 			t.SessionID = ""
 			t.EscalationReason = ""
+			// 人工选择重试等于重新开始，清除失败指纹与连续计数。
+			clearFailureFingerprint(t)
 			t.Status = model.StatusReady
 		case model.EscalationCancel:
 			t.Status = model.StatusCancelled
