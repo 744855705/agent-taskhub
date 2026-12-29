@@ -297,6 +297,8 @@ func (s *Server) handleFinishGroup(w http.ResponseWriter, r *http.Request) {
 		Strategy      string `json:"strategy"`
 		DeleteBranch  bool   `json:"delete_branch"`
 		CommitMessage string `json:"commit_message"`
+		GitUserName   string `json:"git_user_name"`
+		GitUserEmail  string `json:"git_user_email"`
 	}
 	if !s.readBody(w, r, &req) {
 		return
@@ -320,13 +322,25 @@ func (s *Server) handleFinishGroup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "strategy must be merge, squash or ff-only")
 		return
 	}
+	gitOverride := gitwt.GitIdentity{
+		Name:  strings.TrimSpace(req.GitUserName),
+		Email: strings.TrimSpace(req.GitUserEmail),
+	}
+	if !gitOverride.Valid() {
+		gitOverride = s.groupGitOverride(groupID)
+	}
 	result, err := s.git.FinishIntegrationBranch(ctx, group.RepoPath, group.IntegrationBranch, gitwt.FinishOptions{
 		TargetBranch: strings.TrimSpace(req.TargetBranch),
 		Strategy:     strategy,
 		CommitMsg:    strings.TrimSpace(req.CommitMessage),
 		DeleteBranch: req.DeleteBranch,
+		GitIdentity:  gitOverride,
 	})
 	if err != nil {
+		if errors.Is(err, gitwt.ErrMissingGitIdentity) {
+			s.writeErr(w, err)
+			return
+		}
 		if errors.Is(err, gitwt.ErrInvalidRepository) {
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return

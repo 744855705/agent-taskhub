@@ -341,7 +341,8 @@ test('apply sends profile metadata when detected and keeps legacy payload withou
   const plainRegistration = mock.state.registrations.find((item) => item.executor_id === 'dsh');
   assert.equal(plainRegistration.display_name, 'DeepSeek Harness');
   assert.equal(Object.prototype.hasOwnProperty.call(plainRegistration, 'profile'), false);
-  assert.deepEqual(Object.keys(plainRegistration).sort(), ['capabilities', 'display_name', 'executor_id', 'kind']);
+  assert.equal(typeof plainRegistration.git_identity?.configured, 'boolean');
+  assert.deepEqual(Object.keys(plainRegistration).sort(), ['capabilities', 'display_name', 'executor_id', 'git_identity', 'kind']);
 
   const explicitHost = await createHost('/tmp/dsh-home/.dsh/profiles/ignored');
   await apply(explicitHost.ctx, {

@@ -29,6 +29,14 @@ type ExecutorModelInfo struct {
 	IsDefault        bool     `json:"is_default,omitempty"`
 }
 
+// ExecutorGitIdentity 描述执行器宿主机探测到的 Git 提交身份状态（面向本机与远端执行器）。
+type ExecutorGitIdentity struct {
+	Configured bool   `json:"configured"`
+	Name       string `json:"name,omitempty"`
+	Email      string `json:"email,omitempty"`
+	Source     string `json:"source,omitempty"` // "git_config" | "env" | "override" | ""
+}
+
 // ExecutorRecord 是执行器注册中心中的一条快照。
 type ExecutorRecord struct {
 	ExecutorID   string               `json:"executor_id"`
@@ -37,6 +45,7 @@ type ExecutorRecord struct {
 	Profile      string               `json:"profile,omitempty"`
 	Capabilities ExecutorCapabilities `json:"capabilities"`
 	Models       []ExecutorModelInfo  `json:"models"`
+	GitIdentity  *ExecutorGitIdentity `json:"git_identity,omitempty"`
 	Status       string               `json:"status"` // "online" | "offline"
 	ActiveTasks  int                  `json:"active_tasks"`
 	LastSeenAt   string               `json:"last_seen_at"`

@@ -790,6 +790,9 @@
               <span>运行中 <strong>${escapeHtml(activeTasks)}</strong></span>
               <span>可用模型 <strong>${escapeHtml(models.length)}</strong></span>
               <span>最近心跳 <code>${escapeHtml(formatTime(record.last_seen_at))}</code></span>
+              ${record.git_identity ? (record.git_identity.configured
+                ? `<span class="executor-git-ok" title="执行器上报的 Git 提交身份">Git: <code>${escapeHtml(String(record.git_identity.name || ""))} &lt;${escapeHtml(String(record.git_identity.email || ""))}&gt;</code></span>`
+                : `<span class="executor-git-missing" title="执行器宿主机未配置 git user.name/user.email">⚠ 未配置 Git 身份</span>`) : ""}
             </div>
             <div class="executor-caps">${capabilityBadges(record.capabilities)}</div>
             <div class="executor-caps" title="可用模型与推理强度">${modelsSummary}</div>

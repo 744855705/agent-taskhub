@@ -83,11 +83,13 @@ func cmdDispatch(args []string) int {
 	modelName := fs.String("model", "", "可选：覆盖目标模型 ID")
 	provider := fs.String("provider", "", "可选：覆盖目标模型提供方 ID")
 	effort := fs.String("effort", "", "可选：覆盖目标推理强度档位")
+	gitUserName := fs.String("git-user-name", "", "可选：临时 Git 提交用户名")
+	gitUserEmail := fs.String("git-user-email", "", "可选：临时 Git 提交邮箱")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return fail(err)
 	}
-	if err := requirePositional(pos, 1, "taskhub dispatch <group_id> [--task <task_id>] [--executor <id> --model <id> --effort <level>]"); err != nil {
+	if err := requirePositional(pos, 1, "taskhub dispatch <group_id> [--task <task_id>] [--executor <id> --model <id> --effort <level>] [--git-user-name <name> --git-user-email <email>]"); err != nil {
 		return fail(err)
 	}
 	body := map[string]any{}
@@ -102,6 +104,12 @@ func cmdDispatch(args []string) int {
 	}
 	if trimmed := strings.TrimSpace(*effort); trimmed != "" {
 		body["reasoning_effort"] = trimmed
+	}
+	if trimmed := strings.TrimSpace(*gitUserName); trimmed != "" {
+		body["git_user_name"] = trimmed
+	}
+	if trimmed := strings.TrimSpace(*gitUserEmail); trimmed != "" {
+		body["git_user_email"] = trimmed
 	}
 	if trimmed := strings.TrimSpace(*task); trimmed != "" {
 		return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/tasks/"+escapePath(trimmed)+"/dispatch", body)

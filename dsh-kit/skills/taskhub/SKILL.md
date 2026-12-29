@@ -137,14 +137,19 @@ taskhub start-execution <TaskID> --approval-id <approval_id>
 - 耗时较长的编译/测试阶段，可在关键里程碑运行 `taskhub progress <TaskID> --message "已完成编译，正在跑测试"` 汇报进度（不改状态，且自动重置防停摆空闲计时）。
 - 中途收到 `plan_rejected` / `rework`：读 `PATCH.md` + 原因（也可用 `taskhub task-info <TaskID>` 回查最近事件）→ 回步骤 2 重新规划，**不要带着旧授权硬改**。
 
-### 步骤 6｜submit-verify 交验
+### 步骤 6｜提交隔离分支代码并 submit-verify 交验
 
 ```bash
+# 在隔离 worktree 内提交已验证通过的改动（使用你本机/全局配置的真实 Git 身份，
+# 若架构师下发了临时身份则使用 git -c user.name=... -c user.email=... commit；严禁使用虚构假身份）
+git status --porcelain
+git add -A && git commit -m "feat(<GroupID>): <TaskID> <简短改动说明>"
 taskhub submit-verify <TaskID> --report <delivery_report.md 路径> --summary <验证与改动摘要>
 ```
 
 - 附**真实**验收证据：命令、关键输出、AC 对应关系；禁止「应该没问题」式结论。
 - 落交付报告，顶部必须原样写 `Group ID` / `Task ID` / `Base Commit`。
+- 若宿主机未配置 `git user.name` / `user.email` 且未收到临时身份，立刻通过 `taskhub ask` 告知架构师，严禁编造假提交者身份。
 - 若交验后、架构师尚未开始合并前发现报告遗漏证据，可直接原地更新 `delivery_report.md` 后重新运行 `submit-verify` 补交（`report_rev` 递增，不计返工次数）。
 
 ### 步骤 7｜再挂后台 watch 等终验
@@ -159,7 +164,7 @@ taskhub watch <TaskID> --since-seq <N> --timeout 3600
 ### 步骤 8｜收到 done 收尾关单
 
 - 交付报告与 `.dsh/` 记录落盘 → 在对话里回一段简短总结（改了什么、验证结果、回滚方式）。
-- 关单由 Architect 的 `approve-delivery` 触发自动合入 `taskhub/<GroupID>`；执行器**不要**自己合并、不要切分支、不要 `git commit`。
+- 关单由 Architect 的 `approve-delivery` 触发合入 `taskhub/<GroupID>`；执行器可在隔离任务分支内用真实 Git 身份提交自己的代码，但**不要**切分支、**不要**自行合并进 `taskhub/<GroupID>` 或 `main`。
 
 ## 3.1 响应架构师自由消息（`architect_message` / 直接对话指令）
 

@@ -58,8 +58,9 @@ description: >-
 
 - 检查同工作区是否有正在运行的组：`taskhub list-groups --status running --repo <repo_path>`；有则给用户三选一（立即并行 / 等待完成后启动 / 保持暂存）。
 - 基线漂移检查：对比 `git -C <repo_path> rev-parse --short HEAD` 与暂存组 `base_commit`，确认是否用 `--base-commit <HEAD>` 刷新。
+- **Git 提交身份最前置核查**：通过 `taskhub list-executors --online` 核查目标执行器上报的 `git_identity.configured`（支持远端执行器场景）；若为 `false` 或启动/派发返回 `400 missing_git_identity`，立即引导用户配置全局 `git config --global user.name` / `user.email`，或请用户提供临时身份并通过 `--git-user-name` / `--git-user-email` 传入（禁止任何伪造回退身份）。
 - **执行前必选三步链**：确认已依次向用户收集并锁定 `executor`、`model`（及可选 `provider`）、`reasoning_effort`（无静默默认值；缺任一项服务端返回 HTTP 400 拒绝启动）。
-- 启动：`taskhub start-group <GroupID> [--base-commit <sha>] --executor <id> --model <id> [--provider <p>] --effort <level> --architect <architect_id>`。
+- 启动：`taskhub start-group <GroupID> [--base-commit <sha>] --executor <id> --model <id> [--provider <p>] --effort <level> [--git-user-name <name> --git-user-email <email>] --architect <architect_id>`。
 
 ### 3.2 双模式监听
 

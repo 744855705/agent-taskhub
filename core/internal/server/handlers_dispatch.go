@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/744855705/agent-taskhub/core/internal/dag"
+	"github.com/744855705/agent-taskhub/core/internal/gitwt"
 	"github.com/744855705/agent-taskhub/core/internal/model"
 )
 
@@ -96,6 +97,8 @@ func (s *Server) handleDispatchGroup(w http.ResponseWriter, r *http.Request) {
 		Model           string   `json:"model"`
 		ModelProvider   string   `json:"model_provider"`
 		ReasoningEffort string   `json:"reasoning_effort"`
+		GitUserName     string   `json:"git_user_name"`
+		GitUserEmail    string   `json:"git_user_email"`
 	}
 	if !s.readBody(w, r, &req) {
 		return
@@ -157,8 +160,15 @@ func (s *Server) handleDispatchGroup(w http.ResponseWriter, r *http.Request) {
 				limit, active, len(targets), len(skipped), strings.Join(skipped, ",")))
 		}
 	}
-	if !s.validateAndApplyDispatchTargets(ctx, w, group, targets, req.Executor, req.Model, req.ModelProvider, req.ReasoningEffort) {
+	gitOverride := gitwt.GitIdentity{
+		Name:  strings.TrimSpace(req.GitUserName),
+		Email: strings.TrimSpace(req.GitUserEmail),
+	}
+	if !s.validateAndApplyDispatchTargets(ctx, w, group, targets, req.Executor, req.Model, req.ModelProvider, req.ReasoningEffort, gitOverride) {
 		return
+	}
+	if gitOverride.Valid() {
+		s.setGroupGitOverride(groupID, gitOverride)
 	}
 	s.dispatchTasks(ctx, w, group, targets, extraWarnings...)
 }
@@ -184,6 +194,8 @@ func (s *Server) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
 		Model           string `json:"model"`
 		ModelProvider   string `json:"model_provider"`
 		ReasoningEffort string `json:"reasoning_effort"`
+		GitUserName     string `json:"git_user_name"`
+		GitUserEmail    string `json:"git_user_email"`
 	}
 	if !s.readBody(w, r, &req) {
 		return
@@ -210,14 +222,21 @@ func (s *Server) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, err)
 		return
 	}
-	if !s.validateAndApplyDispatchTargets(ctx, w, group, []string{taskID}, req.Executor, req.Model, req.ModelProvider, req.ReasoningEffort) {
+	gitOverride := gitwt.GitIdentity{
+		Name:  strings.TrimSpace(req.GitUserName),
+		Email: strings.TrimSpace(req.GitUserEmail),
+	}
+	if !s.validateAndApplyDispatchTargets(ctx, w, group, []string{taskID}, req.Executor, req.Model, req.ModelProvider, req.ReasoningEffort, gitOverride) {
 		return
+	}
+	if gitOverride.Valid() {
+		s.setGroupGitOverride(group.GroupID, gitOverride)
 	}
 	s.dispatchTasks(ctx, w, group, []string{taskID})
 }
 
-// validateAndApplyDispatchTargets 校验目标任务三元组完整，并在请求携带显式覆盖时落库。
-func (s *Server) validateAndApplyDispatchTargets(ctx context.Context, w http.ResponseWriter, group *model.Group, targets []string, ovExec, ovModel, ovProvider, ovEffort string) bool {
+// validateAndApplyDispatchTargets 校验目标任务三元组完整与 Git 提交身份就绪，并在请求携带显式覆盖时落库。
+func (s *Server) validateAndApplyDispatchTargets(ctx context.Context, w http.ResponseWriter, group *model.Group, targets []string, ovExec, ovModel, ovProvider, ovEffort string, gitOverride gitwt.GitIdentity) bool {
 	resolved := make([]struct {
 		id, exec, mod, prov, eff string
 		changed                  bool
@@ -234,6 +253,10 @@ func (s *Server) validateAndApplyDispatchTargets(ctx context.Context, w http.Res
 		effVal := firstNonEmpty(strings.TrimSpace(ovEffort), strings.TrimSpace(t.TargetReasoningEffort), strings.TrimSpace(group.DefaultReasoningEffort))
 		if code, msg := validateExecutionTriple(taskID, execVal, modVal, effVal); code != "" {
 			writeError(w, http.StatusBadRequest, code, msg)
+			return false
+		}
+		if _, idErr := s.validateGitIdentityForExecution(ctx, group, execVal, gitOverride); idErr != nil {
+			s.writeErr(w, idErr)
 			return false
 		}
 		changed := execVal != t.TargetExecutor || modVal != t.TargetModel || provVal != t.TargetModelProvider || effVal != t.TargetReasoningEffort

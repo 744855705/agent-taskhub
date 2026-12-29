@@ -172,7 +172,9 @@ test('registerExecutor passes non-empty profile and omits the key when absent or
     assert.ok(await waitFor(() => mock.state.registrations.length > before));
     const payload = mock.state.registrations[before];
     assert.equal(Object.prototype.hasOwnProperty.call(payload, 'profile'), false);
-    assert.deepEqual(payload, {
+    const { git_identity: gitIdentity, ...rest } = payload;
+    assert.equal(typeof gitIdentity?.configured, 'boolean');
+    assert.deepEqual(rest, {
       executor_id: 'dsh-web',
       display_name: 'DeepSeek Harness (web)',
       kind: 'dsh',

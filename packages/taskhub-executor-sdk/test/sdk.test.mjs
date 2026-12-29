@@ -254,7 +254,9 @@ test('runtime registers executor first, subscribes with executor_id and exposes 
   const runtime = mountRuntime(t, adapter, { serverUrl: mock.baseUrl, tokenPath });
 
   assert.ok(await waitFor(() => mock.state.live.size === 1 && mock.state.registrations.length >= 1 && mock.state.tasksFetches >= 1));
-  assert.deepEqual(mock.state.registrations[0], {
+  const { git_identity: gitIdentity, ...registered } = mock.state.registrations[0];
+  assert.equal(typeof gitIdentity?.configured, 'boolean');
+  assert.deepEqual(registered, {
     executor_id: 'mock-exec',
     display_name: 'Mock Executor',
     kind: 'mock',
@@ -672,4 +674,130 @@ test('listModels catalog is reported on register and launch_session forwards mod
   assert.equal(calls.create[0].model, 'deepseek-r1');
   assert.equal(calls.create[0].modelProvider, 'deepseek');
   assert.equal(calls.create[0].reasoningEffort, 'high');
+});
+
+
+test('detectHostGitIdentity reads env override and returns configured=false when unset', async () => {
+  const { detectHostGitIdentity } = await import('../src/index.js');
+  const fromEnv = detectHostGitIdentity({
+    PATH: process.env.PATH,
+    TASKHUB_GIT_USER_NAME: 'Remote Bot',
+    TASKHUB_GIT_USER_EMAIL: 'remote@example.com',
+  });
+  assert.equal(fromEnv.configured, true);
+  assert.equal(fromEnv.name, 'Remote Bot');
+  assert.equal(fromEnv.email, 'remote@example.com');
+  assert.equal(fromEnv.source, 'env');
+
+  const emptyCfg = path.join(os.tmpdir(), `taskhub-empty-git-${Date.now()}.gitconfig`);
+  const missing = detectHostGitIdentity({
+    PATH: process.env.PATH,
+    GIT_CONFIG_GLOBAL: emptyCfg,
+    GIT_CONFIG_NOSYSTEM: '1',
+    TASKHUB_GIT_USER_NAME: '',
+    TASKHUB_GIT_USER_EMAIL: '',
+  });
+  assert.equal(missing.configured, false);
+});
+
+test('registerExecutor reports git_identity and launch_session forwards temporary git override', async () => {
+  const { createBridgeRuntime } = await import('../src/index.js');
+  const tokenDir = fs.mkdtempSync(path.join(os.tmpdir(), 'taskhub-sdk-gitid-'));
+  const tokenPath = path.join(tokenDir, 'executor.token');
+  fs.writeFileSync(tokenPath, 'exec-token-gitid\n', 'utf8');
+  let registeredBody = null;
+  let createdReq = null;
+  let sseRes = null;
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (req.method === 'POST' && url.pathname === '/api/v1/executors/register') {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        registeredBody = JSON.parse(raw);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+      });
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/v1/events/launcher') {
+      sseRes = res;
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(': connected\n\n');
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/v1/tasks') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, tasks: [] }));
+      return;
+    }
+    if (req.method === 'POST' && url.pathname.endsWith('/launch-lease')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, acquired: true }));
+      return;
+    }
+    if (req.method === 'POST' && url.pathname.endsWith('/session-bound')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const runtime = createBridgeRuntime(
+    {
+      id: 'remote-git-test',
+      displayName: 'Remote Git Test',
+      kind: 'test',
+      capabilities: { autoSession: true, steer: true, interrupt: false, questionModal: false },
+      createSession: async (req) => {
+        createdReq = req;
+        return { sessionId: 'sess-git-1' };
+      },
+      sendMessage: async () => true,
+      cancelTurn: async () => true,
+      subscribeEvents: () => () => {},
+    },
+    {
+      serverUrl: `http://127.0.0.1:${port}`,
+      tokenPath,
+      gitIdentity: { configured: true, name: 'Remote Dev', email: 'remote@dev.io', source: 'git_config' },
+    },
+  );
+  runtime.start();
+  try {
+    for (let i = 0; i < 40 && (!registeredBody || !sseRes); i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(registeredBody, 'expected executor registration');
+    assert.deepEqual(registeredBody.git_identity, {
+      configured: true,
+      name: 'Remote Dev',
+      email: 'remote@dev.io',
+      source: 'git_config',
+    });
+    sseRes.write(`event: launch_session\ndata: ${JSON.stringify({
+      task_id: 'G99-T01',
+      group_id: 'G99',
+      title: 'T',
+      repo_path: '/tmp/repo',
+      worktree_path: '/tmp/repo/.worktrees/G99-T01',
+      prompt: 'hi',
+      git_user_name: 'Temp Name',
+      git_user_email: 'temp@dev.io',
+    })}\n\n`);
+    for (let i = 0; i < 40 && !createdReq; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(createdReq, 'expected createSession call');
+    assert.equal(createdReq.gitUserName, 'Temp Name');
+    assert.equal(createdReq.gitUserEmail, 'temp@dev.io');
+  } finally {
+    await runtime.dispose();
+    if (sseRes) sseRes.end();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(tokenDir, { recursive: true, force: true });
+  }
 });

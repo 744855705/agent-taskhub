@@ -14,6 +14,13 @@ export interface ExecutorModelInfo {
   is_default?: boolean;
 }
 
+export interface ExecutorGitIdentity {
+  configured: boolean;
+  name?: string;
+  email?: string;
+  source?: string;
+}
+
 export interface CreateSessionRequest {
   taskId: string;
   groupId: string;
@@ -24,6 +31,8 @@ export interface CreateSessionRequest {
   model?: string;
   modelProvider?: string;
   reasoningEffort?: string;
+  gitUserName?: string;
+  gitUserEmail?: string;
 }
 
 export interface SendMessageRequest {
@@ -49,6 +58,7 @@ export interface ExecutorAdapter {
   disposeSession?(req: CancelTurnRequest): Promise<void>;
   subscribeEvents(emit: (event: AdapterEvent) => void): () => void;
   listModels?(): Promise<ExecutorModelInfo[]> | ExecutorModelInfo[];
+  getGitIdentity?(): Promise<ExecutorGitIdentity | null> | ExecutorGitIdentity | null;
   handleQuestion?(request: unknown, next?: () => unknown): Promise<unknown>;
   onManagedSessionChange?(sessionId: string, taskId: string | null): void | Promise<void>;
 }
@@ -251,6 +261,8 @@ export interface BridgeRuntimeConfig {
   helperExecutor?: HelperExecutor;
   /** Local Helper concurrency pool size; never shares the formal task serial queue. Default: 3. */
   helperMaxConcurrency?: number;
+  /** Optional explicit git identity snapshot reported on executor registration (auto-detected when omitted). */
+  gitIdentity?: ExecutorGitIdentity | null;
 }
 
 export interface BridgeHttpResult {
@@ -277,6 +289,9 @@ export interface BridgeRuntime {
 
 export const DEFAULT_SERVER_URL: string;
 export const DEFAULT_HEARTBEAT_MS: number;
+
+/** Probe host git commit identity (user.name / user.email) without synthetic fallback. */
+export function detectHostGitIdentity(env?: Record<string, string | undefined>): ExecutorGitIdentity;
 
 /** Validate the single ExecutorAdapter contract; throws TypeError on malformed adapters. */
 export function validateAdapter(adapter: unknown): ExecutorAdapter;

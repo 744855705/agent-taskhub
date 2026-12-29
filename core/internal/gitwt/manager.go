@@ -32,12 +32,6 @@ const (
 	// mergeWorktreePrefix marks the temporary worktrees used for merging.
 	mergeWorktreePrefix = "_merge_"
 
-	// fallbackIdentityName and fallbackIdentityEmail are passed with -c to a
-	// single git command when the repository has no user identity configured.
-	// The global git configuration is never modified.
-	fallbackIdentityName  = "TaskHub"
-	fallbackIdentityEmail = "taskhub@local"
-
 	defaultCommitMessage = "chore(taskhub): commit task work"
 )
 

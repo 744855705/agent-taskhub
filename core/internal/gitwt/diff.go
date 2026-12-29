@@ -50,7 +50,8 @@ type FinishOptions struct {
 	TargetBranch string // 为空则取当前主仓检出分支（拒绝 detached HEAD）
 	Strategy     string // "merge"（默认 --no-ff） | "squash" | "ff-only"
 	CommitMsg    string
-	DeleteBranch bool // 合入成功后删除 integrationBranch
+	DeleteBranch bool        // 合入成功后删除 integrationBranch
+	GitIdentity  GitIdentity // 可选：临时提交身份（未配置 git user.name/email 时提供）
 }
 
 // FinishResult reports the outcome of finishing an integration branch.
@@ -491,6 +492,15 @@ func (m *Manager) finishIntegrationBranch(ctx context.Context, repo, integration
 		return nil, fmt.Errorf("%w: repository %q has uncommitted changes: %s", ErrInvalidRepository, repo, strings.Join(dirty, ", "))
 	}
 
+	var idArgs []string
+	if strategy == "merge" || strategy == "squash" {
+		_, resolvedArgs, idErr := ResolveGitIdentity(ctx, repo, opts.GitIdentity)
+		if idErr != nil {
+			return nil, idErr
+		}
+		idArgs = resolvedArgs
+	}
+
 	workDir := repo
 	cleanup := func() error { return nil }
 	if target != currentBranch {
@@ -521,7 +531,7 @@ func (m *Manager) finishIntegrationBranch(ctx context.Context, repo, integration
 		if message == "" {
 			message = fmt.Sprintf("Merge branch '%s' into %s", integration, target)
 		}
-		mergeRes := execGitConfig(ctx, workDir, identityArgs(ctx, workDir), "merge", "--no-ff", "-m", message, integration)
+		mergeRes := execGitConfig(ctx, workDir, idArgs, "merge", "--no-ff", "-m", message, integration)
 		if !mergeRes.ok() {
 			if mergeInProgress(ctx, workDir) {
 				conflict = true
@@ -551,7 +561,7 @@ func (m *Manager) finishIntegrationBranch(ctx context.Context, repo, integration
 			if message == "" {
 				message = fmt.Sprintf("Squash merge %s into %s", integration, target)
 			}
-			commitRes := execGitConfig(ctx, workDir, identityArgs(ctx, workDir), "commit", "-m", message)
+			commitRes := execGitConfig(ctx, workDir, idArgs, "commit", "-m", message)
 			if !commitRes.ok() {
 				opErr = commitRes.failure("commit", workDir)
 			}

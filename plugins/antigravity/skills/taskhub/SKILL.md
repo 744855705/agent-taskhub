@@ -114,9 +114,10 @@ description: >-
 2. **主分支基线漂移检查**：
    - 运行 `git -C "<repo_path>" rev-parse --short HEAD` 对照暂存组的 `base_commit`；
    - 若主分支 `HEAD` 已前进，简明告知差异并确认是否传入 `--base-commit <最新HEAD>` 刷新基线后再启动（默认推荐刷新到最新 `HEAD`）。
-3. **执行前必选三步链（无静默默认，必须分三个独立 `ask_question` 问题框依次确认！）**：
-   - 先执行 `taskhub list-executors --online` 获取全部在线执行器及其上报的 `models[]`（含 `id`、`provider`、`display_name`、`reasoning_efforts[]`、`default_effort`）；若在线列表为空，如实告知并保持暂存，绝不盲猜。
-   - **第 1 个问题框 — 选择执行器（必选）**：调用 `ask_question` 列出在线执行器（ID、展示名、能力标签、可用模型数、当前负载），由用户选择执行器。
+3. **执行前必选三步链 + Git 提交身份前置核查（无静默默认，必须分三个独立 `ask_question` 问题框依次确认！）**：
+   - 先执行 `taskhub list-executors --online` 获取全部在线执行器及其上报的 `models[]`（含 `id`、`provider`、`display_name`、`reasoning_efforts[]`、`default_effort`）与 `git_identity`（`configured` / `name` / `email` / `source`）；若在线列表为空，如实告知并保持暂存，绝不盲猜。
+   - **Git 提交身份最前置拦截**：若目标执行器上报 `git_identity.configured == false`（或目标仓库无有效 Git 身份，`start-group` / `dispatch` 会以 `400 missing_git_identity` 直接拒绝），必须立刻提示用户在对应机器执行 `git config --global user.name` / `user.email`，或请用户当场提供临时提交身份并通过 `--git-user-name` / `--git-user-email` 传入（绝不伪造默认身份）。
+   - **第 1 个问题框 — 选择执行器（必选）**：调用 `ask_question` 列出在线执行器（ID、展示名、Git 身份状态、能力标签、可用模型数、当前负载），由用户选择执行器。
    - **第 2 个问题框 — 选择模型（必选）**：拿到用户所选执行器后，再次调用 `ask_question` 列出该执行器上报的可用模型清单，由用户选择模型（若模型目录为空则请用户确认具体模型 ID 或先重启执行器桥接）。
    - **第 3 个问题框 — 选择推理强度（必选）**：拿到用户所选模型后，**弹出下一个 `ask_question` 问题框**，列出该模型支持的 `reasoning_efforts[]` 档位（如 `low`/`medium`/`high`/`xhigh`/`max`/`ultra`，标注该模型 `default_effort` 供参考；若该模型无档位调节，则显式给出唯一确认项 `default`），等用户选择提交后才允许启动执行！
 4. **Architect 主动发车 + 后台全自动托管**：

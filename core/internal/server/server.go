@@ -93,8 +93,9 @@ type Server struct {
 	watchdogMu     sync.Mutex
 
 	// v2.3 统一配置快照与看门狗热更新锁；cfg 与 watchdogCfg 同由 cfgMu 保护。
-	cfgMu sync.RWMutex
-	cfg   config.Config
+	cfgMu        sync.RWMutex
+	cfg          config.Config
+	gitOverrides map[string]gitwt.GitIdentity
 }
 
 // New 打开数据库并组装服务；homeDir 下同时落 taskhub.db 与 notifiers.json。
@@ -144,17 +145,18 @@ func New(opts Options) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{
-		opts:     opts,
-		store:    store,
-		engine:   dag.NewEngine(store),
-		git:      gitwt.NewManager(),
-		notifier: notifier,
-		hub:      newHub(),
-		leases:   newLeaseStore(),
-		logger:   logger,
-		started:  time.Now(),
-		uiSecret: uiSecret,
-		cfg:      cfg,
+		opts:         opts,
+		store:        store,
+		engine:       dag.NewEngine(store),
+		git:          gitwt.NewManager(),
+		notifier:     notifier,
+		hub:          newHub(),
+		leases:       newLeaseStore(),
+		logger:       logger,
+		started:      time.Now(),
+		uiSecret:     uiSecret,
+		cfg:          cfg,
+		gitOverrides: make(map[string]gitwt.GitIdentity),
 	}
 	s.authorizer = StrictOwnerAuthorizer{}
 	s.executors = newSQLiteExecutorRegistry(store)
@@ -488,6 +490,8 @@ func httpStatusFor(err error) (int, string) {
 		return http.StatusBadRequest, "cycle_detected"
 	case errors.Is(err, model.ErrUnknownDependency):
 		return http.StatusBadRequest, "unknown_dependency"
+	case errors.Is(err, gitwt.ErrMissingGitIdentity):
+		return http.StatusBadRequest, "missing_git_identity"
 	}
 	return http.StatusInternalServerError, "internal_error"
 }

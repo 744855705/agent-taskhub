@@ -34,12 +34,12 @@ const usage = `taskhub — 本地多智能体任务分发控制面
   group-info <group_id>                 查看任务组完整自包含详情（含 notes / manifest_path / tasks）
   group-notes <group_id> --notes <text> 修改任务组人类备注（title 锁定不可改）
   delete-group <group_id>               删除尚未启动的 staged 暂存组（architect.token）
-  start-group <group_id> [--base-commit <sha>]
-                                        启动任务组并开窗（可选刷新暂存组基线）
+  start-group <group_id> [--base-commit <sha>] [--git-user-name <name> --git-user-email <email>]
+                                        启动任务组并开窗（前置校验 Git 提交身份；可选刷新暂存组基线）
   add-task <group_id> (--file <task.json> | --task-id <id> --title <t> --task-dir <dir> [--depends-on <csv>])
                                         动态追加任务（architect.token，不自动开窗）
-  dispatch <group_id> [--task <task_id>]
-                                        门控派发：给 ready 任务开 worktree 并推执行端
+  dispatch <group_id> [--task <task_id>] [--git-user-name <name> --git-user-email <email>]
+                                        门控派发：前置校验 Git 身份并给 ready 任务开 worktree 推执行端
   task-info <task_id> [--role executor|architect]
                                         只读查看单任务全景（状态/最新计划原文/问题/提问/最近事件）
   claim <task_id> --executor <name> --session <id>
@@ -53,7 +53,7 @@ const usage = `taskhub — 本地多智能体任务分发控制面
   submit-verify <task_id> --report <path> --summary <text>
                                         提交或补交终验报告（pending_verify 合并前可直接补交）
   request-rework <task_id> --patch <path> --reason <text>
-  approve-delivery <task_id> --summary <text>
+  approve-delivery <task_id> --summary <text> [--git-user-name <name> --git-user-email <email>]
   resolve-escalation <task_id> --action retry|cancel --reason <text>
   hold <task_id> [--reason <text>]      手动 Block（加人工前置闸门，未放行前不会进入执行）
   release <task_id> [--reason <text>]   手动放行人工前置闸门（上游就绪时自动转 ready）
@@ -86,7 +86,7 @@ const usage = `taskhub — 本地多智能体任务分发控制面
   prune [--older-than 30d] [--dry-run]  清理过期事件与 Helper 留痕（支持 30d / 720h）
   backup [--out <path>]                 在线热备份 taskhub.db（--out 省略写默认 backups/ 目录）
   config [show | set <key> <value>]     查看或修改统一配置（在线热更新，离线直接写盘）
-  finish-group <group_id> [--target <branch>] [--strategy merge|squash|ff-only] [--delete-branch]
+  finish-group <group_id> [--target <branch>] [--strategy merge|squash|ff-only] [--delete-branch] [--git-user-name <name> --git-user-email <email>]
                                         将已 done 任务组的集成枝合入目标分支并收口
 
 Helper 打杂助手（架构师专属）:

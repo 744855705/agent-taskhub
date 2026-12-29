@@ -50,6 +50,7 @@ func cmdDoctor(args []string) int {
 	checks = append(checks, checkHomeAndTokens(home))
 	checks = append(checks, checkDatabase(home))
 	checks = append(checks, checkGitToolchain())
+	checks = append(checks, checkGitIdentity(strings.TrimSpace(*repo)))
 	checks = append(checks, checkExecutors(home, daemonOnline))
 	checks = append(checks, checkConfigFile(home))
 	if repoPath := strings.TrimSpace(*repo); repoPath != "" {
@@ -252,6 +253,33 @@ func checkGitToolchain() doctorCheck {
 	}
 }
 
+// checkGitIdentity 检查本机/目标仓库是否已配置真实 Git 提交身份（user.name 与 user.email）。
+func checkGitIdentity(repoPath string) doctorCheck {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	id := gitwt.DetectGitIdentity(ctx, repoPath)
+	if !id.Valid() {
+		var missing []string
+		if strings.TrimSpace(id.Name) == "" {
+			missing = append(missing, "user.name")
+		}
+		if strings.TrimSpace(id.Email) == "" {
+			missing = append(missing, "user.email")
+		}
+		return doctorCheck{
+			Name:   "git_identity",
+			Status: "fail",
+			Detail: fmt.Sprintf("missing git commit identity (%s); TaskHub refuses synthetic fallback identities", strings.Join(missing, ", ")),
+			FixCmd: `git config --global user.name "<Your Name>" && git config --global user.email "<you@example.com>"`,
+		}
+	}
+	return doctorCheck{
+		Name:   "git_identity",
+		Status: "pass",
+		Detail: fmt.Sprintf("%s <%s> (source=%s)", id.Name, id.Email, id.Source),
+	}
+}
+
 // checkExecutors 在守护在线时查询在线/离线执行器数量。
 func checkExecutors(home string, daemonOnline bool) doctorCheck {
 	if !daemonOnline {
@@ -275,7 +303,13 @@ func checkExecutors(home string, daemonOnline bool) doctorCheck {
 	defer cancel()
 	var payload struct {
 		Executors []struct {
-			Status string `json:"status"`
+			ExecutorID  string `json:"executor_id"`
+			Status      string `json:"status"`
+			GitIdentity *struct {
+				Configured bool   `json:"configured"`
+				Name       string `json:"name"`
+				Email      string `json:"email"`
+			} `json:"git_identity"`
 		} `json:"executors"`
 	}
 	if err := daemon.NewClient(daemon.BaseURL(), token).Call(ctx, http.MethodGet, "/api/v1/executors", nil, &payload); err != nil {
@@ -287,9 +321,21 @@ func checkExecutors(home string, daemonOnline bool) doctorCheck {
 		}
 	}
 	online := 0
+	missingGit := make([]string, 0)
 	for _, executor := range payload.Executors {
 		if executor.Status == "online" {
 			online++
+			if executor.GitIdentity != nil && !executor.GitIdentity.Configured {
+				missingGit = append(missingGit, executor.ExecutorID)
+			}
+		}
+	}
+	if len(missingGit) > 0 {
+		return doctorCheck{
+			Name:   "executors",
+			Status: "warn",
+			Detail: fmt.Sprintf("%d online / %d offline (missing git identity on: %s)", online, len(payload.Executors)-online, strings.Join(missingGit, ", ")),
+			FixCmd: `git config --global user.name "<Your Name>" && git config --global user.email "<you@example.com>"`,
 		}
 	}
 	return doctorCheck{

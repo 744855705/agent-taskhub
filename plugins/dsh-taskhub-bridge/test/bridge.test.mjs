@@ -1247,7 +1247,9 @@ test('v2.0 registration: registers metadata, subscribes with executor_id and sen
     await waitFor(() => live.size === 1 && registrations.length >= 1, { timeout: 3000 }),
     'bridge should register and then subscribe to the launcher stream',
   );
-  assert.deepEqual(registrations[0], {
+  const { git_identity: gitIdentity, ...registered } = registrations[0];
+  assert.equal(typeof gitIdentity?.configured, 'boolean');
+  assert.deepEqual(registered, {
     executor_id: 'dsh-web',
     display_name: 'DeepSeek Harness',
     kind: 'dsh',

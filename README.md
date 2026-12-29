@@ -524,6 +524,13 @@ guardrails:
 - **容灾与系统诊断页**：新增主配置管理（`GET/PUT /api/v1/config`）、守护日志尾随（`GET /api/v1/ops/logs`）、数据清理（Dry Run / Prune）与热备份（Backup）卡片。
 - **单向推送页**：新增 `shell_hook` 图形化增删改编辑器（`event` / `command` / `timeout_sec`），随 `PUT /api/v1/notifiers` 保存生效。
 
+### 14.6 Git 提交身份前置校验与执行器自报
+
+- **杜绝虚假回退身份**：核心彻底移除任何伪造的默认作者（如 `TaskHub <taskhub@local>`）；所有 Git 提交/合并必须使用真实的 `git config user.name` + `user.email`，或由用户通过 `--git-user-name` / `--git-user-email`（或环境变量 `TASKHUB_GIT_USER_NAME` / `TASKHUB_GIT_USER_EMAIL`）显式提供的临时身份。
+- **执行器启动自报（面向远端执行器）**：执行器注册 `POST /api/v1/executors/register` 时自动探测并上报 `git_identity`（`configured` / `name` / `email` / `source`），持久化并在 `taskhub list-executors` 与 Web 控制台执行器卡片上直观展示。
+- **全流程最前置校验**：`taskhub doctor`、`start-group`、`dispatch`、`approve-delivery` 与 `finish-group` 均前置校验目标执行器与目标仓库的 Git 身份；若缺失立即以 `400 missing_git_identity` 拦截并给出全局配置命令或临时覆盖参数。
+- **执行器负责代码提交**：执行器在隔离 worktree 分支完成施工并自测后，使用自身真实 Git 身份（或临时覆盖身份）直接提交变更；架构师终验通过执行 `approve-delivery` 时保留执行器的原始提交作者信息并合入集成枝。
+
 ## 15. 开发验证
 
 ```bash

@@ -67,11 +67,13 @@ func cmdStartGroup(args []string) int {
 	modelName := fs.String("model", "", "必选（若建组未填）：目标模型 ID")
 	provider := fs.String("provider", "", "可选：目标模型提供方 ID（DSH 多 provider 场景）")
 	effort := fs.String("effort", "", "必选（若建组未填）：目标推理强度档位")
+	gitUserName := fs.String("git-user-name", "", "可选：临时 Git 提交用户名（未配置全局 Git 身份时提供）")
+	gitUserEmail := fs.String("git-user-email", "", "可选：临时 Git 提交邮箱（未配置全局 Git 身份时提供）")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return fail(err)
 	}
-	if err := requirePositional(pos, 1, "taskhub start-group <group_id> [--base-commit <sha>] --executor <id> --model <id> [--provider <p>] --effort <level>"); err != nil {
+	if err := requirePositional(pos, 1, "taskhub start-group <group_id> [--base-commit <sha>] --executor <id> --model <id> [--provider <p>] --effort <level> [--git-user-name <name> --git-user-email <email>]"); err != nil {
 		return fail(err)
 	}
 	body := map[string]any{}
@@ -89,6 +91,12 @@ func cmdStartGroup(args []string) int {
 	}
 	if trimmed := strings.TrimSpace(*effort); trimmed != "" {
 		body["reasoning_effort"] = trimmed
+	}
+	if trimmed := strings.TrimSpace(*gitUserName); trimmed != "" {
+		body["git_user_name"] = trimmed
+	}
+	if trimmed := strings.TrimSpace(*gitUserEmail); trimmed != "" {
+		body["git_user_email"] = trimmed
 	}
 	var payload any
 	if len(body) > 0 {
@@ -443,16 +451,25 @@ func cmdRequestRework(args []string) int {
 func cmdApproveDelivery(args []string) int {
 	fs := newCommand("approve-delivery")
 	summary := fs.String("summary", "", "验收摘要")
+	gitUserName := fs.String("git-user-name", "", "可选：临时 Git 提交用户名")
+	gitUserEmail := fs.String("git-user-email", "", "可选：临时 Git 提交邮箱")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return fail(err)
 	}
-	if err := requirePositional(pos, 1, "taskhub approve-delivery <task_id> --summary <text>"); err != nil {
+	if err := requirePositional(pos, 1, "taskhub approve-delivery <task_id> --summary <text> [--git-user-name <name> --git-user-email <email>]"); err != nil {
 		return fail(err)
 	}
-	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/tasks/"+escapePath(pos[0])+"/approve-delivery", map[string]any{
+	payload := map[string]any{
 		"summary": *summary,
-	})
+	}
+	if trimmed := strings.TrimSpace(*gitUserName); trimmed != "" {
+		payload["git_user_name"] = trimmed
+	}
+	if trimmed := strings.TrimSpace(*gitUserEmail); trimmed != "" {
+		payload["git_user_email"] = trimmed
+	}
+	return callAndPrint(roleArchitect, http.MethodPost, "/api/v1/tasks/"+escapePath(pos[0])+"/approve-delivery", payload)
 }
 
 // cmdResolveEscalation 人工处置升级单。

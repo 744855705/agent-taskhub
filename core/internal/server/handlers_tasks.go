@@ -459,6 +459,8 @@ func (s *Server) handleStartGroup(w http.ResponseWriter, r *http.Request) {
 		DefaultModelProvider   string `json:"default_model_provider"`
 		ReasoningEffort        string `json:"reasoning_effort"`
 		DefaultReasoningEffort string `json:"default_reasoning_effort"`
+		GitUserName            string `json:"git_user_name"`
+		GitUserEmail           string `json:"git_user_email"`
 	}
 	if !s.readBody(w, r, &req) {
 		return
@@ -484,6 +486,10 @@ func (s *Server) handleStartGroup(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, listErr)
 		return
 	}
+	gitOverride := gitwt.GitIdentity{
+		Name:  strings.TrimSpace(req.GitUserName),
+		Email: strings.TrimSpace(req.GitUserEmail),
+	}
 	for _, t := range stagedTasks {
 		effExec := firstNonEmpty(strings.TrimSpace(t.TargetExecutor), startExecutor)
 		effModel := firstNonEmpty(strings.TrimSpace(t.TargetModel), startModel)
@@ -492,6 +498,13 @@ func (s *Server) handleStartGroup(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, code, msg)
 			return
 		}
+		if _, idErr := s.validateGitIdentityForExecution(ctx, pre, effExec, gitOverride); idErr != nil {
+			s.writeErr(w, idErr)
+			return
+		}
+	}
+	if gitOverride.Valid() {
+		s.setGroupGitOverride(groupID, gitOverride)
 	}
 
 	baseOverride := strings.TrimSpace(req.BaseCommit)
@@ -986,13 +999,19 @@ func (s *Server) handleRequestRework(w http.ResponseWriter, r *http.Request) {
 // handleApproveDelivery 终验通过并自动合并进集成枝。
 func (s *Server) handleApproveDelivery(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Summary string `json:"summary"`
+		Summary      string `json:"summary"`
+		GitUserName  string `json:"git_user_name"`
+		GitUserEmail string `json:"git_user_email"`
 	}
 	if !s.readBody(w, r, &req) {
 		return
 	}
 	taskID := strings.TrimSpace(r.PathValue("id"))
-	result, err := s.approveDelivery(r.Context(), taskID, req.Summary)
+	override := gitwt.GitIdentity{
+		Name:  strings.TrimSpace(req.GitUserName),
+		Email: strings.TrimSpace(req.GitUserEmail),
+	}
+	result, err := s.approveDeliveryWithIdentity(r.Context(), taskID, req.Summary, override)
 	if err != nil {
 		s.writeErr(w, err)
 		return

@@ -7,6 +7,7 @@
  *
  * Runtime dependencies: Node >= 20 built-ins only.
  */
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -48,6 +49,46 @@ const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_BACKOFF_EXPONENT = 20;
 const MAX_EXCERPT_CHARS = 600;
 const TERMINAL_TASK_STATUSES = new Set(['done', 'cancelled']);
+
+/**
+ * Probe the executor host's git commit identity (user.name / user.email) from
+ * TASKHUB_GIT_USER_NAME / TASKHUB_GIT_USER_EMAIL or `git config --get`.
+ * Never synthesizes a fake fallback identity.
+ */
+export function detectHostGitIdentity(env = process.env) {
+  const sourceEnv = env && typeof env === 'object' ? env : process.env;
+  const envName = readString(sourceEnv.TASKHUB_GIT_USER_NAME) ?? '';
+  const envEmail = readString(sourceEnv.TASKHUB_GIT_USER_EMAIL) ?? '';
+  const readGitConfig = (key) => {
+    try {
+      const out = execFileSync('git', ['config', '--get', key], {
+        encoding: 'utf8',
+        timeout: 2000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        env: sourceEnv,
+      });
+      return readString(out) ?? '';
+    } catch {
+      return '';
+    }
+  };
+  const cfgName = readGitConfig('user.name');
+  const cfgEmail = readGitConfig('user.email');
+  const name = envName || cfgName;
+  const email = envEmail || cfgEmail;
+  const configured = Boolean(name && email);
+  const source = configured ? (envName || envEmail ? 'env' : 'git_config') : '';
+  return { configured, name, email, source };
+}
+
+function normalizeGitIdentity(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const name = readString(raw.name) ?? '';
+  const email = readString(raw.email) ?? '';
+  const configured = Boolean((raw.configured !== false) && name && email);
+  const source = configured ? (readString(raw.source) ?? 'override') : '';
+  return { configured, name, email, source };
+}
 
 /**
  * Validate an ExecutorAdapter at the contract boundary.
@@ -539,11 +580,28 @@ export function createBridgeRuntime(adapter, config = {}) {
     }
   }
 
+  async function resolveGitIdentity() {
+    if (config && config.gitIdentity !== undefined) {
+      if (config.gitIdentity === null) return null;
+      return normalizeGitIdentity(config.gitIdentity);
+    }
+    if (typeof adapter.getGitIdentity === 'function') {
+      try {
+        const custom = await adapter.getGitIdentity();
+        return normalizeGitIdentity(custom);
+      } catch (err) {
+        log.debug(`[taskhub-bridge] adapter.getGitIdentity failed (${describeError(err)})`);
+      }
+    }
+    return detectHostGitIdentity(runtimeConfig.env);
+  }
+
   async function registerExecutor(options = {}) {
     if (stopped || lifetime.signal.aborted) return false;
     const onlyIfChanged = options?.onlyIfChanged === true;
     const models = await collectAdapterModels();
-    const modelsKey = JSON.stringify(models);
+    const gitIdentity = await resolveGitIdentity();
+    const modelsKey = JSON.stringify({ models, gitIdentity });
     if (onlyIfChanged && lastRegisteredModelsKey !== null && modelsKey === lastRegisteredModelsKey) {
       return true;
     }
@@ -566,6 +624,9 @@ export function createBridgeRuntime(adapter, config = {}) {
     }
     if (models.length > 0) {
       regPayload.models = models;
+    }
+    if (gitIdentity) {
+      regPayload.git_identity = gitIdentity;
     }
     const result = await request('POST', '/api/v1/executors/register', regPayload);
     if (result.status === 404) return true;
@@ -635,9 +696,13 @@ export function createBridgeRuntime(adapter, config = {}) {
       const targetModel = readString(payload?.target_model);
       const targetProvider = readString(payload?.target_model_provider);
       const targetEffort = readString(payload?.target_reasoning_effort);
+      const gitUserName = readString(payload?.git_user_name);
+      const gitUserEmail = readString(payload?.git_user_email);
       if (targetModel) createReq.model = targetModel;
       if (targetProvider) createReq.modelProvider = targetProvider;
       if (targetEffort) createReq.reasoningEffort = targetEffort;
+      if (gitUserName) createReq.gitUserName = gitUserName;
+      if (gitUserEmail) createReq.gitUserEmail = gitUserEmail;
       created = await adapter.createSession(createReq);
     } catch (err) {
       log.warn(`[taskhub-bridge] adapter.createSession for ${taskId} failed (${describeError(err)}), sibling conversation not opened`);

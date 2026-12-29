@@ -16,6 +16,14 @@ import (
 // branch is left untouched and the conflict is reported so the task can be sent
 // back for rework with its worktree and branch intact.
 func (m *Manager) CommitAndMerge(ctx context.Context, repoPath, integrationBranch, taskBranch, worktreePath, commitMsg string) (*MergeResult, error) {
+	return m.CommitAndMergeWithIdentity(ctx, repoPath, integrationBranch, taskBranch, worktreePath, commitMsg, GitIdentity{})
+}
+
+// CommitAndMergeWithIdentity commits any remaining changes in the task worktree
+// (preserving commits already made by the executor) and merges into the
+// integration branch using the resolved real git identity. If no valid git
+// identity is available, it fails with ErrMissingGitIdentity.
+func (m *Manager) CommitAndMergeWithIdentity(ctx context.Context, repoPath, integrationBranch, taskBranch, worktreePath, commitMsg string, override GitIdentity) (*MergeResult, error) {
 	if err := checkContext(ctx); err != nil {
 		return nil, err
 	}
@@ -26,10 +34,10 @@ func (m *Manager) CommitAndMerge(ctx context.Context, repoPath, integrationBranc
 	lock := m.lockFor(repo)
 	lock.Lock()
 	defer lock.Unlock()
-	return m.commitAndMerge(ctx, repo, integrationBranch, taskBranch, worktreePath, commitMsg)
+	return m.commitAndMerge(ctx, repo, integrationBranch, taskBranch, worktreePath, commitMsg, override)
 }
 
-func (m *Manager) commitAndMerge(ctx context.Context, repo, integrationBranch, taskBranch, worktreePath, commitMsg string) (*MergeResult, error) {
+func (m *Manager) commitAndMerge(ctx context.Context, repo, integrationBranch, taskBranch, worktreePath, commitMsg string, override GitIdentity) (*MergeResult, error) {
 	if err := validateBranchName(ctx, repo, integrationBranch, "integration branch name"); err != nil {
 		return nil, err
 	}
@@ -57,11 +65,15 @@ func (m *Manager) commitAndMerge(ctx context.Context, repo, integrationBranch, t
 	if !exists {
 		return nil, fmt.Errorf("%w: integration branch %q does not exist in %q", ErrInvalidRepository, integrationBranch, repo)
 	}
+	_, idArgs, idErr := ResolveGitIdentity(ctx, wtPath, override)
+	if idErr != nil {
+		return nil, idErr
+	}
 	message := strings.TrimSpace(commitMsg)
 	if message == "" {
 		message = defaultCommitMessage
 	}
-	if err := commitWorktreeChanges(ctx, wtPath, message); err != nil {
+	if err := commitWorktreeChanges(ctx, wtPath, message, idArgs); err != nil {
 		return nil, err
 	}
 	mergeDir, err := newMergeWorktreePath(repo, integrationBranch)
@@ -79,7 +91,7 @@ func (m *Manager) commitAndMerge(ctx context.Context, repo, integrationBranch, t
 	cleanup := func() error {
 		return removeMergeWorktree(ctx, repo, mergeDir)
 	}
-	mergeRes := execGitConfig(ctx, mergeDir, identityArgs(ctx, mergeDir), "merge", "--no-ff", "-m", message, actualTaskBranch)
+	mergeRes := execGitConfig(ctx, mergeDir, idArgs, "merge", "--no-ff", "-m", message, actualTaskBranch)
 	if !mergeRes.ok() {
 		if mergeInProgress(ctx, mergeDir) {
 			conflictFiles := readConflictFiles(ctx, mergeDir)
@@ -127,7 +139,7 @@ func requireCheckedOutBranch(ctx context.Context, dir, branch string) error {
 
 // commitWorktreeChanges commits everything the task changed, including new and
 // deleted files. A worktree without changes is left untouched.
-func commitWorktreeChanges(ctx context.Context, dir, message string) error {
+func commitWorktreeChanges(ctx context.Context, dir, message string, idArgs []string) error {
 	status := execGit(ctx, dir, "status", "--porcelain")
 	if !status.ok() {
 		return status.failure("status --porcelain", dir)
@@ -143,7 +155,7 @@ func commitWorktreeChanges(ctx context.Context, dir, message string) error {
 		// change on a filesystem that cannot represent it); nothing to commit.
 		return nil
 	}
-	commitRes := execGitConfig(ctx, dir, identityArgs(ctx, dir), "commit", "-m", message)
+	commitRes := execGitConfig(ctx, dir, idArgs, "commit", "-m", message)
 	if !commitRes.ok() {
 		return commitRes.failure("commit", dir)
 	}

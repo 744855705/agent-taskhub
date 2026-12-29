@@ -185,9 +185,10 @@ var schema = []string{
 	steer          INTEGER NOT NULL DEFAULT 0,
 	interrupt      INTEGER NOT NULL DEFAULT 0,
 	question_modal INTEGER NOT NULL DEFAULT 0,
-	helper         INTEGER NOT NULL DEFAULT 0,
-	models_json    TEXT NOT NULL DEFAULT '[]',
-	status         TEXT NOT NULL DEFAULT 'offline',
+	helper            INTEGER NOT NULL DEFAULT 0,
+	models_json       TEXT NOT NULL DEFAULT '[]',
+	git_identity_json TEXT NOT NULL DEFAULT '',
+	status            TEXT NOT NULL DEFAULT 'offline',
 	last_seen_at   TEXT NOT NULL DEFAULT '',
 	created_at     TEXT NOT NULL DEFAULT '',
 	updated_at     TEXT NOT NULL DEFAULT ''
@@ -285,6 +286,7 @@ var columnMigrations = []columnMigration{
 	{table: "tasks", column: "same_failure_streak", ddl: "INTEGER NOT NULL DEFAULT 0"},
 	{table: "tasks", column: "scope_check_json", ddl: "TEXT NOT NULL DEFAULT ''"},
 	{table: "executors", column: "models_json", ddl: "TEXT NOT NULL DEFAULT '[]'"},
+	{table: "executors", column: "git_identity_json", ddl: "TEXT NOT NULL DEFAULT ''"},
 	{table: "executors", column: "helper", ddl: "INTEGER NOT NULL DEFAULT 0"},
 	{table: "executors", column: "profile", ddl: "TEXT NOT NULL DEFAULT ''"},
 }

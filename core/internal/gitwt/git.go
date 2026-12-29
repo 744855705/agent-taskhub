@@ -22,7 +22,22 @@ var (
 	// ErrWorktreeExists reports a worktree path occupied by something that is
 	// neither a worktree nor an empty slot.
 	ErrWorktreeExists = errors.New("gitwt: worktree path unavailable")
+	// ErrMissingGitIdentity reports that neither repository/global git config nor
+	// an explicit override provides both user.name and user.email.
+	ErrMissingGitIdentity = errors.New("gitwt: git commit identity (user.name/user.email) is not configured")
 )
+
+// GitIdentity describes a resolved git commit author/committer identity.
+type GitIdentity struct {
+	Name   string `json:"name"`
+	Email  string `json:"email"`
+	Source string `json:"source,omitempty"` // "override" | "env" | "git_config"
+}
+
+// Valid reports whether both name and email are non-empty.
+func (g GitIdentity) Valid() bool {
+	return strings.TrimSpace(g.Name) != "" && strings.TrimSpace(g.Email) != ""
+}
 
 // gitResult captures one git invocation.
 type gitResult struct {
@@ -339,8 +354,14 @@ func readConflictFiles(ctx context.Context, dir string) []string {
 }
 
 // configValue returns the non-empty value configured in dir for the git key.
+// When dir is empty, it reads the user's global git config.
 func configValue(ctx context.Context, dir, key string) (string, bool) {
-	res := execGit(ctx, dir, "config", "--get", key)
+	var res gitResult
+	if strings.TrimSpace(dir) == "" {
+		res = execGit(ctx, ".", "config", "--global", "--get", key)
+	} else {
+		res = execGit(ctx, dir, "config", "--get", key)
+	}
 	if !res.ok() {
 		return "", false
 	}
@@ -348,22 +369,88 @@ func configValue(ctx context.Context, dir, key string) (string, bool) {
 	return value, value != ""
 }
 
-// identityArgs returns the -c overrides that let a commit succeed in a
-// repository without a configured user identity. The overrides apply to the
-// single git command that carries them; no git configuration is written.
-func identityArgs(ctx context.Context, dir string) []string {
-	name, hasName := configValue(ctx, dir, "user.name")
-	email, hasEmail := configValue(ctx, dir, "user.email")
-	if hasName && hasEmail {
-		return nil
+// DetectGitIdentity probes git commit identity from environment variables
+// (TASKHUB_GIT_USER_NAME / TASKHUB_GIT_USER_EMAIL) and git config (local/global).
+// It never synthesizes a fake fallback identity.
+func DetectGitIdentity(ctx context.Context, dir string) GitIdentity {
+	envName := strings.TrimSpace(os.Getenv("TASKHUB_GIT_USER_NAME"))
+	envEmail := strings.TrimSpace(os.Getenv("TASKHUB_GIT_USER_EMAIL"))
+	cfgName, _ := configValue(ctx, dir, "user.name")
+	cfgEmail, _ := configValue(ctx, dir, "user.email")
+
+	id := GitIdentity{Name: cfgName, Email: cfgEmail, Source: "git_config"}
+	usedEnv := false
+	if envName != "" {
+		id.Name = envName
+		usedEnv = true
 	}
-	if !hasName {
-		name = fallbackIdentityName
+	if envEmail != "" {
+		id.Email = envEmail
+		usedEnv = true
 	}
-	if !hasEmail {
-		email = fallbackIdentityEmail
+	if usedEnv {
+		id.Source = "env"
 	}
-	return []string{"-c", "user.name=" + name, "-c", "user.email=" + email}
+	if !id.Valid() {
+		id.Source = ""
+	}
+	return id
+}
+
+// ResolveGitIdentity resolves the git commit identity for an operation using:
+//  1. explicit override (e.g. CLI --git-user-name/--git-user-email),
+//  2. environment variables TASKHUB_GIT_USER_NAME / TASKHUB_GIT_USER_EMAIL,
+//  3. repository or global git config (user.name / user.email).
+//
+// If either name or email is still missing, it returns ErrMissingGitIdentity
+// rather than falling back to a synthetic identity.
+func ResolveGitIdentity(ctx context.Context, dir string, override GitIdentity) (GitIdentity, []string, error) {
+	detected := DetectGitIdentity(ctx, dir)
+	name := strings.TrimSpace(override.Name)
+	email := strings.TrimSpace(override.Email)
+	source := ""
+	needFlags := false
+
+	if name != "" {
+		source = "override"
+		needFlags = true
+	} else {
+		name = detected.Name
+		if detected.Source == "env" && strings.TrimSpace(os.Getenv("TASKHUB_GIT_USER_NAME")) != "" {
+			needFlags = true
+		}
+	}
+	if email != "" {
+		source = "override"
+		needFlags = true
+	} else {
+		email = detected.Email
+		if detected.Source == "env" && strings.TrimSpace(os.Getenv("TASKHUB_GIT_USER_EMAIL")) != "" {
+			needFlags = true
+		}
+	}
+	if source == "" {
+		source = detected.Source
+	}
+
+	var missing []string
+	if name == "" {
+		missing = append(missing, "user.name")
+	}
+	if email == "" {
+		missing = append(missing, "user.email")
+	}
+	if len(missing) > 0 {
+		return GitIdentity{Name: name, Email: email}, nil, fmt.Errorf(
+			"%w: missing %s; run `git config --global user.name \"<Your Name>\" && git config --global user.email \"<you@example.com>\"` or pass temporary --git-user-name / --git-user-email",
+			ErrMissingGitIdentity, strings.Join(missing, " and "),
+		)
+	}
+	resolved := GitIdentity{Name: name, Email: email, Source: source}
+	if !needFlags {
+		return resolved, nil, nil
+	}
+	return resolved, []string{"-c", "user.name=" + name, "-c", "user.email=" + email}, nil
 }
 
 // execGitConfig runs git in dir with the trailing exec args after the given -c

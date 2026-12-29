@@ -714,6 +714,9 @@ tr:last-child td { border-bottom: none; }
 .shell-hook-field input, .shell-hook-field select { width: 100%; padding: 0.4rem 0.55rem; border: 1px solid var(--line); border-radius: 8px; background: rgba(11, 14, 20, 0.5); color: var(--text); }
 .shell-hook-row .btn { align-self: end; }
 
+.executor-git-ok { color: #9ff0c9; font-size: 0.76rem; }
+.executor-git-missing { color: #ffb8b8; font-weight: 600; font-size: 0.76rem; }
+
 @media (max-width: 860px) {
   .shell-hook-row { grid-template-columns: 1fr; }
   .metrics-usage-grid { grid-template-columns: 1fr; }

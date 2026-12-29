@@ -221,12 +221,95 @@ func repoTaskFilePath(group *model.Group, task *model.Task, name string) string 
 	return filepath.Join(group.RepoPath, dir, name)
 }
 
+// setGroupGitOverride 记录本次任务组显式传入的临时 Git 提交身份（仅内存会话级，不修改全局 git config）。
+func (s *Server) setGroupGitOverride(groupID string, id gitwt.GitIdentity) {
+	if strings.TrimSpace(groupID) == "" || !id.Valid() {
+		return
+	}
+	id.Name = strings.TrimSpace(id.Name)
+	id.Email = strings.TrimSpace(id.Email)
+	id.Source = "override"
+	s.cfgMu.Lock()
+	if s.gitOverrides == nil {
+		s.gitOverrides = make(map[string]gitwt.GitIdentity)
+	}
+	s.gitOverrides[groupID] = id
+	s.cfgMu.Unlock()
+}
+
+// groupGitOverride 读取任务组已记录的临时 Git 提交身份覆盖。
+func (s *Server) groupGitOverride(groupID string) gitwt.GitIdentity {
+	if strings.TrimSpace(groupID) == "" {
+		return gitwt.GitIdentity{}
+	}
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	if s.gitOverrides == nil {
+		return gitwt.GitIdentity{}
+	}
+	return s.gitOverrides[groupID]
+}
+
+// validateGitIdentityForExecution 在启动/派发前把 Git 提交身份校验提到最前面：
+//   - isolation_mode=none（非 Git 目录）直接跳过；
+//   - 显式提供临时 git_user_name + git_user_email 直接放行；
+//   - 若目标执行器已上报 git_identity 且明确 configured=false，立刻返回 ErrMissingGitIdentity，
+//     面向未来远端执行器提前阻断无身份施工；
+//   - 若目标主仓是本机真实 Git 仓库，校验当前控制面/仓库是否存在合法提交身份（或由执行器上报了合法身份）。
+func (s *Server) validateGitIdentityForExecution(ctx context.Context, group *model.Group, executorID string, override gitwt.GitIdentity) (gitwt.GitIdentity, error) {
+	if group == nil || s.groupIsolationMode(group) == model.IsolationNone {
+		return gitwt.GitIdentity{}, nil
+	}
+	effectiveOverride := override
+	if !effectiveOverride.Valid() {
+		effectiveOverride = s.groupGitOverride(group.GroupID)
+	}
+	if effectiveOverride.Valid() {
+		return effectiveOverride, nil
+	}
+	execID := strings.TrimSpace(executorID)
+	var execReported *model.ExecutorGitIdentity
+	if execID != "" && s.executors != nil {
+		if rec, err := s.executors.Get(ctx, execID); err == nil && rec != nil && rec.GitIdentity != nil {
+			execReported = rec.GitIdentity
+			if !rec.GitIdentity.Configured {
+				return gitwt.GitIdentity{}, fmt.Errorf(
+					"%w: executor %q reports no git user.name/user.email configured on its host; run `git config --global user.name \"<Your Name>\" && git config --global user.email \"<you@example.com>\"` on the executor host or pass temporary --git-user-name / --git-user-email",
+					gitwt.ErrMissingGitIdentity, execID,
+				)
+			}
+		}
+	}
+	if strings.TrimSpace(group.RepoPath) != "" && gitwt.IsGitRepository(ctx, group.RepoPath) {
+		resolved, _, err := gitwt.ResolveGitIdentity(ctx, group.RepoPath, effectiveOverride)
+		if err != nil {
+			if execReported != nil && execReported.Configured && strings.TrimSpace(execReported.Name) != "" && strings.TrimSpace(execReported.Email) != "" {
+				return gitwt.GitIdentity{
+					Name:   strings.TrimSpace(execReported.Name),
+					Email:  strings.TrimSpace(execReported.Email),
+					Source: "executor",
+				}, nil
+			}
+			return gitwt.GitIdentity{}, err
+		}
+		return resolved, nil
+	}
+	if execReported != nil && execReported.Configured {
+		return gitwt.GitIdentity{
+			Name:   strings.TrimSpace(execReported.Name),
+			Email:  strings.TrimSpace(execReported.Email),
+			Source: "executor",
+		}, nil
+	}
+	return gitwt.GitIdentity{}, nil
+}
+
 // launchPayload 生成 launch_session 的 JSON 载荷（补推与实时推送共用同一份形状）。
 //
 // effective_base_commit 与两条主仓路径是 v1.1 的硬约束：执行端必须能直接读到
 // 「从哪一版开工」以及主仓里那份唯一的 TASK.md / delivery_report.md 真值文件。
 func (s *Server) launchPayload(group *model.Group, task *model.Task) ([]byte, error) {
-	return json.Marshal(map[string]any{
+	payload := map[string]any{
 		"task_id":                 task.TaskID,
 		"group_id":                task.GroupID,
 		"title":                   firstNonEmpty(task.Title, task.TaskID),
@@ -243,7 +326,12 @@ func (s *Server) launchPayload(group *model.Group, task *model.Task) ([]byte, er
 		"task_md_path":            repoTaskFilePath(group, task, taskFileName),
 		"delivery_report_path":    repoTaskFilePath(group, task, deliveryReportFileName),
 		"prompt":                  s.launchPrompt(task, group),
-	})
+	}
+	if ov := s.groupGitOverride(group.GroupID); ov.Valid() {
+		payload["git_user_name"] = ov.Name
+		payload["git_user_email"] = ov.Email
+	}
+	return json.Marshal(payload)
 }
 
 // launchTask 向 launcher 主题广播 launch_session，供桥接插件秒开同级对话。
@@ -258,6 +346,10 @@ func (s *Server) launchTask(ctx context.Context, group *model.Group, task *model
 
 // launchPrompt 是托管会话的开场指令：先认领，再只读规划送审，未获批前不得动代码。
 func (s *Server) launchPrompt(task *model.Task, group *model.Group) string {
+	gitHint := "Git 提交身份约定：验证通过后请在隔离 worktree 分支内使用你本机/全局配置的真实 Git 身份（`user.name` / `user.email`）提交代码，严禁使用虚构假身份；若未配置请立即通过 `taskhub ask` 向架构师说明。"
+	if ov := s.groupGitOverride(group.GroupID); ov.Valid() {
+		gitHint = fmt.Sprintf("Git 提交身份约定（本次临时指定）：验证通过后请在隔离 worktree 分支内使用 `git -c user.name=%q -c user.email=%q commit ...` 提交代码（不修改全局 git 配置）。", ov.Name, ov.Email)
+	}
 	return fmt.Sprintf("你是 TaskHub 托管的执行器会话，负责任务 %s（组 %s｜%s）。\n\n"+
 		"作业面：\n"+
 		"- 锚定主工作区 repo_path: %s（本会话归属主工作区以共用项目记忆，但业务代码严禁改动主仓工作树）\n"+
@@ -271,6 +363,7 @@ func (s *Server) launchPrompt(task *model.Task, group *model.Group) string {
 		"3. `taskhub submit-plan %s --files <csv> --commands <csv> --summary <摘要> --rollback <回滚方式>`\n"+
 		"4. `taskhub watch %s --since-seq <seq>` 等待 Architect 裁决\n\n"+
 		"未拿到 status=approved 与一次性 approval_id 之前，绝不修改任何文件。\n\n"+
+		"%s\n\n"+
 		"交付报告约定：完成时以及此后的每次调整，都必须就地更新主仓 %s"+
 		"（不要只写 worktree 内的副本，架构师与执行端共用这一份真值文件）。",
 		task.TaskID, group.GroupID, firstNonEmpty(group.Title, "-"),
@@ -279,6 +372,7 @@ func (s *Server) launchPrompt(task *model.Task, group *model.Group) string {
 		repoTaskFilePath(group, task, taskFileName),
 		repoTaskFilePath(group, task, deliveryReportFileName),
 		task.TaskID, task.TaskID, task.TaskID,
+		gitHint,
 		repoTaskFilePath(group, task, deliveryReportFileName))
 }
 
@@ -323,12 +417,16 @@ func (s *Server) exportIndex(ctx context.Context, repoPath string) error {
 }
 
 // mergeTask 提交任务 worktree 的改动并合入集成枝。
-func (s *Server) mergeTask(ctx context.Context, group *model.Group, task *model.Task) (*gitwt.MergeResult, error) {
+func (s *Server) mergeTask(ctx context.Context, group *model.Group, task *model.Task, override gitwt.GitIdentity) (*gitwt.MergeResult, error) {
 	if strings.TrimSpace(task.WorktreePath) == "" {
 		return nil, fmt.Errorf("server: task %s has no worktree to merge", task.TaskID)
 	}
+	effOverride := override
+	if !effOverride.Valid() {
+		effOverride = s.groupGitOverride(group.GroupID)
+	}
 	message := fmt.Sprintf("feat(%s): %s", task.GroupID, firstNonEmpty(task.Title, task.TaskID))
-	return s.git.CommitAndMerge(ctx, group.RepoPath, group.IntegrationBranch, s.taskBranch(group, task.TaskID), task.WorktreePath, message)
+	return s.git.CommitAndMergeWithIdentity(ctx, group.RepoPath, group.IntegrationBranch, s.taskBranch(group, task.TaskID), task.WorktreePath, message, effOverride)
 }
 
 // writePatchFile 为合并冲突写 PATCH.md，返回仓库相对路径供 RequestRework 记录。
@@ -385,6 +483,11 @@ type deliveryResult struct {
 
 // approveDelivery 编排终验通过与合并：BeginMerge → CommitAndMerge → 冲突返工 / 干净完成。
 func (s *Server) approveDelivery(ctx context.Context, taskID, summary string) (*deliveryResult, error) {
+	return s.approveDeliveryWithIdentity(ctx, taskID, summary, gitwt.GitIdentity{})
+}
+
+// approveDeliveryWithIdentity 支持在终验合入时传入临时 Git 提交身份（未配置全局身份时使用）。
+func (s *Server) approveDeliveryWithIdentity(ctx context.Context, taskID, summary string, override gitwt.GitIdentity) (*deliveryResult, error) {
 	task, err := s.engine.GetTask(ctx, taskID)
 	if err != nil {
 		return nil, err
@@ -398,7 +501,7 @@ func (s *Server) approveDelivery(ctx context.Context, taskID, summary string) (*
 	}
 	s.publishNewEvents(ctx)
 
-	merge, mergeErr := s.mergeTask(ctx, group, task)
+	merge, mergeErr := s.mergeTask(ctx, group, task, override)
 	if mergeErr != nil {
 		// 合并过程本身失败（非冲突）：安全退回 pending_verify，绝不把任务留在 merging 半态。
 		if _, _, revertErr := s.engine.RevertMergeToPendingVerify(ctx, taskID, mergeErr.Error()); revertErr != nil {

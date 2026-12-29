@@ -5,6 +5,7 @@
  * Contains the shared taskhub-executor-sdk runtime and the thin DSH Cordis adapter.
  * Node >= 20 built-ins only; no package-external imports.
  */
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -530,6 +531,7 @@ const __taskhubSdk = (() => {
 
 
 
+
   /** Default TaskHub daemon origin. */
   const DEFAULT_SERVER_URL = 'http://127.0.0.1:7420';
 
@@ -545,6 +547,46 @@ const __taskhubSdk = (() => {
   const MAX_BACKOFF_EXPONENT = 20;
   const MAX_EXCERPT_CHARS = 600;
   const TERMINAL_TASK_STATUSES = new Set(['done', 'cancelled']);
+
+  /**
+   * Probe the executor host's git commit identity (user.name / user.email) from
+   * TASKHUB_GIT_USER_NAME / TASKHUB_GIT_USER_EMAIL or `git config --get`.
+   * Never synthesizes a fake fallback identity.
+   */
+  function detectHostGitIdentity(env = process.env) {
+    const sourceEnv = env && typeof env === 'object' ? env : process.env;
+    const envName = readString(sourceEnv.TASKHUB_GIT_USER_NAME) ?? '';
+    const envEmail = readString(sourceEnv.TASKHUB_GIT_USER_EMAIL) ?? '';
+    const readGitConfig = (key) => {
+      try {
+        const out = execFileSync('git', ['config', '--get', key], {
+          encoding: 'utf8',
+          timeout: 2000,
+          stdio: ['ignore', 'pipe', 'ignore'],
+          env: sourceEnv,
+        });
+        return readString(out) ?? '';
+      } catch {
+        return '';
+      }
+    };
+    const cfgName = readGitConfig('user.name');
+    const cfgEmail = readGitConfig('user.email');
+    const name = envName || cfgName;
+    const email = envEmail || cfgEmail;
+    const configured = Boolean(name && email);
+    const source = configured ? (envName || envEmail ? 'env' : 'git_config') : '';
+    return { configured, name, email, source };
+  }
+
+  function normalizeGitIdentity(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const name = readString(raw.name) ?? '';
+    const email = readString(raw.email) ?? '';
+    const configured = Boolean((raw.configured !== false) && name && email);
+    const source = configured ? (readString(raw.source) ?? 'override') : '';
+    return { configured, name, email, source };
+  }
 
   /**
    * Validate an ExecutorAdapter at the contract boundary.
@@ -730,7 +772,7 @@ const __taskhubSdk = (() => {
     function ensureSessionState(sessionId) {
       let state = sessionStates.get(sessionId);
       if (!state) {
-        state = { runtimeStatus: 'unknown', pendingInput: '', excerpt: '', lastError: '' };
+        state = { runtimeStatus: 'unknown', pendingInput: '', excerpt: '', lastError: '', usage: null };
         sessionStates.set(sessionId, state);
       }
       return state;
@@ -756,6 +798,13 @@ const __taskhubSdk = (() => {
         last_assistant_excerpt: state.excerpt,
         last_error: state.lastError,
       };
+      if (state.usage) {
+        payload.usage = {
+          input_tokens: state.usage.inputTokens,
+          output_tokens: state.usage.outputTokens,
+          cached_input_tokens: state.usage.cachedInputTokens,
+        };
+      }
       const previous = stateQueues.get(sessionId) || Promise.resolve();
       const next = previous.then(async () => {
         if (stopped || lifetime.signal.aborted) return;
@@ -908,6 +957,13 @@ const __taskhubSdk = (() => {
           void reportState(sessionId, { runtimeStatus: 'waiting_question', pendingInput: 'question' });
           return;
         }
+        case 'usage': {
+          const usage = normalizeUsageEvent(event);
+          if (!usage) return;
+          ensureSessionState(sessionId).usage = usage;
+          void reportState(sessionId);
+          return;
+        }
         default:
           return;
       }
@@ -1022,11 +1078,28 @@ const __taskhubSdk = (() => {
       }
     }
 
+    async function resolveGitIdentity() {
+      if (config && config.gitIdentity !== undefined) {
+        if (config.gitIdentity === null) return null;
+        return normalizeGitIdentity(config.gitIdentity);
+      }
+      if (typeof adapter.getGitIdentity === 'function') {
+        try {
+          const custom = await adapter.getGitIdentity();
+          return normalizeGitIdentity(custom);
+        } catch (err) {
+          log.debug(`[taskhub-bridge] adapter.getGitIdentity failed (${describeError(err)})`);
+        }
+      }
+      return detectHostGitIdentity(runtimeConfig.env);
+    }
+
     async function registerExecutor(options = {}) {
       if (stopped || lifetime.signal.aborted) return false;
       const onlyIfChanged = options?.onlyIfChanged === true;
       const models = await collectAdapterModels();
-      const modelsKey = JSON.stringify(models);
+      const gitIdentity = await resolveGitIdentity();
+      const modelsKey = JSON.stringify({ models, gitIdentity });
       if (onlyIfChanged && lastRegisteredModelsKey !== null && modelsKey === lastRegisteredModelsKey) {
         return true;
       }
@@ -1049,6 +1122,9 @@ const __taskhubSdk = (() => {
       }
       if (models.length > 0) {
         regPayload.models = models;
+      }
+      if (gitIdentity) {
+        regPayload.git_identity = gitIdentity;
       }
       const result = await request('POST', '/api/v1/executors/register', regPayload);
       if (result.status === 404) return true;
@@ -1118,9 +1194,13 @@ const __taskhubSdk = (() => {
         const targetModel = readString(payload?.target_model);
         const targetProvider = readString(payload?.target_model_provider);
         const targetEffort = readString(payload?.target_reasoning_effort);
+        const gitUserName = readString(payload?.git_user_name);
+        const gitUserEmail = readString(payload?.git_user_email);
         if (targetModel) createReq.model = targetModel;
         if (targetProvider) createReq.modelProvider = targetProvider;
         if (targetEffort) createReq.reasoningEffort = targetEffort;
+        if (gitUserName) createReq.gitUserName = gitUserName;
+        if (gitUserEmail) createReq.gitUserEmail = gitUserEmail;
         created = await adapter.createSession(createReq);
       } catch (err) {
         log.warn(`[taskhub-bridge] adapter.createSession for ${taskId} failed (${describeError(err)}), sibling conversation not opened`);
@@ -1758,6 +1838,25 @@ const __taskhubSdk = (() => {
     return trimmed ? trimmed : undefined;
   }
 
+  /** Untrusted-input guard for token counts: only finite, non-negative numbers survive. */
+  function readTokenCount(value) {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
+    return Math.trunc(value);
+  }
+
+  /** Normalize an adapter usage event into the three tracked token counters, or null when absent/invalid. */
+  function normalizeUsageEvent(event) {
+    const input = readTokenCount(event.inputTokens ?? event.input_tokens);
+    const output = readTokenCount(event.outputTokens ?? event.output_tokens);
+    const cached = readTokenCount(event.cachedInputTokens ?? event.cached_input_tokens);
+    if (input === null && output === null && cached === null) return null;
+    return {
+      inputTokens: input ?? 0,
+      outputTokens: output ?? 0,
+      cachedInputTokens: cached ?? 0,
+    };
+  }
+
   async function drain(response) {
     try {
       await response.text();
@@ -1841,9 +1940,9 @@ const __taskhubSdk = (() => {
     return normalized.length ? normalized : null;
   }
 
-  return { DEFAULT_SERVER_URL, DEFAULT_HEARTBEAT_MS, resolveTokenPath, validateAdapter, createBridgeRuntime, validateHelperExecutor, validateHelperSessionArchiver, archiveHelperSession, formatHelperSessionTitle, buildHelperPrompt, normalizeHelperResult, isSensitivePath };
+  return { DEFAULT_SERVER_URL, DEFAULT_HEARTBEAT_MS, detectHostGitIdentity, resolveTokenPath, validateAdapter, createBridgeRuntime, validateHelperExecutor, validateHelperSessionArchiver, archiveHelperSession, formatHelperSessionTitle, buildHelperPrompt, normalizeHelperResult, isSensitivePath };
 })();
-const { DEFAULT_SERVER_URL, DEFAULT_HEARTBEAT_MS, resolveTokenPath, validateAdapter, createBridgeRuntime, validateHelperExecutor, validateHelperSessionArchiver, archiveHelperSession, formatHelperSessionTitle, buildHelperPrompt, normalizeHelperResult, isSensitivePath } = __taskhubSdk;
+const { DEFAULT_SERVER_URL, DEFAULT_HEARTBEAT_MS, detectHostGitIdentity, resolveTokenPath, validateAdapter, createBridgeRuntime, validateHelperExecutor, validateHelperSessionArchiver, archiveHelperSession, formatHelperSessionTitle, buildHelperPrompt, normalizeHelperResult, isSensitivePath } = __taskhubSdk;
 
 // ── DSH Cordis adapter (thin host shell) ──
 /**

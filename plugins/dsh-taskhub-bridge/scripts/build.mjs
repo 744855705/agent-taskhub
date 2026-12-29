@@ -138,6 +138,7 @@ const TYPES = [
 const SDK_EXPORTS = [
   'DEFAULT_SERVER_URL',
   'DEFAULT_HEARTBEAT_MS',
+  'detectHostGitIdentity',
   'resolveTokenPath',
   'validateAdapter',
   'createBridgeRuntime',

@@ -18,6 +18,7 @@ func (s *Server) handleRegisterExecutor(w http.ResponseWriter, r *http.Request) 
 		Profile      string                     `json:"profile"`
 		Capabilities model.ExecutorCapabilities `json:"capabilities"`
 		Models       []model.ExecutorModelInfo  `json:"models"`
+		GitIdentity  *model.ExecutorGitIdentity `json:"git_identity"`
 	}
 	if !s.readBody(w, r, &req) {
 		return
@@ -55,6 +56,7 @@ func (s *Server) handleRegisterExecutor(w http.ResponseWriter, r *http.Request) 
 		Profile:      strings.TrimSpace(req.Profile),
 		Capabilities: req.Capabilities,
 		Models:       models,
+		GitIdentity:  req.GitIdentity,
 	})
 	if err != nil {
 		s.writeErr(w, err)
