@@ -1,6 +1,6 @@
 {
   "name": "dsh-taskhub-bridge",
-  "version": "0.1.0",
+  "version": "2.0.0",
   "description": "TaskHub launcher bridge for DeepSeek Harness (Web + Desktop): opens top-level sibling conversations from TaskHub launch events and forwards sandbox approvals for managed sessions only.",
   "type": "module",
   "main": "lib/index.js",

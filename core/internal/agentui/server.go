@@ -49,7 +49,7 @@ func New(store *agentcli.Store) (*Server, error) {
 		store:   store,
 		client:  &http.Client{},
 		mux:     http.NewServeMux(),
-		version: "0.2.0",
+		version: "2.0.0",
 	}
 	s.registerRoutes()
 	return s, nil

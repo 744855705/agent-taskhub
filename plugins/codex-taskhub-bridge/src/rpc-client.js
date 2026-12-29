@@ -423,7 +423,7 @@ function normalizeClientInfo(value) {
   return {
     name: readString(source.name) ?? 'codex-taskhub-bridge',
     title: readString(source.title) ?? 'Codex TaskHub Bridge',
-    version: readString(source.version) ?? '0.1.0',
+    version: readString(source.version) ?? '2.0.0',
   };
 }
 

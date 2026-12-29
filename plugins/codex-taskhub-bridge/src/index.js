@@ -31,7 +31,7 @@ const MAX_EXCERPT_CHARS = 10_000;
 const DEFAULT_CLIENT_INFO = {
   name: 'codex-taskhub-bridge',
   title: 'Codex TaskHub Bridge',
-  version: '0.1.0',
+  version: '2.0.0',
 };
 
 /**

@@ -21,7 +21,7 @@ import (
 
 const (
 	binaryName      = "taskhub-agent"
-	clientVersion   = "0.2.0"
+	clientVersion   = "2.0.0"
 	protocolVersion = "v1"
 )
 

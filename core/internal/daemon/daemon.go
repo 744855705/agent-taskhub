@@ -27,7 +27,7 @@ import (
 )
 
 // Version 是当前二进制版本号，/api/v1/health 与 daemon.json 共用同一口径。
-var Version = "0.1.1"
+var Version = "2.0.0"
 
 // Commit 是构建时注入的 Git 短哈希，未注入时为 dev。
 var Commit = "dev"

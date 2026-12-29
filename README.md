@@ -20,7 +20,7 @@ flowchart LR
 ```
 
 - **`core/`**：单二进制 `taskhub`，包含 SQLite WAL 持久层、DAG 状态机、双闸门审批、`git worktree` 真并行与安全合并、HTTP/SSE 服务、内嵌 Web 控制台、单向推送引擎、CLI 与分角色 MCP。
-- **`plugins/antigravity/`**：Architect 侧插件 `plan-and-verify`（v0.6.0），对外仅暴露**唯一原生 `/taskhub` Skill**（拆包性价比前置评估 + 日期组号 `G<YYMMDD>-<NNN>` + 零上下文持久化暂存 + 无参数弹窗选择启动暂存组 + 同工作区并发三选一保护 + 后台全自动双闸门托管、答问、抽动、终验与微调直修）；保持 100% 执行器无关。
+- **`plugins/antigravity/`**：Architect 侧插件 `plan-and-verify`（v2.0.0），对外仅暴露**唯一原生 `/taskhub` Skill**（拆包性价比前置评估 + 日期组号 `G<YYMMDD>-<NNN>` + 零上下文持久化暂存 + 无参数弹窗选择启动暂存组 + 同工作区并发三选一保护 + 后台全自动双闸门托管、答问、抽动、终验与微调直修）；保持 100% 执行器无关。
 - **`plugins/dsh-taskhub-bridge/`**：DeepSeek Harness 桥接插件（Web + Windows/Linux/macOS Desktop 通用），接收 `launch_session` / `wake_session` 事件，在防重复开窗租约下创建顶层同级普通对话并投递任务指令。
 - **`dsh-kit/`**：配套同步到 DSH 的 `taskhub` Skill 与规则指引。
 - **`architect-kit/`**：v2.0 架构师侧「单接口、多实现」套件——唯一客户端无关核心协议 `core/` + 统一 `ArchitectClientAdapter` 契约 `interface.schema.json` + Antigravity / Claude Code / DSH / Codex 4 个薄适配器。
@@ -204,7 +204,7 @@ mkdir -p "$HOME/.gemini/config/plugins"
 ln -s "<仓库>/plugins/antigravity" "$HOME/.gemini/config/plugins/plan-and-verify"
 ```
 
-完成后重启或刷新 Antigravity，即可在 `/` 技能列表中直接使用唯一原生入口 **`/taskhub`**（插件 `plan-and-verify` v0.6.0）：
+完成后重启或刷新 Antigravity，即可在 `/` 技能列表中直接使用唯一原生入口 **`/taskhub`**（插件 `plan-and-verify` v2.0.0）：
 
 ### 在 Antigravity 中直接使用原生 `/taskhub`（零模糊、零上下文可接管）
 
@@ -502,7 +502,7 @@ TaskHub 引入独立于正式任务 DAG 与双闸门的 Helper 子系统：把�
 
 ### 14.1 三段式版本号与版本真值源
 
-- 版本号唯一真值源是仓库根目录 `VERSION`（当前 `0.1.1`），采用 `MAJOR.MINOR.PATCH` 三段式；**默认只递增第三位修订号（`+1`）**。
+- 版本号唯一真值源是仓库根目录 `VERSION`（当前 `2.0.0`），采用 `MAJOR.MINOR.PATCH` 三段式；**默认只递增第三位修订号（`+1`）**。
 - 发版时执行 `bash scripts/bump-version.sh`（默认第三位 `+1`，可选 `--minor` / `--dry-run`），随后重新构建安装；构建脚本通过 `-ldflags` 注入 `daemon.Version` 与 `daemon.Commit`，`taskhub version` / `taskhub status` / `taskhub doctor` 均显示真实版本。
 - 守护进程版本与 CLI 版本不一致时，`taskhub status` / `doctor` 会提示执行 `taskhub restart`；也可在 `config.json` 开启 `auto_restart_on_version_drift` 自动重启。
 

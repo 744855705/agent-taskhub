@@ -1,7 +1,7 @@
 {
   "name": "plan-and-verify",
-  "version": "0.6.0",
-  "description": "Single-entry /taskhub Architect orchestrator for agent-taskhub v1.3: ROI split check, dated group IDs (G<YYMMDD>-<NNN>), zero-context persistent staging, conflict-aware start & background dual-gate supervision, independent verification, and dev-branch delivery.",
+  "version": "2.0.0",
+  "description": "Single-entry /taskhub Architect orchestrator for agent-taskhub v2.0.0: ROI split check, dated group IDs (G<YYMMDD>-<NNN>), zero-context persistent staging, conflict-aware start & background dual-gate supervision, independent verification, and dev-branch delivery.",
   "author": "744855705",
   "license": "MIT",
   "repository": "https://github.com/744855705/agent-taskhub",

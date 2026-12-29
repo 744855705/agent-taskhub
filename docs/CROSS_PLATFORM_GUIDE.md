@@ -295,7 +295,7 @@ taskhub down && taskhub up
 
 ### 9.1 三段式版本号与升级
 
-- 仓库根 `VERSION` 是版本唯一真值源（当前 `0.1.1`），格式固定为 `MAJOR.MINOR.PATCH`；默认只递增第三位修订号（`+1`）。
+- 仓库根 `VERSION` 是版本唯一真值源（当前 `2.0.0`），格式固定为 `MAJOR.MINOR.PATCH`；默认只递增第三位修订号（`+1`）。
 - 发版执行 `bash scripts/bump-version.sh`（默认 patch，可用 `--minor` / `--dry-run`），重新运行 `scripts/install.sh`（Windows 为 `install.ps1`）即可让新二进制与守护进程版本一致；构建脚本会通过 `-ldflags` 注入真实版本与提交号。
 - 升级后如发现守护进程版本漂移，执行 `taskhub restart` 平滑重启；也可先跑 `taskhub doctor` 一键体检并复制它给出的修复命令。
 

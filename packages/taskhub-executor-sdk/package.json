@@ -1,6 +1,6 @@
 {
   "name": "taskhub-executor-sdk",
-  "version": "0.1.0",
+  "version": "2.0.0",
   "description": "Zero-dependency shared runtime and ExecutorAdapter contract for TaskHub executors (DSH, Codex, future clients).",
   "type": "module",
   "main": "./src/index.js",

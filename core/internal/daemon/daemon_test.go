@@ -108,8 +108,8 @@ func TestExpandHomeAndHomeDir(t *testing.T) {
 
 // TestVersionDrifted 覆盖版本漂移判定：空版本与同版本不漂移，不同版本漂移。
 func TestVersionDrifted(t *testing.T) {
-	if Version != "0.1.1" {
-		t.Fatalf("binary Version = %q, want 0.1.1", Version)
+	if Version != "2.0.0" {
+		t.Fatalf("binary Version = %q, want 2.0.0", Version)
 	}
 	if Commit == "" {
 		t.Fatal("Commit must have a default value")
@@ -136,7 +136,7 @@ func TestProbeHealthInfoParsesDetails(t *testing.T) {
 			"ok":         true,
 			"pid":        4321,
 			"uptime_sec": 17,
-			"version":    "0.1.1",
+			"version":    "2.0.0",
 			"commit":     "abc1234",
 			"addr":       "127.0.0.1:7420",
 		})
@@ -147,7 +147,7 @@ func TestProbeHealthInfoParsesDetails(t *testing.T) {
 	if !ok || info == nil {
 		t.Fatal("ProbeHealthInfo should succeed for healthy server")
 	}
-	if info.PID != 4321 || info.UptimeSec != 17 || info.Version != "0.1.1" ||
+	if info.PID != 4321 || info.UptimeSec != 17 || info.Version != "2.0.0" ||
 		info.Commit != "abc1234" || info.Addr != "127.0.0.1:7420" {
 		t.Fatalf("unexpected health info: %+v", info)
 	}
@@ -162,7 +162,7 @@ func TestProbeHealthInfoParsesDetails(t *testing.T) {
 // TestProbeHealthInfoRejectsNotOK 覆盖 ok=false 或非 200 均视为不健康。
 func TestProbeHealthInfoRejectsNotOK(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "version": "0.1.1"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "version": "2.0.0"})
 	}))
 	defer server.Close()
 	if _, ok := ProbeHealthInfo(context.Background(), server.URL); ok {

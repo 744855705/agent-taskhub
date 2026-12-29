@@ -1,6 +1,6 @@
 {
   "name": "codex-taskhub-bridge",
-  "version": "0.1.0",
+  "version": "2.0.0",
   "description": "Zero-dependency TaskHub ExecutorAdapter for Codex app-server proxy/daemon.",
   "type": "module",
   "main": "src/index.js",
