@@ -867,3 +867,54 @@ func TestArtifactWriterSecurityAndCleanup(t *testing.T) {
 		t.Fatalf("CleanupOldRuns should keep 2 runs, got %d", len(entries))
 	}
 }
+
+// TestBrokerAutomaticallyCleansOldArtifacts 覆盖 persistFailure 成功写留痕后
+// 自动调用 CleanupOldRuns，使超出 maxKeep 的旧 hr_* 目录被真实清理。
+func TestBrokerAutomaticallyCleansOldArtifacts(t *testing.T) {
+	fx := newBrokerFixture(t, func(o *Options) {
+		o.ClaimTimeout = 30 * time.Millisecond
+		o.ArtifactMaxKeep = 2
+		o.ArtifactRetentionDays = 30
+	})
+	configureTestHelperRoute(t, fx)
+
+	runsRoot := filepath.Join(fx.repo, ".tasks", "_helper", "runs")
+	keepDir := filepath.Join(runsRoot, "hr_keep_recent")
+	dropDir := filepath.Join(runsRoot, "hr_drop_oldest")
+	for _, dir := range []string{keepDir, dropDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+	now := time.Now()
+	if err := os.Chtimes(dropDir, now.Add(-3*time.Hour), now.Add(-3*time.Hour)); err != nil {
+		t.Fatalf("chtimes drop: %v", err)
+	}
+	if err := os.Chtimes(keepDir, now.Add(-1*time.Hour), now.Add(-1*time.Hour)); err != nil {
+		t.Fatalf("chtimes keep: %v", err)
+	}
+
+	if _, err := fx.broker.Run(context.Background(), "ARCH", model.HelperRunRequest{
+		Kind:     model.HelperKindInspect,
+		Prompt:   "cleanup test",
+		RepoPath: fx.repo,
+	}); err == nil {
+		t.Fatal("run should fail when the executor never claims")
+	}
+
+	entries, err := os.ReadDir(runsRoot)
+	if err != nil {
+		t.Fatalf("read runs dir: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("auto cleanup should keep 2 runs (new + recent old), got %d: %v", len(entries), entries)
+	}
+	for _, entry := range entries {
+		if entry.Name() == "hr_drop_oldest" {
+			t.Fatal("oldest artifact directory should have been cleaned automatically")
+		}
+	}
+	if _, err := os.Stat(keepDir); err != nil {
+		t.Fatalf("recent old artifact dir should be kept: %v", err)
+	}
+}

@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env pwsh
+#!/usr/bin/env pwsh
 <#
 .SYNOPSIS
     TaskHub 统一安装脚本（Windows PowerShell 版，与 scripts/install.sh 功能对齐）。
@@ -204,13 +204,32 @@ if ([string]::IsNullOrWhiteSpace($env:GOSUMDB)) {
 }
 $env:CGO_ENABLED = '0'
 
+$VersionFile = Join-Path $RepoRoot 'VERSION'
+if (-not (Test-Path -LiteralPath $VersionFile -PathType Leaf)) {
+    throw "未找到版本文件：$VersionFile"
+}
+$BuildVersion = (Get-Content -LiteralPath $VersionFile -Raw).Trim()
+if ([string]::IsNullOrWhiteSpace($BuildVersion)) {
+    throw "VERSION 文件为空：$VersionFile"
+}
+$BuildCommit = 'unknown'
+try {
+    $resolvedCommit = & git -C $RepoRoot rev-parse --short HEAD 2>$null
+    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($resolvedCommit)) {
+        $BuildCommit = $resolvedCommit.Trim()
+    }
+} catch {
+    $BuildCommit = 'unknown'
+}
+$LdFlags = "-X github.com/744855705/agent-taskhub/core/internal/daemon.Version=$BuildVersion -X github.com/744855705/agent-taskhub/core/internal/daemon.Commit=$BuildCommit"
+
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 $tmpBin = Join-Path $BinDir ('.taskhub.tmp.' + [Guid]::NewGuid().ToString('N') + '.exe')
 try {
     Push-Location (Join-Path $RepoRoot 'core')
     try {
         Write-Host '==> 编译当前平台 taskhub...'
-        & go build -trimpath -o $tmpBin ./cmd/taskhub
+        & go build -trimpath -ldflags $LdFlags -o $tmpBin ./cmd/taskhub
         if ($LASTEXITCODE -ne 0) {
             throw "go build 失败 (exit $LASTEXITCODE)"
         }

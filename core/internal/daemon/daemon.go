@@ -21,10 +21,15 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/744855705/agent-taskhub/core/internal/config"
 )
 
 // Version 是当前二进制版本号，/api/v1/health 与 daemon.json 共用同一口径。
-var Version = "0.1.0"
+var Version = "0.1.1"
+
+// Commit 是构建时注入的 Git 短哈希，未注入时为 dev。
+var Commit = "dev"
 
 const (
 	// DefaultAddr 是未显式配置时绑定的默认地址：仅回环，绝不对外监听。
@@ -52,6 +57,8 @@ const (
 	probeInterval = 25 * time.Millisecond
 
 	noAutoStartEnv = "TASKHUB_NO_AUTOSTART"
+
+	autoRestartEnv = "TASKHUB_AUTO_RESTART_DAEMON"
 )
 
 // Info 是 daemon.json 的内容：看板与 status 子命令据此展示守护进程身份。
@@ -60,7 +67,18 @@ type Info struct {
 	Addr      string `json:"addr"`
 	URL       string `json:"url"`
 	Version   string `json:"version"`
+	Commit    string `json:"commit,omitempty"`
 	StartedAt string `json:"started_at"`
+}
+
+// HealthInfo 是 /api/v1/health 暴露的进程身份与运行时长详情。
+type HealthInfo struct {
+	OK        bool   `json:"ok"`
+	PID       int    `json:"pid"`
+	UptimeSec int64  `json:"uptime_sec"`
+	Version   string `json:"version"`
+	Commit    string `json:"commit,omitempty"`
+	Addr      string `json:"addr"`
 }
 
 // probeClient 专门用于毫秒级探活：超时极短，避免 CLI 启动路径被拖慢。
@@ -202,6 +220,12 @@ func writeToken(path string) (string, error) {
 
 // ProbeHealth 在 150ms 预算内探活 /api/v1/health，返回是否已就绪。
 func ProbeHealth(ctx context.Context, baseURL string) bool {
+	_, ok := ProbeHealthInfo(ctx, baseURL)
+	return ok
+}
+
+// ProbeHealthInfo 在 150ms 预算内探活 /api/v1/health 并解析进程身份详情。
+func ProbeHealthInfo(ctx context.Context, baseURL string) (*HealthInfo, bool) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -209,24 +233,35 @@ func ProbeHealth(ctx context.Context, baseURL string) bool {
 	defer cancel()
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, HealthURL(baseURL), nil)
 	if err != nil {
-		return false
+		return nil, false
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := probeClient.Do(req)
 	if err != nil {
-		return false
+		return nil, false
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
+		return nil, false
+	}
+	var info HealthInfo
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		return nil, false
+	}
+	if !info.OK {
+		return nil, false
+	}
+	return &info, true
+}
+
+// VersionDrifted 判断运行中的服务端版本是否与当前二进制不一致。
+// 运行端版本未知（空串）时不视为漂移，避免误杀无版本信息的旧服务。
+func VersionDrifted(runningVersion string) bool {
+	runningVersion = strings.TrimSpace(runningVersion)
+	if runningVersion == "" {
 		return false
 	}
-	var payload struct {
-		OK bool `json:"ok"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return false
-	}
-	return payload.OK
+	return runningVersion != Version
 }
 
 // WaitHealthy 轮询等待服务就绪，超过 timeout 即判定失败。
@@ -270,8 +305,14 @@ func EnsureDaemon(ctx context.Context, homeDir, addr string) error {
 		return fmt.Errorf("daemon: create home %q: %w", dir, err)
 	}
 	baseURL := "http://" + normalized
-	if ProbeHealth(ctx, baseURL) {
-		return nil
+	if info, ok := ProbeHealthInfo(ctx, baseURL); ok {
+		if VersionDrifted(info.Version) && autoRestartEnabled(dir) {
+			if err := StopDaemon(ctx, dir); err != nil {
+				return err
+			}
+		} else {
+			return nil
+		}
 	}
 
 	lock, err := acquireLock(filepath.Join(dir, LockFileName), lockTimeout)
@@ -281,8 +322,14 @@ func EnsureDaemon(ctx context.Context, homeDir, addr string) error {
 	defer func() { _ = lock.Release() }()
 
 	// 二次探活：另一个 CLI（或 Web/Desktop 双端）可能刚在等锁期间拉起成功。
-	if ProbeHealth(ctx, baseURL) {
-		return nil
+	if info, ok := ProbeHealthInfo(ctx, baseURL); ok {
+		if VersionDrifted(info.Version) && autoRestartEnabled(dir) {
+			if err := StopDaemon(ctx, dir); err != nil {
+				return err
+			}
+		} else {
+			return nil
+		}
 	}
 	if _, err := spawnServe(dir, normalized); err != nil {
 		return err
@@ -291,6 +338,79 @@ func EnsureDaemon(ctx context.Context, homeDir, addr string) error {
 		return err
 	}
 	return nil
+}
+
+// autoRestartEnabled 判断版本漂移时是否允许自动重启守护进程：
+// 环境变量 TASKHUB_AUTO_RESTART_DAEMON=1 或 config.json 开启 auto_restart_on_version_drift。
+func autoRestartEnabled(homeDir string) bool {
+	if strings.TrimSpace(os.Getenv(autoRestartEnv)) == "1" {
+		return true
+	}
+	cfg, err := config.LoadFile(homeDir)
+	if err != nil {
+		return false
+	}
+	return cfg.AutoRestartOnVersionDrift
+}
+
+// RestartDaemon 读取运行中版本后平滑重启守护进程，返回旧版本号与新的进程信息。
+func RestartDaemon(ctx context.Context, homeDir, addr string) (prevVersion string, info Info, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	normalized, err := NormalizeAddr(addr)
+	if err != nil {
+		return "", Info{}, err
+	}
+	dir, err := filepath.Abs(homeDir)
+	if err != nil {
+		return "", Info{}, fmt.Errorf("daemon: resolve home %q: %w", homeDir, err)
+	}
+	baseURL := "http://" + normalized
+	if health, ok := ProbeHealthInfo(ctx, baseURL); ok {
+		prevVersion = health.Version
+	}
+	if err := StopDaemon(ctx, dir); err != nil {
+		return prevVersion, Info{}, err
+	}
+	if err := EnsureDaemon(ctx, dir, normalized); err != nil {
+		return prevVersion, Info{}, err
+	}
+	if health, ok := ProbeHealthInfo(ctx, baseURL); ok {
+		info = Info{
+			PID:     health.PID,
+			Addr:    health.Addr,
+			URL:     baseURL,
+			Version: health.Version,
+			Commit:  health.Commit,
+		}
+		if info.Addr == "" {
+			info.Addr = normalized
+		}
+		if info.Version == "" {
+			info.Version = Version
+		}
+		if info.Commit == "" {
+			info.Commit = Commit
+		}
+		if saved, readErr := ReadInfo(dir); readErr == nil {
+			if info.PID == 0 {
+				info.PID = saved.PID
+			}
+			if info.Addr == "" {
+				info.Addr = saved.Addr
+			}
+			if saved.StartedAt != "" {
+				info.StartedAt = saved.StartedAt
+			}
+		}
+		return prevVersion, info, nil
+	}
+	saved, readErr := ReadInfo(dir)
+	if readErr != nil {
+		return prevVersion, Info{}, fmt.Errorf("daemon: read info after restart: %w", readErr)
+	}
+	return prevVersion, saved, nil
 }
 
 // spawnServe 以脱离父进程组的方式拉起 taskhub serve，并把输出重定向到 daemon.log。
@@ -303,6 +423,14 @@ func spawnServe(homeDir, addr string) (Info, error) {
 		exe = resolved
 	}
 	logPath := filepath.Join(homeDir, LogFileName)
+	cfg, cfgErr := config.Load(homeDir)
+	if cfgErr != nil {
+		cfg = config.Default()
+	}
+	maxBytes := int64(cfg.Log.MaxSizeMB) * 1024 * 1024
+	if err := RotateLogIfNeeded(logPath, maxBytes, cfg.Log.MaxBackups); err != nil {
+		return Info{}, fmt.Errorf("daemon: rotate log %q: %w", logPath, err)
+	}
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, fileMode)
 	if err != nil {
 		return Info{}, fmt.Errorf("daemon: open log %q: %w", logPath, err)
@@ -330,6 +458,7 @@ func spawnServe(homeDir, addr string) (Info, error) {
 		Addr:      addr,
 		URL:       "http://" + addr,
 		Version:   Version,
+		Commit:    Commit,
 		StartedAt: time.Now().UTC().Format(time.RFC3339),
 	}
 	if err := WriteInfo(homeDir, info); err != nil {

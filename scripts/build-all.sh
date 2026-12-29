@@ -73,6 +73,18 @@ fi
 
 mkdir -p "$OUT_DIR"
 
+VERSION_FILE="$REPO_ROOT/VERSION"
+if [ ! -f "$VERSION_FILE" ]; then
+  echo "错误：未找到版本文件 $VERSION_FILE" >&2
+  exit 1
+fi
+BUILD_VERSION="$(tr -d '[:space:]' < "$VERSION_FILE")"
+BUILD_COMMIT="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || true)"
+if [ -z "$BUILD_COMMIT" ]; then
+  BUILD_COMMIT="unknown"
+fi
+LDFLAGS="-X github.com/744855705/agent-taskhub/core/internal/daemon.Version=${BUILD_VERSION} -X github.com/744855705/agent-taskhub/core/internal/daemon.Commit=${BUILD_COMMIT}"
+
 TARGETS=(
   "linux amd64 taskhub-linux-amd64"
   "windows amd64 taskhub-windows-amd64.exe"
@@ -89,7 +101,7 @@ HASH_FILES=(
 for target in "${TARGETS[@]}"; do
   read -r goos goarch filename <<< "$target"
   printf '==> 编译 %s/%s -> %s\n' "$goos" "$goarch" "$OUT_DIR/$filename"
-  (cd "$REPO_ROOT/core" && GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go build -trimpath -o "$OUT_DIR/$filename" ./cmd/taskhub)
+  (cd "$REPO_ROOT/core" && GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o "$OUT_DIR/$filename" ./cmd/taskhub)
 done
 
 for filename in "${HASH_FILES[@]}"; do

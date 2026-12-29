@@ -3,6 +3,9 @@ package daemon
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -100,5 +103,76 @@ func TestExpandHomeAndHomeDir(t *testing.T) {
 	t.Setenv("TASKHUB_URL", "http://127.0.0.1:7500/")
 	if got := BaseURL(); got != "http://127.0.0.1:7500" {
 		t.Fatalf("BaseURL should trim the trailing slash, got %s", got)
+	}
+}
+
+// TestVersionDrifted 覆盖版本漂移判定：空版本与同版本不漂移，不同版本漂移。
+func TestVersionDrifted(t *testing.T) {
+	if Version != "0.1.1" {
+		t.Fatalf("binary Version = %q, want 0.1.1", Version)
+	}
+	if Commit == "" {
+		t.Fatal("Commit must have a default value")
+	}
+	if VersionDrifted("") {
+		t.Fatal("empty running version must not be treated as drift")
+	}
+	if VersionDrifted(Version) {
+		t.Fatal("same version must not drift")
+	}
+	if !VersionDrifted("0.0.9") {
+		t.Fatal("different running version must be detected as drift")
+	}
+}
+
+// TestProbeHealthInfoParsesDetails 覆盖健康详情解析与不可达/非 200 降级。
+func TestProbeHealthInfoParsesDetails(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/health" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":         true,
+			"pid":        4321,
+			"uptime_sec": 17,
+			"version":    "0.1.1",
+			"commit":     "abc1234",
+			"addr":       "127.0.0.1:7420",
+		})
+	}))
+	defer server.Close()
+
+	info, ok := ProbeHealthInfo(context.Background(), server.URL)
+	if !ok || info == nil {
+		t.Fatal("ProbeHealthInfo should succeed for healthy server")
+	}
+	if info.PID != 4321 || info.UptimeSec != 17 || info.Version != "0.1.1" ||
+		info.Commit != "abc1234" || info.Addr != "127.0.0.1:7420" {
+		t.Fatalf("unexpected health info: %+v", info)
+	}
+	if !ProbeHealth(context.Background(), server.URL) {
+		t.Fatal("ProbeHealth should succeed for healthy server")
+	}
+	if _, ok := ProbeHealthInfo(context.Background(), "http://127.0.0.1:1"); ok {
+		t.Fatal("unreachable endpoint must not report healthy")
+	}
+}
+
+// TestProbeHealthInfoRejectsNotOK 覆盖 ok=false 或非 200 均视为不健康。
+func TestProbeHealthInfoRejectsNotOK(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "version": "0.1.1"})
+	}))
+	defer server.Close()
+	if _, ok := ProbeHealthInfo(context.Background(), server.URL); ok {
+		t.Fatal("ok=false payload must not be healthy")
+	}
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer bad.Close()
+	if _, ok := ProbeHealthInfo(context.Background(), bad.URL); ok {
+		t.Fatal("500 response must not be healthy")
 	}
 }
