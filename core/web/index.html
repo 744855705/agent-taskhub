@@ -11,6 +11,7 @@
   <script src="/modules/diff_viewer.js" defer></script>
   <script src="/modules/ops_panel.js" defer></script>
   <script src="/modules/metrics_panel.js" defer></script>
+  <script src="/modules/auth_nodes_panel.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -24,6 +25,9 @@
     </div>
     <div class="top-status">
       <span id="sse-status" class="status-pill status-wait">SSE 连接中…</span>
+      <span id="admin-auth-pill" class="status-pill status-wait">管理员未登录</span>
+      <button id="admin-login-btn" class="btn btn-ghost btn-sm" type="button">管理员登录</button>
+      <button id="admin-logout-btn" class="btn btn-ghost btn-sm hidden" type="button">退出管理员</button>
       <button id="global-refresh" class="btn btn-ghost" type="button">刷新当前页</button>
     </div>
   </header>
@@ -33,6 +37,7 @@
     <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="notify">单向推送与企业微信绑定</button>
     <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="disaster">容灾与系统诊断</button>
     <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="helper">Helper 助手</button>
+    <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="nodes">节点与授权</button>
   </nav>
 
   <main class="shell">
@@ -515,6 +520,45 @@
         <div id="helper-detail-body" class="helper-detail-body"></div>
       </section>
     </section>
+    <section id="tab-nodes" class="tab-panel" role="tabpanel" aria-label="节点与授权">
+      <section class="card full">
+        <div class="card-head">
+          <div>
+            <h3>接入节点与授权管理</h3>
+            <p class="muted">使用 Admin Key 登录后，可按状态 / 角色 / 在线筛选接入节点，一键授权、生成一次性 Pairing Code、轮换或吊销节点令牌</p>
+          </div>
+          <div class="filter-actions">
+            <span id="nodes-auth-state" class="muted">管理员未登录</span>
+            <button id="nodes-login-btn" class="btn btn-primary btn-sm" type="button">Admin Key 登录</button>
+          </div>
+        </div>
+        <div class="filter-row nodes-filter-row">
+          <span class="filter-label">状态</span>
+          <select id="nodes-filter-status" class="select-input" aria-label="按节点状态筛选">
+            <option value="">全部</option>
+            <option value="pending">未鉴权 pending</option>
+            <option value="authorized">已鉴权 authorized</option>
+            <option value="revoked">已吊销 revoked</option>
+          </select>
+          <span class="filter-label">角色</span>
+          <select id="nodes-filter-role" class="select-input" aria-label="按节点角色筛选">
+            <option value="">全部</option>
+            <option value="architect">架构师 architect</option>
+            <option value="executor">执行器 executor</option>
+          </select>
+          <span class="filter-label">在线</span>
+          <select id="nodes-filter-online" class="select-input" aria-label="按节点在线状态筛选">
+            <option value="">全部</option>
+            <option value="true">在线</option>
+            <option value="false">离线</option>
+          </select>
+          <input id="nodes-filter-q" class="search-input" type="search" placeholder="筛选 node_id / agent_id / 主机名…" aria-label="按节点标识搜索">
+          <button id="nodes-refresh-btn" class="btn btn-sm" type="button">刷新节点</button>
+        </div>
+        <div id="nodes-secret-area" class="notice ok auth-secret-box hidden"></div>
+        <div id="nodes-list" class="nodes-list"><p class="muted">管理员登录后加载接入节点列表。</p></div>
+      </section>
+    </section>
     <section id="page-group-detail" class="tab-panel detail-page" role="region" aria-label="任务组独立详情页">
       <div class="breadcrumb-bar">
         <div class="breadcrumb-trail">
@@ -572,6 +616,15 @@
 
       <section id="task-page-hero" class="card page-hero">加载中…</section>
       <section id="task-page-causality" class="card">加载中…</section>
+      <section id="task-page-git" class="card">
+        <div class="card-head">
+          <div>
+            <h3>Git 分支与合并操作</h3>
+            <p class="muted">展示目标 base_branch / base_commit、任务分支与预检状态；合并统一经合并任务派发给执行器智能体，合并状态与冲突文件来自任务事件时间线</p>
+          </div>
+        </div>
+        <div id="task-page-git-body" class="task-git-body"><p class="muted">加载中…</p></div>
+      </section>
       <section id="detail-overview" class="card">加载中…</section>
       <section id="task-page-diff" class="card">
         <div class="card-head">
@@ -629,6 +682,25 @@
     </section>
   </main>
 
+  <div id="admin-login-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="admin-login-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="admin-login-title">管理员登录（Admin Key）</h3>
+        <button id="admin-login-cancel" class="btn btn-ghost btn-sm" type="button">取消</button>
+      </div>
+      <p class="muted">使用在 TaskHub 主机执行 <code>taskhub auth init</code> 时设置的 Admin Key 登录；登录后签发 HttpOnly Admin Session 与 CSRF Token，用于节点授权与合并/删除任务分支操作。</p>
+      <form id="admin-login-form">
+        <div class="form-row">
+          <label for="admin-key-input">Admin Key</label>
+          <input id="admin-key-input" type="password" autocomplete="current-password" placeholder="输入 Admin Key">
+        </div>
+        <div id="admin-login-error" class="notice error hidden"></div>
+        <div class="form-actions">
+          <button id="admin-login-submit" class="btn btn-primary" type="submit">登录</button>
+        </div>
+      </form>
+    </div>
+  </div>
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 </body>
 </html>

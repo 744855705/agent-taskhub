@@ -9,7 +9,8 @@
     "verify_submitted", "rework_requested", "merge_started", "merge_reverted", "task_done",
     "task_escalated", "task_cancelled", "wake_session", "launch_session", "cancel_session",
     "task_added", "task_dispatched", "architect_message", "issue_recorded", "issue_updated",
-    "session_state_updated", "session_nudged", "session_stalled", "session_interrupted", "executor_question", "question_answered"
+    "session_state_updated", "session_nudged", "session_stalled", "session_interrupted", "executor_question", "question_answered",
+    "merge_task_created", "merge_task_dispatched", "merge_task_merged", "merge_task_conflict", "merge_task_failed", "task_branch_deleted"
   ];
   var STATUS_LABELS = {
     staged: "已登记", blocked: "阻塞", ready: "就绪", planning: "规划中",
@@ -257,7 +258,10 @@
       var info = payload && payload.error ? payload.error : {};
       var message = info.message || ("请求失败（状态码 " + response.status + "）");
       var code = info.code ? " [" + info.code + "]" : "";
-      throw new Error(message + code);
+      var httpError = new Error(message + code);
+      httpError.status = response.status;
+      httpError.code = info.code || "";
+      throw httpError;
     }
     if (raw && payload === null) {
       throw new Error("响应不是合法 JSON");
@@ -1932,6 +1936,7 @@
     byId("task-page-crumb").textContent = taskId;
     byId("task-page-hero").innerHTML = `<p class="muted">加载中…</p>`;
     byId("task-page-causality").innerHTML = `<p class="muted">加载中…</p>`;
+    if (byId("task-page-git-body")) { byId("task-page-git-body").innerHTML = `<p class="muted">加载中…</p>`; }
     byId("detail-overview").innerHTML = `<p class="muted">加载中…</p>`;
     byId("task-page-docs").innerHTML = `<p class="muted">加载中…</p>`;
     byId("detail-summary").innerHTML = `<p class="muted">加载中…</p>`;
@@ -1982,7 +1987,7 @@
   }
 
   function showMainView(viewName) {
-    var topTab = (viewName === "notify" || viewName === "disaster") ? viewName : "board";
+    var topTab = (viewName === "notify" || viewName === "disaster" || viewName === "nodes") ? viewName : "board";
     if (viewName === "helper") { topTab = "helper"; }
     document.querySelectorAll(".tab-btn").forEach(function (button) {
       var active = button.getAttribute("data-tab") === topTab;
@@ -1995,7 +2000,8 @@
       { id: "page-task-detail", key: "task-detail" },
       { id: "tab-notify", key: "notify" },
       { id: "tab-disaster", key: "disaster" },
-      { id: "tab-helper", key: "helper" }
+      { id: "tab-helper", key: "helper" },
+      { id: "tab-nodes", key: "nodes" }
     ].forEach(function (entry) {
       var panel = byId(entry.id);
       if (panel) { panel.classList.toggle("active", entry.key === viewName); }
@@ -2327,6 +2333,7 @@
       var tNotes = String(t.notes || "").trim();
       var deps = Array.isArray(t.depends_on) && t.depends_on.length ? t.depends_on.join(", ") : "无前置（波次起点）";
       var b = badges[t.task_id] || {};
+      var mergeInfo = deriveTaskMergeInfo(t, timeline);
       var held = !!t.manual_hold;
       var holdReason = String(t.manual_hold_reason || "").trim();
       var alerts = [];
@@ -2347,6 +2354,7 @@
             <span class="group-task-meta">
               <span>前置：${escapeHtml(deps)}</span>
               <span>目标执行器 <code>${escapeHtml(taskTargetExecutor(t, group))}</code></span>
+              <span>合并：<span class="merge-status-badge merge-status-${escapeHtml(mergeInfo.kind)}">${escapeHtml(mergeInfo.label)}</span></span>
               ${held && holdReason ? `<span>✋ ${escapeHtml(holdReason)}</span>` : ""}
               ${t.merge_commit ? `<span>合入：<code>${escapeHtml(t.merge_commit)}</code></span>` : ""}
               ${tNotes ? `<span>📝 ${escapeHtml(tNotes)}</span>` : ""}
@@ -2676,6 +2684,7 @@
       var hasDesign = !!(detail.design_doc && detail.design_doc.exists);
       state.taskDocTab = hasDesign ? "design" : "task_md";
     }
+    renderTaskGitSection(task, group, detail);
     renderTaskDocsHub(detail);
 
     byId("detail-summary").innerHTML = `
@@ -2710,6 +2719,260 @@
       } else {
         taskDiffBox.innerHTML = `<p class="muted">Diff 模块未加载。</p>`;
       }
+    }
+  }
+
+  // deriveTaskMergeInfo 从任务字段与事件时间线推导目标 base 分支、最新合并任务与冲突文件。
+  function deriveTaskMergeInfo(task, events) {
+    var info = {
+      label: "未推送",
+      kind: "idle",
+      mergeTaskId: "",
+      status: "",
+      mergeCommit: String(task.merge_commit || "").trim(),
+      targetBaseBranch: "",
+      sourceTaskBranch: String(task.branch_name || "").trim(),
+      conflictFiles: [],
+      error: "",
+      updatedAt: "",
+      branchDeleted: false,
+      active: false
+    };
+    var taskId = String(task.task_id || "");
+    var lastMergeEventSeq = 0;
+    var lastBranchEventSeq = 0;
+    var list = Array.isArray(events) ? events : [];
+    list.forEach(function (ev) {
+      if (!ev || !ev.event_type) { return; }
+      if (taskId && ev.task_id && String(ev.task_id) !== taskId) { return; }
+      var type = String(ev.event_type);
+      var payload = ev.payload && typeof ev.payload === "object" ? ev.payload : {};
+      var seq = Number(ev.seq) || 0;
+      if (type === "merge_task_created") {
+        info.mergeTaskId = String(payload.merge_task_id || info.mergeTaskId || "");
+        info.status = String(payload.status || "queued");
+        info.targetBaseBranch = String(payload.target_base_branch || info.targetBaseBranch || "");
+        info.sourceTaskBranch = String(payload.source_task_branch || info.sourceTaskBranch || "");
+        info.conflictFiles = [];
+        info.error = "";
+        info.updatedAt = String(ev.created_at || "");
+        lastMergeEventSeq = seq;
+      } else if (type === "merge_task_dispatched") {
+        if (payload.merge_task_id && info.mergeTaskId && String(payload.merge_task_id) !== info.mergeTaskId) { return; }
+        info.mergeTaskId = String(payload.merge_task_id || info.mergeTaskId || "");
+        info.status = String(payload.status || "dispatched");
+        info.updatedAt = String(ev.created_at || "");
+        lastMergeEventSeq = seq;
+      } else if (type === "merge_task_merged") {
+        info.mergeTaskId = String(payload.merge_task_id || info.mergeTaskId || "");
+        info.status = "merged";
+        info.mergeCommit = String(payload.merge_commit || info.mergeCommit || "");
+        info.conflictFiles = [];
+        info.error = "";
+        info.updatedAt = String(ev.created_at || "");
+        lastMergeEventSeq = seq;
+      } else if (type === "merge_task_conflict") {
+        info.mergeTaskId = String(payload.merge_task_id || info.mergeTaskId || "");
+        info.status = "conflict";
+        info.conflictFiles = Array.isArray(payload.conflict_files) ? payload.conflict_files.map(String) : [];
+        info.error = String(payload.error || payload.message || "");
+        info.updatedAt = String(ev.created_at || "");
+        lastMergeEventSeq = seq;
+      } else if (type === "merge_task_failed") {
+        info.mergeTaskId = String(payload.merge_task_id || info.mergeTaskId || "");
+        info.status = "failed";
+        info.error = String(payload.error || payload.message || "");
+        info.updatedAt = String(ev.created_at || "");
+        lastMergeEventSeq = seq;
+      } else if (type === "task_branch_deleted") {
+        info.branchDeleted = true;
+        lastBranchEventSeq = seq;
+      }
+    });
+    if (info.branchDeleted && lastMergeEventSeq > lastBranchEventSeq) {
+      info.branchDeleted = false;
+    }
+    if (!info.status && info.mergeCommit) { info.status = "merged"; }
+    var status = String(info.status || "");
+    var activeStatuses = { queued: true, dispatched: true, pushing: true, in_progress: true, merging: true };
+    var taskStatus = String(task.status || "");
+    if (info.branchDeleted) {
+      info.label = "已删分支";
+      info.kind = "deleted";
+    } else if (status === "conflict") {
+      info.label = "合并冲突";
+      info.kind = "conflict";
+    } else if (status === "merged" || info.mergeCommit) {
+      info.label = "已合并（分支留档）";
+      info.kind = "merged";
+    } else if (activeStatuses[status]) {
+      info.label = status === "queued" ? "合并排队中" : "合并执行中";
+      info.kind = "active";
+      info.active = true;
+    } else if (status === "failed") {
+      info.label = "合并失败";
+      info.kind = "failed";
+    } else if (taskStatus === "done") {
+      info.label = "待合并";
+      info.kind = "pending";
+    } else if (taskStatus === "pending_verify") {
+      info.label = "待合并";
+      info.kind = "pending";
+    } else if (taskStatus === "merging") {
+      info.label = "合并执行中";
+      info.kind = "active";
+      info.active = true;
+      if (!info.status) { info.status = "merging"; }
+    } else if (taskStatus === "escalated" && /preflight|预检|驳回/i.test(String(task.escalation_reason || ""))) {
+      info.label = "预检驳回";
+      info.kind = "rejected";
+    } else {
+      info.label = "未推送";
+      info.kind = "idle";
+    }
+    return info;
+  }
+
+  // deriveTaskPreflight 优先读取预检事件，否则按任务是否已建立基线推导预检状态。
+  function deriveTaskPreflight(task, events, baseCommit) {
+    var list = Array.isArray(events) ? events : [];
+    for (var i = list.length - 1; i >= 0; i--) {
+      var ev = list[i];
+      if (!ev || String(ev.event_type || "").indexOf("preflight") === -1) { continue; }
+      var payload = ev.payload && typeof ev.payload === "object" ? ev.payload : {};
+      var result = payload.preflight && typeof payload.preflight === "object" ? payload.preflight : payload;
+      if (result && typeof result.ok === "boolean") {
+        if (result.ok) { return { label: "预检通过", kind: "passed" }; }
+        var code = String(result.code || "");
+        var message = String(result.message || result.error || "");
+        return {
+          label: "预检驳回" + (code ? "（" + code + "）" : "") + (message ? "：" + message : ""),
+          kind: "rejected"
+        };
+      }
+    }
+    if (!String(baseCommit || "").trim() || String(baseCommit) === "—") {
+      return { label: "无法预检（缺少任务基线）", kind: "unknown" };
+    }
+    var status = String(task.status || "");
+    if (status === "staged" || status === "blocked" || status === "ready") {
+      return { label: "待预检（尚未开工）", kind: "pending" };
+    }
+    if (String(task.worktree_path || "").trim() || String(task.branch_name || "").trim() ||
+        String(task.effective_base_commit || "").trim()) {
+      return { label: "预检通过（已建立任务基线）", kind: "passed" };
+    }
+    return { label: "待预检", kind: "pending" };
+  }
+
+  function renderTaskGitSection(task, group, detail) {
+    var box = byId("task-page-git-body");
+    if (!box) { return; }
+    var events = detail && Array.isArray(detail.events) ? detail.events : [];
+    var info = deriveTaskMergeInfo(task, events);
+    var baseCommit = String(task.effective_base_commit || (group && group.base_commit) || "").trim() || "—";
+    var managedBaseBranch = group && group.group_id ? "refs/heads/taskhub/" + group.group_id + "/base" : "";
+    var baseBranch = String(info.targetBaseBranch || managedBaseBranch || (group && group.integration_branch) || "").trim() || "—";
+    var taskBranch = String(info.sourceTaskBranch || task.branch_name || "").trim() || "—";
+    var preflight = deriveTaskPreflight(task, events, baseCommit);
+    var taskStatus = String(task.status || "");
+    var canMerge = !info.branchDeleted && !info.active && taskStatus !== "staged" && taskStatus !== "blocked" && taskStatus !== "ready";
+    var canDelete = !info.branchDeleted && taskBranch !== "—";
+    var rawLabel = window.TaskHubModules && typeof window.TaskHubModules.mergeStatusLabel === "function"
+      ? window.TaskHubModules.mergeStatusLabel(info.status)
+      : "";
+    box.innerHTML = `
+      <div class="task-git-grid">
+        <div class="task-git-field"><span class="meta-label">目标 base_branch</span><span class="meta-value"><code>${escapeHtml(baseBranch)}</code></span></div>
+        <div class="task-git-field"><span class="meta-label">base_commit（开工基线）</span><span class="meta-value"><code>${escapeHtml(baseCommit)}</code></span></div>
+        <div class="task-git-field"><span class="meta-label">任务分支</span><span class="meta-value"><code>${escapeHtml(taskBranch)}</code></span></div>
+        <div class="task-git-field"><span class="meta-label">最新提交（Merge Commit）</span><span class="meta-value"><code>${escapeHtml(info.mergeCommit || "尚未合入")}</code></span></div>
+        <div class="task-git-field"><span class="meta-label">预检状态</span><span class="meta-value"><span class="merge-status-badge preflight-status-${escapeHtml(preflight.kind)}">${escapeHtml(preflight.label)}</span></span></div>
+        <div class="task-git-field"><span class="meta-label">合并状态</span><span class="meta-value"><span class="merge-status-badge merge-status-${escapeHtml(info.kind)}">${escapeHtml(info.label)}</span>${rawLabel && info.status && rawLabel !== info.label ? `<span class="muted">（记录状态：${escapeHtml(rawLabel)}）</span>` : ""}</span></div>
+      </div>
+      <div class="task-git-actions">
+        <button class="btn btn-primary btn-sm" type="button" data-task-git-merge="${escapeHtml(task.task_id)}"${canMerge ? "" : " disabled"}>合并到 base 分支</button>
+        <button class="btn btn-danger btn-sm" type="button" data-task-branch-delete="${escapeHtml(task.task_id)}"${canDelete ? "" : " disabled"}>删除任务分支</button>
+        <span class="muted">合并会创建合并任务并派发给执行器智能体；删除分支仅移除留档的任务分支 ref</span>
+      </div>
+      <div id="task-page-git-merge" class="merge-progress-container"></div>
+    `;
+    var mergeBox = byId("task-page-git-merge");
+    if (mergeBox && window.TaskHubModules && typeof window.TaskHubModules.renderMergeProgress === "function") {
+      window.TaskHubModules.renderMergeProgress(mergeBox, Object.assign({}, info, {
+        updatedAt: info.updatedAt ? formatTime(info.updatedAt) : ""
+      }));
+    }
+  }
+
+  async function mergeTaskToBase(taskId, button) {
+    var bundle = state.taskDetailBundle || {};
+    var task = bundle.task || state.tasks.find(function (item) { return item.task_id === taskId; });
+    if (!task) {
+      showToast("未找到任务 " + taskId, "error");
+      return;
+    }
+    var groupId = String(task.group_id || (bundle.group && bundle.group.group_id) || "").trim();
+    if (!groupId) {
+      showToast("任务缺少所属任务组，无法发起合并", "error");
+      return;
+    }
+    var authPanel = window.TaskHubModules && window.TaskHubModules.authNodesPanel;
+    if (!authPanel || typeof authPanel.adminRequest !== "function") {
+      showToast("节点与授权模块未加载，无法发起合并", "error");
+      return;
+    }
+    if (button) { button.disabled = true; }
+    try {
+      var result = await authPanel.adminRequest("/api/v1/groups/" + encodeURIComponent(groupId) + "/git/merge", {
+        method: "POST",
+        body: { task_id: taskId }
+      });
+      var mergeTaskId = result && result.merge_task_id ? result.merge_task_id : "";
+      showToast("合并任务已创建" + (mergeTaskId ? "：" + mergeTaskId : "") + "（" + ((result && result.status) || "queued") + "）", "ok");
+      await refreshDrawer(taskId, true);
+    } catch (err) {
+      if (!(err && (err.code === "login_required" || err.status === 401))) {
+        showToast("创建合并任务失败：" + (err && err.message ? err.message : "未知错误"), "error");
+      }
+    } finally {
+      if (button) { button.disabled = false; }
+    }
+  }
+
+  async function deleteTaskBranch(taskId, button) {
+    var bundle = state.taskDetailBundle || {};
+    var task = bundle.task || state.tasks.find(function (item) { return item.task_id === taskId; });
+    if (!task) {
+      showToast("未找到任务 " + taskId, "error");
+      return;
+    }
+    var groupId = String(task.group_id || (bundle.group && bundle.group.group_id) || "").trim();
+    if (!groupId) {
+      showToast("任务缺少所属任务组，无法删除分支", "error");
+      return;
+    }
+    var authPanel = window.TaskHubModules && window.TaskHubModules.authNodesPanel;
+    if (!authPanel || typeof authPanel.adminRequest !== "function") {
+      showToast("节点与授权模块未加载，无法删除任务分支", "error");
+      return;
+    }
+    if (!window.confirm("确认删除任务 " + taskId + " 的留档分支？\n该操作仅删除 TaskHub Managed Git 中的任务分支 ref，任务历史与合并提交保留，删除后不可恢复。")) {
+      return;
+    }
+    if (button) { button.disabled = true; }
+    try {
+      await authPanel.adminRequest("/api/v1/groups/" + encodeURIComponent(groupId) + "/git/branches/" + encodeURIComponent(taskId), {
+        method: "DELETE"
+      });
+      showToast("任务分支已删除（任务留档记录保留）", "ok");
+      await refreshDrawer(taskId, true);
+    } catch (err) {
+      if (!(err && (err.code === "login_required" || err.status === 401))) {
+        showToast("删除任务分支失败：" + (err && err.message ? err.message : "未知错误"), "error");
+      }
+    } finally {
+      if (button) { button.disabled = false; }
     }
   }
 
@@ -3702,6 +3965,11 @@
       }
     } else if (name === "helper") {
       void loadHelperTab();
+    } else if (name === "nodes") {
+      if (window.TaskHubModules && window.TaskHubModules.authNodesPanel &&
+          typeof window.TaskHubModules.authNodesPanel.onShow === "function") {
+        void window.TaskHubModules.authNodesPanel.onShow();
+      }
     } else {
       void loadBoard();
       void loadOverviewMetrics();
@@ -3714,7 +3982,7 @@
       activateTab("board", false);
       return;
     }
-    if (raw === "notify" || raw === "disaster" || raw === "helper") {
+    if (raw === "notify" || raw === "disaster" || raw === "helper" || raw === "nodes") {
       activateTab(raw, false);
       return;
     }
@@ -3764,6 +4032,11 @@
         void refreshDrawer(state.selectedTaskId, false);
       } else if (state.activeTab === "helper") {
         void loadHelperTab();
+      } else if (state.activeTab === "nodes") {
+        if (window.TaskHubModules && window.TaskHubModules.authNodesPanel &&
+            typeof window.TaskHubModules.authNodesPanel.onShow === "function") {
+          void window.TaskHubModules.authNodesPanel.onShow();
+        }
       } else if (state.activeTab === "board") {
         void loadOverviewMetrics();
       }
@@ -3992,6 +4265,16 @@
       if (jumpGroupBtn) {
         var targetGid = jumpGroupBtn.getAttribute("data-open-group-from-task");
         if (targetGid) { openGroupPage(targetGid, true); }
+        return;
+      }
+      var mergeBtn = event.target.closest("button[data-task-git-merge]");
+      if (mergeBtn) {
+        void mergeTaskToBase(mergeBtn.getAttribute("data-task-git-merge"), mergeBtn);
+        return;
+      }
+      var deleteBranchBtn = event.target.closest("button[data-task-branch-delete]");
+      if (deleteBranchBtn) {
+        void deleteTaskBranch(deleteBranchBtn.getAttribute("data-task-branch-delete"), deleteBranchBtn);
         return;
       }
       var quickReleaseBtn = event.target.closest("button[data-quick-release]");
@@ -4254,6 +4537,16 @@
         api: api,
         showToast: showToast,
         escapeHtml: escapeHtml
+      });
+    }
+    if (window.TaskHubModules && window.TaskHubModules.authNodesPanel &&
+        typeof window.TaskHubModules.authNodesPanel.init === "function") {
+      void window.TaskHubModules.authNodesPanel.init({
+        api: api,
+        showToast: showToast,
+        escapeHtml: escapeHtml,
+        copyText: copyText,
+        formatTime: formatTime
       });
     }
   }
