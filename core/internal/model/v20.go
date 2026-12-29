@@ -47,6 +47,9 @@ type ExecutorRecord struct {
 	Models       []ExecutorModelInfo  `json:"models"`
 	GitIdentity  *ExecutorGitIdentity `json:"git_identity,omitempty"`
 	Status       string               `json:"status"` // "online" | "offline"
+	AuthStatus   string               `json:"auth_status,omitempty"` // "authorized" | "pending" | "revoked"
+	NodeID       string               `json:"node_id,omitempty"`
+	Hostname     string               `json:"hostname,omitempty"`
 	ActiveTasks  int                  `json:"active_tasks"`
 	LastSeenAt   string               `json:"last_seen_at"`
 	CreatedAt    string               `json:"created_at"`

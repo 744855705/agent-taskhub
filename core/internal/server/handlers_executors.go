@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/744855705/agent-taskhub/core/internal/db"
 	"github.com/744855705/agent-taskhub/core/internal/model"
 )
 
@@ -81,6 +82,8 @@ func (s *Server) handleExecutorHeartbeat(w http.ResponseWriter, r *http.Request)
 }
 
 // handleListExecutors 列出执行器，支持 ?online=true 过滤。
+// 同时融合 agent_nodes 中 role=executor 的鉴权状态（含 pending/revoked 未授权执行器），
+// 供看板卡片直接展示「未授权」并提供一键授权；?online=true 仅返回已授权且在线的执行器。
 func (s *Server) handleListExecutors(w http.ResponseWriter, r *http.Request) {
 	onlineOnly := false
 	if raw := strings.TrimSpace(r.URL.Query().Get("online")); raw != "" {
@@ -98,6 +101,77 @@ func (s *Server) handleListExecutors(w http.ResponseWriter, r *http.Request) {
 	}
 	if records == nil {
 		records = []model.ExecutorRecord{}
+	}
+	nodes, nodeErr := s.store.ListAgentNodes(r.Context(), db.NodeFilter{Role: "executor"})
+	if nodeErr == nil && len(nodes) > 0 {
+		nodeByKey := make(map[string]db.AgentNode, len(nodes)*2)
+		for _, n := range nodes {
+			if id := strings.TrimSpace(n.AgentID); id != "" {
+				nodeByKey[id] = n
+			}
+			if id := strings.TrimSpace(n.NodeID); id != "" {
+				nodeByKey[id] = n
+			}
+		}
+		seenNode := make(map[string]bool, len(records))
+		filtered := make([]model.ExecutorRecord, 0, len(records)+len(nodes))
+		for _, rec := range records {
+			if n, ok := nodeByKey[rec.ExecutorID]; ok {
+				rec.NodeID = n.NodeID
+				rec.AuthStatus = n.Status
+				if rec.Hostname == "" {
+					rec.Hostname = n.Hostname
+				}
+				seenNode[n.NodeID] = true
+			} else if rec.AuthStatus == "" {
+				rec.AuthStatus = "authorized"
+			}
+			if onlineOnly && rec.AuthStatus != "authorized" {
+				continue
+			}
+			filtered = append(filtered, rec)
+		}
+		if !onlineOnly {
+			for _, n := range nodes {
+				if seenNode[n.NodeID] {
+					continue
+				}
+				execID := strings.TrimSpace(n.AgentID)
+				if execID == "" {
+					execID = n.NodeID
+				}
+				display := strings.TrimSpace(n.HostApp)
+				if display == "" {
+					display = execID
+				}
+				if h := strings.TrimSpace(n.Hostname); h != "" {
+					display = display + " (" + h + ")"
+				}
+				st := model.ExecutorStatusOffline
+				if n.Online {
+					st = model.ExecutorStatusOnline
+				}
+				filtered = append(filtered, model.ExecutorRecord{
+					ExecutorID:  execID,
+					DisplayName: display,
+					Kind:        n.HostApp,
+					Status:      st,
+					AuthStatus:  n.Status,
+					NodeID:      n.NodeID,
+					Hostname:    n.Hostname,
+					LastSeenAt:  n.LastSeenAt,
+					CreatedAt:   n.CreatedAt,
+					UpdatedAt:   n.LastSeenAt,
+				})
+			}
+		}
+		records = filtered
+	} else {
+		for i := range records {
+			if records[i].AuthStatus == "" {
+				records[i].AuthStatus = "authorized"
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "executors": records})
 }

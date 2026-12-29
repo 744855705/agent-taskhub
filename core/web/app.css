@@ -540,7 +540,9 @@ tr:last-child td { border-bottom: none; }
 .executor-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 0.65rem; }
 .executor-card { display: flex; flex-direction: column; gap: 0.45rem; padding: 0.65rem 0.75rem; border: 1px solid var(--line); border-radius: 10px; background: rgba(11, 14, 20, 0.42); }
 .executor-card.executor-online { border-color: rgba(61, 220, 151, 0.45); }
+.executor-card.executor-unauthorized { border-color: rgba(245, 185, 66, 0.62); background: rgba(245, 185, 66, 0.06); }
 .executor-card.executor-offline { border-color: rgba(147, 160, 180, 0.28); opacity: 0.86; }
+.executor-card-actions { display: flex; justify-content: flex-end; gap: 0.4rem; margin-top: 0.2rem; padding-top: 0.45rem; border-top: 1px dashed var(--line); }
 .executor-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.5rem; }
 .executor-name { display: flex; flex-direction: column; gap: 0.15rem; min-width: 0; }
 .executor-name strong { font-size: 0.9rem; word-break: break-word; }
@@ -548,6 +550,7 @@ tr:last-child td { border-bottom: none; }
 .executor-profile-badge { align-self: flex-start; display: inline-flex; align-items: center; padding: 0.06rem 0.42rem; border: 1px solid rgba(116, 160, 255, 0.45); border-radius: 999px; color: #9db8ff; background: var(--accent-bg); font-size: 0.7rem; line-height: 1.35; word-break: break-all; }
 .executor-status-badge { display: inline-flex; align-items: center; padding: 0.12rem 0.45rem; border-radius: 999px; font-size: 0.72rem; border: 1px solid var(--line); white-space: nowrap; }
 .executor-status-badge.is-online { color: #8ff0c6; border-color: rgba(61, 220, 151, 0.45); background: var(--ok-bg); }
+.executor-status-badge.is-unauthorized { color: #ffd479; border-color: rgba(245, 185, 66, 0.55); background: rgba(245, 185, 66, 0.14); }
 .executor-status-badge.is-offline { color: var(--muted); background: rgba(147, 160, 180, 0.08); }
 .executor-meta { display: flex; flex-wrap: wrap; gap: 0.25rem 0.7rem; color: var(--muted); font-size: 0.75rem; }
 .executor-meta code { color: #c3d2ea; }

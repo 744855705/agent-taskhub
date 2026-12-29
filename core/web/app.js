@@ -795,36 +795,53 @@
     }).join("");
   }
 
+  function isExecutorUnauthorized(record) {
+    var authStatus = String((record && record.auth_status) || "").trim().toLowerCase();
+    return authStatus === "pending" || authStatus === "revoked";
+  }
+
   function renderExecutorStrip() {
     var box = byId("executor-strip");
     if (!box) { return; }
     var list = Array.isArray(state.executors) ? state.executors : [];
-    var onlineList = list.filter(function (record) { return String(record && record.status || "") === "online"; });
-    var offlineList = list.filter(function (record) { return String(record && record.status || "") !== "online"; });
-    var statusTab = state.executorStatusTab === "offline" ? "offline" : "online";
-    var visibleList = statusTab === "offline" ? offlineList : onlineList;
+    var unauthorizedList = list.filter(function (record) { return isExecutorUnauthorized(record); });
+    var onlineList = list.filter(function (record) { return !isExecutorUnauthorized(record) && String(record && record.status || "") === "online"; });
+    var offlineList = list.filter(function (record) { return !isExecutorUnauthorized(record) && String(record && record.status || "") !== "online"; });
+    var statusTab = state.executorStatusTab === "offline"
+      ? "offline"
+      : (state.executorStatusTab === "unauthorized" ? "unauthorized" : "online");
+    var visibleList = statusTab === "offline"
+      ? offlineList
+      : (statusTab === "unauthorized" ? unauthorizedList : onlineList);
     var headHtml = `<div class="executor-strip-head">
       <div>
         <div class="executor-title-row">
           <h3>🛰️ 执行器在线状态</h3>
-          <div class="executor-status-tabs" role="tablist" aria-label="执行器在线与离线切换">
+          <div class="executor-status-tabs" role="tablist" aria-label="执行器在线、未授权与离线切换">
             <button type="button" class="executor-status-tab${statusTab === "online" ? " active" : ""}" role="tab" aria-selected="${statusTab === "online" ? "true" : "false"}" data-executor-status-tab="online">🟢 在线 <span class="executor-tab-count">${escapeHtml(onlineList.length)}</span></button>
+            <button type="button" class="executor-status-tab${statusTab === "unauthorized" ? " active" : ""}" role="tab" aria-selected="${statusTab === "unauthorized" ? "true" : "false"}" data-executor-status-tab="unauthorized">🔒 未授权 <span class="executor-tab-count">${escapeHtml(unauthorizedList.length)}</span></button>
             <button type="button" class="executor-status-tab${statusTab === "offline" ? " active" : ""}" role="tab" aria-selected="${statusTab === "offline" ? "true" : "false"}" data-executor-status-tab="offline">⚪ 离线 <span class="executor-tab-count">${escapeHtml(offlineList.length)}</span></button>
           </div>
         </div>
-        <p class="muted">GET /api/v1/executors · 已注册执行器、能力标签与当前负载（随看板与实时事件自动刷新）</p>
+        <p class="muted">GET /api/v1/executors · 已注册执行器、鉴权状态、能力标签与当前负载（未授权卡片可直接一键授权）</p>
       </div>
       <button class="btn btn-ghost btn-sm" type="button" data-executor-refresh="1">刷新执行器</button>
     </div>`;
     var errorHtml = state.executorsError ? `<div class="notice error" role="alert">${escapeHtml(state.executorsError)}</div>` : "";
+    var emptyText = statusTab === "offline"
+      ? "暂无离线执行器。"
+      : (statusTab === "unauthorized" ? "暂无未授权执行器。" : "暂无在线执行器。");
     var bodyHtml = !list.length
-      ? `<div class="empty executor-empty">暂无已注册执行器。执行器完成注册或心跳后，会在这里展示在线状态、能力标签与当前负载。</div>`
+      ? `<div class="empty executor-empty">暂无已注册执行器。执行器完成注册或心跳后，会在这里展示在线状态、鉴权状态、能力标签与当前负载。</div>`
       : (!visibleList.length
-        ? `<div class="empty executor-empty">${statusTab === "offline" ? "暂无离线执行器。" : "暂无在线执行器。"}</div>`
+        ? `<div class="empty executor-empty">${emptyText}</div>`
         : `<div class="executor-grid">` + visibleList.map(function (record) {
           var executorId = String(record.executor_id || "").trim();
+          var nodeId = String(record.node_id || executorId).trim();
           var displayName = String(record.display_name || "").trim() || executorId || "未命名执行器";
           var profile = String(record.profile || "").trim();
+          var authStatus = String(record.auth_status || "authorized").trim().toLowerCase();
+          var unauthorized = isExecutorUnauthorized(record);
           var online = String(record.status || "") === "online";
           var activeTasks = Number(record.active_tasks) || 0;
           var models = Array.isArray(record.models) ? record.models : [];
@@ -834,15 +851,25 @@
                 var effs = Array.isArray(m.reasoning_efforts) && m.reasoning_efforts.length ? " (" + m.reasoning_efforts.join("/") + ")" : "";
                 return `<span class="cap-tag">${escapeHtml(label + effs)}</span>`;
               }).join("") + (models.length > 4 ? `<span class="cap-tag">+${models.length - 4} 更多</span>` : "")
-            : `<span class="muted">暂无上报模型</span>`;
-          return `<article class="executor-card ${online ? "executor-online" : "executor-offline"}" data-executor-id="${escapeHtml(executorId)}">
+            : `<span class="muted">${unauthorized ? "授权后上报可用模型" : "暂无上报模型"}</span>`;
+          var cardClass = unauthorized ? "executor-unauthorized" : (online ? "executor-online" : "executor-offline");
+          var badgeClass = unauthorized ? "is-unauthorized" : (online ? "is-online" : "is-offline");
+          var badgeLabel = authStatus === "revoked"
+            ? "🚫 已吊销"
+            : (unauthorized ? "🔒 未授权" : (online ? "🟢 在线" : "⚪ 离线"));
+          var approveActions = unauthorized && nodeId
+            ? `<div class="executor-card-actions">
+                <button type="button" class="btn btn-primary btn-sm" data-executor-approve-node="${escapeHtml(nodeId)}" data-executor-name="${escapeHtml(displayName)}">${authStatus === "revoked" ? "重新授权" : "一键授权"}</button>
+              </div>`
+            : "";
+          return `<article class="executor-card ${cardClass}" data-executor-id="${escapeHtml(executorId)}" data-auth-status="${escapeHtml(authStatus)}">
             <div class="executor-head">
               <div class="executor-name">
                 <strong>${escapeHtml(displayName)}</strong>
                 <code>${escapeHtml(executorId || "—")}</code>
                 ${profile ? `<span class="executor-profile-badge" data-executor-profile="${escapeHtml(profile)}">profile: ${escapeHtml(profile)}</span>` : ""}
               </div>
-              <span class="executor-status-badge ${online ? "is-online" : "is-offline"}">${online ? "🟢 在线" : "⚪ 离线"}</span>
+              <span class="executor-status-badge ${badgeClass}">${badgeLabel}</span>
             </div>
             <div class="executor-meta">
               <span>运行中 <strong>${escapeHtml(activeTasks)}</strong></span>
@@ -854,9 +881,49 @@
             </div>
             <div class="executor-caps">${capabilityBadges(record.capabilities)}</div>
             <div class="executor-caps" title="可用模型与推理强度">${modelsSummary}</div>
+            ${approveActions}
           </article>`;
         }).join("") + `</div>`);
     box.innerHTML = headHtml + errorHtml + bodyHtml;
+  }
+
+  async function approveExecutorFromCard(nodeId, displayName, button) {
+    if (!nodeId) { return; }
+    var panel = window.TaskHubModules && window.TaskHubModules.authNodesPanel;
+    if (panel && typeof panel.isAuthenticated === "function" && !panel.isAuthenticated()) {
+      if (typeof panel.openLogin === "function") {
+        panel.openLogin("请先使用 Admin Key 登录管理员后再授权执行器");
+      }
+      return;
+    }
+    var oldText = button ? button.textContent : "";
+    if (button) {
+      button.disabled = true;
+      button.textContent = "授权中…";
+    }
+    try {
+      var requestFn = (panel && typeof panel.adminRequest === "function") ? panel.adminRequest : api;
+      await requestFn("/api/v1/auth/nodes/" + encodeURIComponent(nodeId) + "/approve", {
+        method: "POST",
+        body: {}
+      });
+      showToast("已授权执行器 " + (displayName || nodeId), "ok");
+      await loadBoard();
+      if (panel && typeof panel.reload === "function") {
+        void panel.reload();
+      }
+    } catch (err) {
+      if (err && err.status === 401 && panel && typeof panel.openLogin === "function") {
+        panel.openLogin("管理员会话已失效，请重新登录");
+      } else {
+        showToast("授权失败：" + (err && err.message ? err.message : String(err)), "error");
+      }
+    } finally {
+      if (button) {
+        button.disabled = false;
+        button.textContent = oldText || "一键授权";
+      }
+    }
   }
 
   // ===== v2.2 Helper 助手页签：路由配置、运行历史与全量留痕复核 =====
@@ -4224,8 +4291,18 @@
     byId("executor-strip").addEventListener("click", function (event) {
       var tabBtn = event.target.closest("button[data-executor-status-tab]");
       if (tabBtn) {
-        state.executorStatusTab = tabBtn.getAttribute("data-executor-status-tab") === "offline" ? "offline" : "online";
+        var nextTab = tabBtn.getAttribute("data-executor-status-tab");
+        state.executorStatusTab = nextTab === "offline"
+          ? "offline"
+          : (nextTab === "unauthorized" ? "unauthorized" : "online");
         renderExecutorStrip();
+        return;
+      }
+      var approveBtn = event.target.closest("button[data-executor-approve-node]");
+      if (approveBtn) {
+        var nodeId = approveBtn.getAttribute("data-executor-approve-node") || "";
+        var displayName = approveBtn.getAttribute("data-executor-name") || nodeId;
+        void approveExecutorFromCard(nodeId, displayName, approveBtn);
         return;
       }
       var btn = event.target.closest("button[data-executor-refresh]");
