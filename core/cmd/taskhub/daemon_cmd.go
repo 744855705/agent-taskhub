@@ -116,7 +116,7 @@ func cmdUp(args []string) int {
 	if infoErr != nil {
 		info = daemon.Info{Addr: e.addr, URL: e.baseURL, Version: daemon.Version}
 	}
-	return printJSON(map[string]any{
+	payload := map[string]any{
 		"ok":      true,
 		"url":     e.baseURL,
 		"addr":    e.addr,
@@ -125,7 +125,12 @@ func cmdUp(args []string) int {
 		"version": daemon.Version,
 		"started": !alreadyRunning,
 		"daemon":  info,
-	})
+	}
+	if healthInfo, ok := daemon.ProbeHealthInfo(ctx, e.baseURL); ok && daemon.VersionDrifted(healthInfo.Version) {
+		payload["version_drift"] = true
+		payload["drift_hint"] = driftHint(healthInfo.Version)
+	}
+	return printJSON(payload)
 }
 
 // cmdDown 按 daemon.json 记录的 PID 停止守护进程。
@@ -162,7 +167,7 @@ func cmdStatus(args []string) int {
 	}
 	ctx, cancel := withTimeout()
 	defer cancel()
-	healthy := daemon.ProbeHealth(ctx, e.baseURL)
+	healthInfo, healthy := daemon.ProbeHealthInfo(ctx, e.baseURL)
 	payload := map[string]any{
 		"ok":      true,
 		"running": healthy,
@@ -183,8 +188,46 @@ func cmdStatus(args []string) int {
 				payload["health"] = health
 			}
 		}
+		if daemon.VersionDrifted(healthInfo.Version) {
+			payload["version_drift"] = true
+			payload["drift_hint"] = driftHint(healthInfo.Version)
+		}
 	}
 	return printJSON(payload)
+}
+
+// driftHint 生成版本漂移的统一修复提示。
+func driftHint(runningVersion string) string {
+	return fmt.Sprintf("daemon version %s differs from CLI %s; run 'taskhub restart'", runningVersion, daemon.Version)
+}
+
+// cmdRestart 平滑重启守护进程：切换到当前二进制版本并返回新进程信息。
+func cmdRestart(args []string) int {
+	fs := newCommand("restart")
+	if _, err := parseArgs(fs, args); err != nil {
+		return fail(err)
+	}
+	e, err := loadEnv()
+	if err != nil {
+		return fail(err)
+	}
+	ctx, cancel := withTimeout()
+	defer cancel()
+	previousVersion, info, err := daemon.RestartDaemon(ctx, e.home, e.addr)
+	if err != nil {
+		return fail(err)
+	}
+	url := strings.TrimSpace(info.URL)
+	if url == "" {
+		url = e.baseURL
+	}
+	return printJSON(map[string]any{
+		"ok":               true,
+		"previous_version": previousVersion,
+		"version":          info.Version,
+		"pid":              info.PID,
+		"url":              url,
+	})
 }
 
 // cmdUI 确保守护进程在跑并打印看板 URL（--open 时尝试打开浏览器）。

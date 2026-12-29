@@ -74,6 +74,29 @@ func (s *Server) worktreeDir(repoPath, taskID string) string {
 	return filepath.Join(repoPath, ".worktrees", taskID)
 }
 
+// resolveIsolationMode 解析组级隔离模式：显式请求 > 仓库 .taskhub.yml > worktree 默认。
+func resolveIsolationMode(repoPath, requested string) string {
+	if mode := strings.TrimSpace(requested); mode != "" {
+		return mode
+	}
+	if strings.TrimSpace(repoPath) != "" {
+		if cfg, err := gitwt.LoadRepoConfig(repoPath); err == nil && cfg != nil {
+			if mode := strings.TrimSpace(cfg.IsolationMode); mode != "" {
+				return mode
+			}
+		}
+	}
+	return model.IsolationWorktree
+}
+
+// groupIsolationMode 返回任务组实际生效的隔离模式（组字段优先，其次仓库配置）。
+func (s *Server) groupIsolationMode(group *model.Group) string {
+	if group == nil {
+		return model.IsolationWorktree
+	}
+	return resolveIsolationMode(group.RepoPath, group.IsolationMode)
+}
+
 // ensureTaskWorktree 确保任务 worktree 存在并已登记，返回最新任务快照。
 //
 // 幂等：磁盘上已有合法 worktree 时直接复用，绝不重复建树或覆盖执行器成果。
@@ -82,14 +105,24 @@ func (s *Server) ensureTaskWorktree(ctx context.Context, taskID string) (*model.
 	if err != nil {
 		return nil, err
 	}
+	group, err := s.engine.GetGroup(ctx, task.GroupID)
+	if err != nil {
+		return nil, err
+	}
+	// isolation_mode=none：不做 Git 隔离，直接以主仓目录作为工作目录。
+	if s.groupIsolationMode(group) == model.IsolationNone {
+		if task.WorktreePath != group.RepoPath || strings.TrimSpace(task.WorktreePath) == "" {
+			if err := s.engine.SetTaskWorktreeWithBase(ctx, task.TaskID, task.BranchName, group.RepoPath, strings.TrimSpace(group.BaseCommit)); err != nil {
+				return nil, err
+			}
+			s.publishNewEvents(ctx)
+		}
+		return s.engine.GetTask(ctx, taskID)
+	}
 	if task.WorktreePath != "" {
 		if info, statErr := os.Stat(task.WorktreePath); statErr == nil && info.IsDir() {
 			return task, nil
 		}
-	}
-	group, err := s.engine.GetGroup(ctx, task.GroupID)
-	if err != nil {
-		return nil, err
 	}
 	wtPath := s.worktreeDir(group.RepoPath, task.TaskID)
 	branch := s.taskBranch(group, task.TaskID)
@@ -117,6 +150,21 @@ func (s *Server) ensureDispatchedWorktree(ctx context.Context, group *model.Grou
 	task, err := s.engine.GetTask(ctx, taskID)
 	if err != nil {
 		return nil, "", err
+	}
+	// isolation_mode=none：跳过集成枝与 worktree 创建，直接登记主仓目录为基线。
+	if s.groupIsolationMode(group) == model.IsolationNone {
+		base := strings.TrimSpace(group.BaseCommit)
+		if task.WorktreePath != group.RepoPath || strings.TrimSpace(task.WorktreePath) == "" {
+			if err := s.engine.SetTaskWorktreeWithBase(ctx, taskID, task.BranchName, group.RepoPath, base); err != nil {
+				return nil, "", err
+			}
+		}
+		dispatched, _, err := s.engine.MarkTaskDispatched(ctx, taskID, base)
+		if err != nil {
+			return nil, "", err
+		}
+		s.publishNewEvents(ctx)
+		return dispatched, base, nil
 	}
 	headSHA, err := s.git.EnsureIntegrationBranch(ctx, group.RepoPath, group.IntegrationBranch, group.BaseCommit)
 	if err != nil {
@@ -179,22 +227,22 @@ func repoTaskFilePath(group *model.Group, task *model.Task, name string) string 
 // 「从哪一版开工」以及主仓里那份唯一的 TASK.md / delivery_report.md 真值文件。
 func (s *Server) launchPayload(group *model.Group, task *model.Task) ([]byte, error) {
 	return json.Marshal(map[string]any{
-		"task_id":               task.TaskID,
-		"group_id":              task.GroupID,
-		"title":                 firstNonEmpty(task.Title, task.TaskID),
-		"repo_path":             group.RepoPath,
-		"worktree_path":         task.WorktreePath,
-		"branch_name":           task.BranchName,
+		"task_id":                 task.TaskID,
+		"group_id":                task.GroupID,
+		"title":                   firstNonEmpty(task.Title, task.TaskID),
+		"repo_path":               group.RepoPath,
+		"worktree_path":           task.WorktreePath,
+		"branch_name":             task.BranchName,
 		"owner_architect":         group.OwnerArchitect,
 		"target_executor":         task.TargetExecutor,
 		"target_model":            task.TargetModel,
 		"target_model_provider":   task.TargetModelProvider,
 		"target_reasoning_effort": task.TargetReasoningEffort,
 		"seq":                     task.LastSeq,
-		"effective_base_commit": effectiveBaseCommit(group, task),
-		"task_md_path":          repoTaskFilePath(group, task, taskFileName),
-		"delivery_report_path":  repoTaskFilePath(group, task, deliveryReportFileName),
-		"prompt":                s.launchPrompt(task, group),
+		"effective_base_commit":   effectiveBaseCommit(group, task),
+		"task_md_path":            repoTaskFilePath(group, task, taskFileName),
+		"delivery_report_path":    repoTaskFilePath(group, task, deliveryReportFileName),
+		"prompt":                  s.launchPrompt(task, group),
 	})
 }
 

@@ -168,6 +168,9 @@ func (e *env) ensureServer(ctx context.Context) error {
 
 // printJSON 输出缩进 JSON（成功路径的唯一 stdout 内容）。
 func printJSON(value any) int {
+	if format := effectiveFormat(); format != "json" {
+		return printFormatted(value, format)
+	}
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetIndent("", "  ")
 	if err := encoder.Encode(value); err != nil {

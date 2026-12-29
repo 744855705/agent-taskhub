@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/744855705/agent-taskhub/core/internal/daemon"
+	"github.com/744855705/agent-taskhub/core/internal/gitwt"
 	"github.com/744855705/agent-taskhub/core/internal/model"
 	"github.com/744855705/agent-taskhub/core/web"
 )
@@ -171,6 +173,11 @@ func (s *Server) handleTaskDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	effBase := effectiveBaseCommit(group, task)
 	gitDiff := collectTaskGitDiff(ctx, group.RepoPath, task.WorktreePath, effBase, task.MergeCommit)
+	usage := model.TaskUsage{
+		InputTokens:       task.InputTokens,
+		OutputTokens:      task.OutputTokens,
+		CachedInputTokens: task.CachedInputTokens,
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                    true,
 		"task_id":               task.TaskID,
@@ -193,7 +200,22 @@ func (s *Server) handleTaskDetail(w http.ResponseWriter, r *http.Request) {
 		"questions":             questions,
 		"effective_base_commit": effBase,
 		"merge_commit":          task.MergeCommit,
+		"scope_check":           parseTaskScopeCheck(task.ScopeCheckJSON),
+		"usage":                 usage,
 	})
+}
+
+// parseTaskScopeCheck 把任务持久化的 Scope 校验 JSON 解析成对象；空值或脏值返回 nil。
+func parseTaskScopeCheck(raw string) any {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	var report gitwt.ScopeCheckReport
+	if err := json.Unmarshal([]byte(trimmed), &report); err != nil {
+		return nil
+	}
+	return report
 }
 
 // detailOverview 是任务组与子任务详情页顶部的核心要素（目的/目标/影响面/拍板与边界）。
@@ -224,20 +246,20 @@ type taskBadgeInfo struct {
 
 // groupDetailStats 汇总任务组的整体推进进度与风险统计。
 type groupDetailStats struct {
-	TotalTasks     int `json:"total_tasks"`
-	DoneTasks      int `json:"done_tasks"`
-	RunningTasks   int `json:"running_tasks"`
-	PendingTasks   int `json:"pending_tasks"`
-	EscalatedTasks int `json:"escalated_tasks"`
-	BlockedTasks   int `json:"blocked_tasks"`
-	ReadyTasks     int `json:"ready_tasks"`
+	TotalTasks      int `json:"total_tasks"`
+	DoneTasks       int `json:"done_tasks"`
+	RunningTasks    int `json:"running_tasks"`
+	PendingTasks    int `json:"pending_tasks"`
+	EscalatedTasks  int `json:"escalated_tasks"`
+	BlockedTasks    int `json:"blocked_tasks"`
+	ReadyTasks      int `json:"ready_tasks"`
 	StagedTasks     int `json:"staged_tasks"`
 	ManualHeldTasks int `json:"manual_held_tasks"`
 	TotalRejects    int `json:"total_rejects"`
-	TotalReworks   int `json:"total_reworks"`
-	TotalNudges    int `json:"total_nudges"`
-	OpenIssues     int `json:"open_issues"`
-	OpenQuestions  int `json:"open_questions"`
+	TotalReworks    int `json:"total_reworks"`
+	TotalNudges     int `json:"total_nudges"`
+	OpenIssues      int `json:"open_issues"`
+	OpenQuestions   int `json:"open_questions"`
 }
 
 // resolveTaskRelations 提取当前任务的前置依赖（前因）与依赖本任务的下游节点（后果）。
@@ -365,6 +387,11 @@ func (s *Server) handleGroupDetail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	gitSummary := collectGroupGitSummary(ctx, group.RepoPath, group.BaseCommit, group.IntegrationBranch)
+	metrics, err := s.engine.ComputeGroupMetrics(ctx, groupID)
+	if err != nil {
+		s.writeErr(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"group":       group,
@@ -376,6 +403,7 @@ func (s *Server) handleGroupDetail(w http.ResponseWriter, r *http.Request) {
 		"overview":    overview,
 		"git_summary": gitSummary,
 		"timeline":    timeline,
+		"metrics":     metrics,
 	})
 }
 

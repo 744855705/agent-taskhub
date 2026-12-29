@@ -18,6 +18,8 @@ type sessionStateRequest struct {
 	PendingInput         string `json:"pending_input"`
 	LastAssistantExcerpt string `json:"last_assistant_excerpt"`
 	LastError            string `json:"last_error"`
+	// Usage 是 v2.3 新增的可选 Token 用量上报；存在有效值时以 set 模式落库。
+	Usage *model.TaskUsage `json:"usage,omitempty"`
 }
 
 // handlePostSessionState 接收桥接上报的托管会话运行态并广播 session_state_updated。
@@ -34,11 +36,23 @@ func (s *Server) handlePostSessionState(w http.ResponseWriter, r *http.Request) 
 			"runtime_status must be one of unknown, running, idle, waiting_question, error, disconnected")
 		return
 	}
+	if req.Usage != nil {
+		if req.Usage.InputTokens < 0 || req.Usage.OutputTokens < 0 || req.Usage.CachedInputTokens < 0 {
+			writeError(w, http.StatusBadRequest, "bad_request", "usage token counts must be non-negative")
+			return
+		}
+	}
 	state, err := s.engine.UpdateRuntimeState(ctx, taskID, req.SessionID, status,
 		req.PendingInput, req.LastAssistantExcerpt, req.LastError)
 	if err != nil {
 		s.writeErr(w, err)
 		return
+	}
+	if req.Usage != nil && (req.Usage.InputTokens > 0 || req.Usage.OutputTokens > 0 || req.Usage.CachedInputTokens > 0) {
+		if _, usageErr := s.engine.RecordTaskUsage(ctx, taskID, *req.Usage, "set"); usageErr != nil {
+			s.writeErr(w, usageErr)
+			return
+		}
 	}
 	s.publishNewEvents(ctx)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": state})

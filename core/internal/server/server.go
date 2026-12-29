@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/744855705/agent-taskhub/core/internal/config"
 	"github.com/744855705/agent-taskhub/core/internal/daemon"
 	"github.com/744855705/agent-taskhub/core/internal/dag"
 	"github.com/744855705/agent-taskhub/core/internal/db"
@@ -89,6 +90,11 @@ type Server struct {
 	watchdogCfg    watchdogConfig
 	watchdogCancel context.CancelFunc
 	watchdogDone   chan struct{}
+	watchdogMu     sync.Mutex
+
+	// v2.3 统一配置快照与看门狗热更新锁；cfg 与 watchdogCfg 同由 cfgMu 保护。
+	cfgMu sync.RWMutex
+	cfg   config.Config
 }
 
 // New 打开数据库并组装服务；homeDir 下同时落 taskhub.db 与 notifiers.json。
@@ -108,8 +114,13 @@ func New(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("server: resolve home dir %q: %w", opts.HomeDir, err)
 	}
+	opts.HomeDir = home
 	if err := os.MkdirAll(home, homeDirMode); err != nil {
 		return nil, fmt.Errorf("server: create home dir %q: %w", home, err)
+	}
+	cfg, err := config.Load(home)
+	if err != nil {
+		return nil, err
 	}
 	store, err := db.Open(filepath.Join(home, dbFileName))
 	if err != nil {
@@ -143,16 +154,20 @@ func New(opts Options) (*Server, error) {
 		logger:   logger,
 		started:  time.Now(),
 		uiSecret: uiSecret,
+		cfg:      cfg,
 	}
 	s.authorizer = StrictOwnerAuthorizer{}
 	s.executors = newSQLiteExecutorRegistry(store)
 	s.launcher = newDefaultLauncherRouter(s.hub, s.executors)
 	helperBroker, err := helper.NewBroker(helper.Options{
-		Store:      store,
-		Executors:  s.executors,
-		Dispatcher: &launcherHelperDispatcher{router: s.launcher},
-		Snapshots:  helper.NewGitSnapshotter(),
-		Artifacts:  helper.NewArtifactWriter(),
+		Store:                 store,
+		Executors:             s.executors,
+		Dispatcher:            &launcherHelperDispatcher{router: s.launcher},
+		Snapshots:             helper.NewGitSnapshotter(),
+		Artifacts:             helper.NewArtifactWriter(),
+		MaxConcurrent:         cfg.Helper.MaxConcurrency,
+		ArtifactRetentionDays: cfg.Helper.ArtifactRetentionDays,
+		ArtifactMaxKeep:       cfg.Helper.ArtifactMaxKeep,
 	})
 	if err != nil {
 		_ = s.Close()
@@ -195,12 +210,14 @@ func (s *Server) Notifier() *notify.Engine { return s.notifier }
 func (s *Server) Close() error {
 	var err error
 	s.closeOnce.Do(func() {
+		s.watchdogMu.Lock()
 		if s.watchdogCancel != nil {
 			s.watchdogCancel()
 		}
 		if s.watchdogDone != nil {
 			<-s.watchdogDone
 		}
+		s.watchdogMu.Unlock()
 		if s.notifier != nil {
 			err = errors.Join(err, s.notifier.Stop())
 		}
@@ -320,6 +337,18 @@ func (s *Server) routes() {
 	mux.HandleFunc("GET /api/v1/events/ui", s.guardLocalUI(roleAny, s.handleUIEvents))
 	mux.HandleFunc("GET /api/v1/events/history", s.guard(roleAny, s.handleEventHistory))
 
+	// v2.3 统一配置热读写、运维端点、效能度量、Patch Diff 与交付收口。
+	mux.HandleFunc("GET /api/v1/config", s.guardLocalUI(roleAny, s.handleGetConfig))
+	mux.HandleFunc("PUT /api/v1/config", s.guardLocalUI(roleArchitect, s.handlePutConfig))
+	mux.HandleFunc("GET /api/v1/ops/logs", s.guardLocalUI(roleArchitect, s.handleOpsLogs))
+	mux.HandleFunc("POST /api/v1/ops/prune", s.guardLocalUI(roleArchitect, s.handleOpsPrune))
+	mux.HandleFunc("POST /api/v1/ops/backup", s.guardLocalUI(roleArchitect, s.handleOpsBackup))
+	mux.HandleFunc("GET /api/v1/metrics", s.guardWithUICookie(roleAny, s.handleMetrics))
+	mux.HandleFunc("GET /api/v1/groups/{id}/metrics", s.guardWithUICookie(roleAny, s.requireGroupArchitect(s.handleGroupMetrics)))
+	mux.HandleFunc("GET /api/v1/groups/{id}/diff", s.guardWithUICookie(roleAny, s.requireGroupArchitect(s.handleGroupDiff)))
+	mux.HandleFunc("POST /api/v1/groups/{id}/finish", s.guardWithUICookie(roleArchitect, s.requireGroupArchitect(s.handleFinishGroup)))
+	mux.HandleFunc("GET /api/v1/tasks/{id}/diff", s.guardWithUICookie(roleAny, s.requireTaskArchitect(s.handleTaskDiff)))
+
 	// v2.2 Helper 打杂控制面：路由配置、同步运行、回调与留痕读取。
 	mux.HandleFunc("GET /api/v1/helper/route", s.guardWithUICookie(roleAny, s.handleHelperGetRoute))
 	mux.HandleFunc("PUT /api/v1/helper/route", s.guardWithUICookie(roleArchitect, s.handleHelperPutRoute))
@@ -353,6 +382,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"pid":        os.Getpid(),
 		"uptime_sec": int64(time.Since(s.started).Seconds()),
 		"version":    s.opts.Version,
+		"commit":     daemon.Commit,
 		"addr":       s.opts.Addr,
 	})
 }
