@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>taskhub-agent 本机设置</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f5f7fb;
+    --panel: #ffffff;
+    --border: #d8dee9;
+    --text: #1d2433;
+    --muted: #5b6577;
+    --accent: #2563eb;
+    --danger: #b91c1c;
+    --ok: #15803d;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1420;
+      --panel: #161d2c;
+      --border: #2b3649;
+      --text: #e7ecf5;
+      --muted: #9aa7bd;
+      --accent: #7aa2ff;
+      --danger: #f87171;
+      --ok: #4ade80;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 24px;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.6 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  main { max-width: 1080px; margin: 0 auto; }
+  h1 { margin: 0 0 4px; font-size: 22px; }
+  h2 { margin: 28px 0 12px; font-size: 17px; }
+  .sub { margin: 0 0 20px; color: var(--muted); }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px;
+    margin-bottom: 16px;
+  }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  input[type="text"] {
+    padding: 7px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--text);
+    min-width: 220px;
+  }
+  button {
+    padding: 6px 11px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--panel);
+    color: var(--text);
+    cursor: pointer;
+    font-size: 13px;
+  }
+  button.primary { border-color: var(--accent); color: var(--accent); }
+  button.danger { border-color: var(--danger); color: var(--danger); }
+  button:disabled { opacity: .55; cursor: wait; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+  th { font-weight: 600; color: var(--muted); font-size: 12px; }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--border); }
+  .badge.ok { color: var(--ok); border-color: var(--ok); }
+  .badge.warn { color: var(--muted); }
+  .badge.default { color: var(--accent); border-color: var(--accent); }
+  .group-title { font-weight: 600; margin: 18px 0 8px; }
+  .hub-line { padding: 8px 0; border-top: 1px solid var(--border); }
+  .hub-line:first-child { border-top: 0; }
+  .muted { color: var(--muted); }
+  #status { min-height: 22px; margin: 0 0 14px; color: var(--muted); white-space: pre-wrap; }
+  #status.error { color: var(--danger); }
+  #status.ok { color: var(--ok); }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+</style>
+</head>
+<body>
+<main>
+  <h1>taskhub-agent 本机设置</h1>
+  <p class="sub">仅监听 127.0.0.1，关闭本页或按 Ctrl+C 即停止，不驻留后台。</p>
+  <div id="status" role="status" aria-live="polite"></div>
+
+  <h2>Hub 绑定</h2>
+  <div class="card">
+    <div class="row" style="margin-bottom: 12px;">
+      <input id="hub-url" type="text" placeholder="Hub 地址（含 http(s) 协议与端口）">
+      <input id="hub-alias" type="text" placeholder="别名（可选）">
+      <button id="add-hub" class="primary">添加 Hub</button>
+    </div>
+    <table>
+      <thead><tr><th>别名</th><th>地址</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody id="hub-body"></tbody>
+    </table>
+  </div>
+
+  <h2>本机身份（按宿主 + 角色分组）</h2>
+  <div id="agents"></div>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var statusBox = document.getElementById("status");
+
+  function setStatus(message, kind) {
+    statusBox.textContent = message || "";
+    statusBox.className = kind || "";
+  }
+
+  function api(method, path, body) {
+    var options = { method: method, headers: { "Accept": "application/json" } };
+    if (body !== undefined) {
+      options.headers["Content-Type"] = "application/json";
+      options.body = JSON.stringify(body);
+    }
+    return fetch(path, options).then(function (resp) {
+      return resp.json().catch(function () { return {}; }).then(function (payload) {
+        if (!resp.ok) {
+          throw new Error(payload.message || payload.error || ("HTTP " + resp.status));
+        }
+        return payload;
+      });
+    });
+  }
+
+  function button(label, className, handler) {
+    var el = document.createElement("button");
+    el.type = "button";
+    el.textContent = label;
+    if (className) el.className = className;
+    el.addEventListener("click", function () {
+      el.disabled = true;
+      Promise.resolve()
+        .then(handler)
+        .catch(function (err) { setStatus(err.message || String(err), "error"); })
+        .then(function () { el.disabled = false; });
+    });
+    return el;
+  }
+
+  function cell(text) {
+    var td = document.createElement("td");
+    td.textContent = text;
+    return td;
+  }
+
+  function renderHubs(overview) {
+    var body = document.getElementById("hub-body");
+    body.textContent = "";
+    if (!overview.hubs || overview.hubs.length === 0) {
+      var emptyRow = document.createElement("tr");
+      var td = cell("尚未绑定任何 Hub，请先添加。");
+      td.colSpan = 4;
+      td.className = "muted";
+      emptyRow.appendChild(td);
+      body.appendChild(emptyRow);
+      return;
+    }
+    overview.hubs.forEach(function (hub) {
+      var tr = document.createElement("tr");
+      var aliasTd = cell(hub.alias);
+      if (hub.is_default) {
+        var badge = document.createElement("span");
+        badge.className = "badge default";
+        badge.textContent = "默认";
+        badge.style.marginLeft = "6px";
+        aliasTd.appendChild(badge);
+      }
+      tr.appendChild(aliasTd);
+      tr.appendChild(cell(hub.url));
+      tr.appendChild(cell(hub.status || "已绑定"));
+      var actions = document.createElement("td");
+      var wrap = document.createElement("div");
+      wrap.className = "row";
+      wrap.appendChild(button("打开控制台", "", function () {
+        window.open(hub.url, "_blank", "noopener");
+      }));
+      if (!hub.is_default) {
+        wrap.appendChild(button("设为默认", "", function () {
+          return api("POST", "/api/v1/hubs/" + encodeURIComponent(hub.alias) + "/default").then(function () {
+            setStatus("已将 " + hub.alias + " 设为默认 Hub", "ok");
+            return refresh();
+          });
+        }));
+      }
+      wrap.appendChild(button("删除", "danger", function () {
+        if (!window.confirm("删除 Hub " + hub.alias + " 及其本地凭证？")) return;
+        return api("DELETE", "/api/v1/hubs/" + encodeURIComponent(hub.alias)).then(function () {
+          setStatus("已删除 Hub " + hub.alias, "ok");
+          return refresh();
+        });
+      }));
+      actions.appendChild(wrap);
+      tr.appendChild(actions);
+      body.appendChild(tr);
+    });
+  }
+
+  function renderAgents(overview) {
+    var container = document.getElementById("agents");
+    container.textContent = "";
+    if (!overview.agents || overview.agents.length === 0) {
+      var empty = document.createElement("div");
+      empty.className = "card muted";
+      empty.textContent = "尚未注册任何本机身份，请运行 taskhub-agent register。";
+      container.appendChild(empty);
+      return;
+    }
+    var groups = {};
+    var order = [];
+    overview.agents.forEach(function (agent) {
+      var key = agent.host + " · " + agent.role;
+      if (!groups[key]) { groups[key] = []; order.push(key); }
+      groups[key].push(agent);
+    });
+    order.forEach(function (key) {
+      var title = document.createElement("div");
+      title.className = "group-title";
+      title.textContent = key;
+      container.appendChild(title);
+      groups[key].forEach(function (agent) {
+        container.appendChild(renderAgentCard(agent));
+      });
+    });
+  }
+
+  function renderAgentCard(agent) {
+    var card = document.createElement("div");
+    card.className = "card";
+    var head = document.createElement("div");
+    head.className = "row";
+    var id = document.createElement("strong");
+    id.textContent = agent.agent_id;
+    head.appendChild(id);
+    var role = document.createElement("span");
+    role.className = "badge";
+    role.textContent = agent.role;
+    head.appendChild(role);
+    var host = document.createElement("span");
+    host.className = "muted";
+    host.textContent = "宿主 " + agent.host;
+    head.appendChild(host);
+    var spacer = document.createElement("span");
+    spacer.style.flex = "1";
+    head.appendChild(spacer);
+    head.appendChild(button("注销身份", "danger", function () {
+      if (!window.confirm("注销身份 " + agent.agent_id + " 并清理它的全部凭证？")) return;
+      return api("DELETE", "/api/v1/agents/" + encodeURIComponent(agent.agent_id)).then(function () {
+        setStatus("已注销身份 " + agent.agent_id, "ok");
+        return refresh();
+      });
+    }));
+    card.appendChild(head);
+
+    var hubs = agent.hubs || [];
+    if (hubs.length === 0) {
+      var none = document.createElement("div");
+      none.className = "muted hub-line";
+      none.textContent = "尚未绑定 Hub。";
+      card.appendChild(none);
+      return card;
+    }
+    hubs.forEach(function (hub) {
+      var line = document.createElement("div");
+      line.className = "hub-line";
+      var top = document.createElement("div");
+      top.className = "row";
+      var name = document.createElement("strong");
+      name.textContent = hub.alias;
+      top.appendChild(name);
+      var badge = document.createElement("span");
+      badge.className = "badge " + (hub.authorized ? "ok" : "warn");
+      badge.textContent = hub.authorized ? "已授权" : "未授权";
+      top.appendChild(badge);
+      top.appendChild(button("等待一键授权", "", function () {
+        setStatus("正在等待 " + hub.alias + " 管理员授权 " + agent.agent_id + " …");
+        return api("POST", "/api/v1/agents/" + encodeURIComponent(agent.agent_id) + "/hubs/" + encodeURIComponent(hub.alias) + "/wait-auth").then(function () {
+          setStatus(agent.agent_id + " 已通过一键授权绑定 " + hub.alias, "ok");
+          return refresh();
+        });
+      }));
+      top.appendChild(button("粘贴配对码", "", function () {
+        var code = window.prompt("请输入管理员生成的 Pairing Code");
+        if (!code) return;
+        return api("POST", "/api/v1/agents/" + encodeURIComponent(agent.agent_id) + "/hubs/" + encodeURIComponent(hub.alias) + "/pair", { code: code }).then(function () {
+          setStatus(agent.agent_id + " 已用 Pairing Code 绑定 " + hub.alias, "ok");
+          return refresh();
+        });
+      }));
+      top.appendChild(button("测试连接", "", function () {
+        setStatus("正在测试 " + hub.alias + " …");
+        return api("POST", "/api/v1/agents/" + encodeURIComponent(agent.agent_id) + "/hubs/" + encodeURIComponent(hub.alias) + "/test").then(function (result) {
+          var parts = ["可达:" + (result.reachable ? "是" : "否"), "已授权:" + (result.authorized ? "是" : "否")];
+          if (result.hub_version) parts.push("Hub 版本:" + result.hub_version);
+          if (result.error) parts.push("错误:" + result.error);
+          setStatus(hub.alias + " " + parts.join("，"), result.ok ? "ok" : "error");
+        });
+      }));
+      top.appendChild(button("解绑", "danger", function () {
+        if (!window.confirm("解绑 " + agent.agent_id + " 在 " + hub.alias + " 的凭证？")) return;
+        return api("DELETE", "/api/v1/agents/" + encodeURIComponent(agent.agent_id) + "/hubs/" + encodeURIComponent(hub.alias) + "/credential").then(function () {
+          setStatus("已解绑 " + hub.alias, "ok");
+          return refresh();
+        });
+      }));
+      line.appendChild(top);
+      card.appendChild(line);
+    });
+    return card;
+  }
+
+  function refresh() {
+    return api("GET", "/api/v1/overview").then(function (overview) {
+      renderHubs(overview);
+      renderAgents(overview);
+    });
+  }
+
+  document.getElementById("add-hub").addEventListener("click", function () {
+    var urlInput = document.getElementById("hub-url");
+    var aliasInput = document.getElementById("hub-alias");
+    var url = urlInput.value.trim();
+    if (!url) {
+      setStatus("请填写 Hub 地址", "error");
+      return;
+    }
+    api("POST", "/api/v1/hubs", { url: url, alias: aliasInput.value.trim() }).then(function (result) {
+      urlInput.value = "";
+      aliasInput.value = "";
+      setStatus("已添加 Hub " + (result.hub ? result.hub.alias : ""), "ok");
+      return refresh();
+    }).catch(function (err) {
+      setStatus(err.message || String(err), "error");
+    });
+  });
+
+  refresh().catch(function (err) {
+    setStatus(err.message || String(err), "error");
+  });
+})();
+</script>
+</body>
+</html>
