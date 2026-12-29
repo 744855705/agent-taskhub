@@ -300,11 +300,6 @@ func TestConsoleHelperTabMarkers(t *testing.T) {
 	for _, marker := range []string{
 		`data-tab="helper"`,
 		`id="tab-helper"`,
-		`id="helper-route-card"`,
-		`id="helper-route-executor"`,
-		`id="helper-route-model"`,
-		`id="helper-route-effort"`,
-		`id="helper-route-save"`,
 		`id="helper-kind-filter"`,
 		`id="helper-status-filter"`,
 		`id="helper-runs-list"`,
@@ -318,10 +313,12 @@ func TestConsoleHelperTabMarkers(t *testing.T) {
 			t.Fatalf("index.html missing %s", marker)
 		}
 	}
+	if strings.Contains(page, `id="helper-route-card"`) || strings.Contains(page, `id="helper-route-save"`) {
+		t.Fatalf("index.html must not contain default helper route config form")
+	}
 	script := string(js)
 	for _, marker := range []string{
 		`{ key: "helper", label: "Helper" }`,
-		"/api/v1/helper/route",
 		"/api/v1/helper/runs",
 		"/api/v1/executors",
 		"/artifact",
@@ -335,6 +332,9 @@ func TestConsoleHelperTabMarkers(t *testing.T) {
 		if !strings.Contains(script, marker) {
 			t.Fatalf("app.js missing %s", marker)
 		}
+	}
+	if strings.Contains(script, "/api/v1/helper/route") {
+		t.Fatalf("app.js must not call removed /api/v1/helper/route endpoint")
 	}
 	if strings.Contains(script, "console.") {
 		t.Fatalf("app.js must not contain console.*")

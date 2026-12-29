@@ -304,10 +304,14 @@ func TestBrokerRunRoundTripWritesAllArtifacts(t *testing.T) {
 		}()
 	})
 	resp, err := fx.broker.Run(context.Background(), "ARCH", model.HelperRunRequest{
-		Kind:       model.HelperKindInspect,
-		Prompt:     "Find main function",
-		RepoPath:   fx.repo,
-		FocusPaths: []string{"main.go"},
+		ExecutorID:      "dsh",
+		ModelID:         "flash",
+		Provider:        "google",
+		ReasoningEffort: "low",
+		Kind:            model.HelperKindInspect,
+		Prompt:          "Find main function",
+		RepoPath:        fx.repo,
+		FocusPaths:      []string{"main.go"},
 	})
 	if err != nil {
 		t.Fatalf("run: %v", err)
@@ -431,51 +435,40 @@ func TestBrokerRouteAndScopeValidation(t *testing.T) {
 	}
 	configureTestHelperRoute(t, fx)
 
-	// 运行期路由校验坏样本（直接写库绕过配置校验，模拟路由过期）。
-	upsert := func(route model.HelperRoute) {
-		route.ArchitectID = "arch"
-		if _, err := fx.store.UpsertHelperRoute(ctx, route); err != nil {
-			t.Fatalf("upsert route: %v", err)
-		}
-	}
-	upsert(model.HelperRoute{ExecutorID: "offline", ModelID: "flash", ReasoningEffort: "low"})
-	_, err := fx.broker.Run(ctx, "arch", model.HelperRunRequest{Kind: model.HelperKindInspect, Prompt: "x", RepoPath: fx.repo})
+	// 运行期每次调用的显式执行器/模型校验坏样本（无默认路由，每次必须显式传入）。
+	_, err := fx.broker.Run(ctx, "arch", model.HelperRunRequest{ExecutorID: "offline", ModelID: "flash", ReasoningEffort: "low", Kind: model.HelperKindInspect, Prompt: "x", RepoPath: fx.repo})
 	requireHelperError(t, err, model.HelperErrExecutorOffline)
 
-	upsert(model.HelperRoute{ExecutorID: "plain", ModelID: "flash", ReasoningEffort: "low"})
-	_, err = fx.broker.Run(ctx, "arch", model.HelperRunRequest{Kind: model.HelperKindInspect, Prompt: "x", RepoPath: fx.repo})
+	_, err = fx.broker.Run(ctx, "arch", model.HelperRunRequest{ExecutorID: "plain", ModelID: "flash", ReasoningEffort: "low", Kind: model.HelperKindInspect, Prompt: "x", RepoPath: fx.repo})
 	requireHelperError(t, err, model.HelperErrCapabilityUnsupported)
 
-	upsert(model.HelperRoute{ExecutorID: "nomodels", ModelID: "flash", ReasoningEffort: "low"})
-	_, err = fx.broker.Run(ctx, "arch", model.HelperRunRequest{Kind: model.HelperKindInspect, Prompt: "x", RepoPath: fx.repo})
+	_, err = fx.broker.Run(ctx, "arch", model.HelperRunRequest{ExecutorID: "nomodels", ModelID: "flash", ReasoningEffort: "low", Kind: model.HelperKindInspect, Prompt: "x", RepoPath: fx.repo})
 	requireHelperError(t, err, model.HelperErrModelUnavailable)
 
-	upsert(model.HelperRoute{ExecutorID: "dsh", ModelID: "flash", ReasoningEffort: "high"})
-	_, err = fx.broker.Run(ctx, "arch", model.HelperRunRequest{Kind: model.HelperKindInspect, Prompt: "x", RepoPath: fx.repo})
+	_, err = fx.broker.Run(ctx, "arch", model.HelperRunRequest{ExecutorID: "dsh", ModelID: "flash", ReasoningEffort: "high", Kind: model.HelperKindInspect, Prompt: "x", RepoPath: fx.repo})
 	requireHelperError(t, err, model.HelperErrModelUnavailable)
 
-	upsert(model.HelperRoute{ExecutorID: "dsh", ModelID: "flash", Provider: "google", ReasoningEffort: "low"})
 	// 路径校验坏样本。
 	for _, req := range []model.HelperRunRequest{
-		{Kind: model.HelperKindInspect, Prompt: "x", RepoPath: "relative/path"},
-		{Kind: model.HelperKindInspect, Prompt: "x", RepoPath: filepath.Join(fx.repo, "does-not-exist")},
-		{Kind: model.HelperKindInspect, Prompt: "x", RepoPath: fx.repo, WorktreePath: "relative-worktree"},
-		{Kind: model.HelperKindInspect, Prompt: "x", RepoPath: fx.repo, WorktreePath: filepath.Join(fx.repo, "missing-worktree")},
+		{ExecutorID: "dsh", ModelID: "flash", Provider: "google", ReasoningEffort: "low", Kind: model.HelperKindInspect, Prompt: "x", RepoPath: "relative/path"},
+		{ExecutorID: "dsh", ModelID: "flash", Provider: "google", ReasoningEffort: "low", Kind: model.HelperKindInspect, Prompt: "x", RepoPath: filepath.Join(fx.repo, "does-not-exist")},
+		{ExecutorID: "dsh", ModelID: "flash", Provider: "google", ReasoningEffort: "low", Kind: model.HelperKindInspect, Prompt: "x", RepoPath: fx.repo, WorktreePath: "relative-worktree"},
+		{ExecutorID: "dsh", ModelID: "flash", Provider: "google", ReasoningEffort: "low", Kind: model.HelperKindInspect, Prompt: "x", RepoPath: fx.repo, WorktreePath: filepath.Join(fx.repo, "missing-worktree")},
 	} {
 		_, err = fx.broker.Run(ctx, "arch", req)
 		requireHelperError(t, err, model.HelperErrInvalidPath)
 	}
-	_, err = fx.broker.Run(ctx, "arch", model.HelperRunRequest{Kind: model.HelperKindInspect, RepoPath: fx.repo})
+	_, err = fx.broker.Run(ctx, "arch", model.HelperRunRequest{ExecutorID: "dsh", ModelID: "flash", ReasoningEffort: "low", Kind: model.HelperKindInspect, RepoPath: fx.repo})
 	requireHelperError(t, err, model.HelperErrRunner) // 空 prompt
-	_, err = fx.broker.Run(ctx, "arch", model.HelperRunRequest{Kind: "bogus", Prompt: "x", RepoPath: fx.repo})
+	_, err = fx.broker.Run(ctx, "arch", model.HelperRunRequest{ExecutorID: "dsh", ModelID: "flash", ReasoningEffort: "low", Kind: "bogus", Prompt: "x", RepoPath: fx.repo})
 	requireHelperError(t, err, model.HelperErrRunner) // 非法 kind
 }
 
 func TestBrokerClaimTimeoutMarksError(t *testing.T) {
 	fx := newBrokerFixture(t, func(o *Options) { o.ClaimTimeout = 80 * time.Millisecond })
-	configureTestHelperRoute(t, fx)
 	started := time.Now()
 	_, err := fx.broker.Run(context.Background(), "arch", model.HelperRunRequest{
+		ExecutorID: "dsh", ModelID: "flash", Provider: "google", ReasoningEffort: "low",
 		Kind: model.HelperKindInspect, Prompt: "nobody claims", RepoPath: fx.repo,
 	})
 	requireHelperError(t, err, model.HelperErrExecutorUnreachable)
@@ -520,6 +513,7 @@ func TestBrokerConcurrencyBusyAndRelease(t *testing.T) {
 	firstErr := make(chan error, 1)
 	go func() {
 		_, err := fx.broker.Run(ctxFirst, "arch", model.HelperRunRequest{
+			ExecutorID: "dsh", ModelID: "flash", Provider: "google", ReasoningEffort: "low",
 			Kind: model.HelperKindInspect, Prompt: "first", RepoPath: fx.repo,
 		})
 		firstErr <- err
@@ -530,6 +524,7 @@ func TestBrokerConcurrencyBusyAndRelease(t *testing.T) {
 		t.Fatal("first helper_request was not dispatched")
 	}
 	_, err := fx.broker.Run(context.Background(), "arch", model.HelperRunRequest{
+		ExecutorID: "dsh", ModelID: "flash", Provider: "google", ReasoningEffort: "low",
 		Kind: model.HelperKindInspect, Prompt: "second", RepoPath: fx.repo,
 	})
 	requireHelperError(t, err, model.HelperErrBusy)
@@ -542,6 +537,7 @@ func TestBrokerConcurrencyBusyAndRelease(t *testing.T) {
 	// 槽位释放后可继续成功调用。
 	done := installAutoResponder(fx, nil)
 	resp, err := fx.broker.Run(context.Background(), "arch", model.HelperRunRequest{
+		ExecutorID: "dsh", ModelID: "flash", Provider: "google", ReasoningEffort: "low",
 		Kind: model.HelperKindInspect, Prompt: "third", RepoPath: fx.repo,
 	})
 	if err != nil || resp.Status != model.HelperStatusOk {
@@ -571,6 +567,7 @@ func TestBrokerContextCancelDispatchesHelperCancel(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() {
 		_, err := fx.broker.Run(ctx, "arch", model.HelperRunRequest{
+			ExecutorID: "dsh", ModelID: "flash", Provider: "google", ReasoningEffort: "low",
 			Kind: model.HelperKindTest, Prompt: "run tests", RepoPath: fx.repo,
 		})
 		errCh <- err
@@ -634,6 +631,7 @@ func TestBrokerTimeoutDispatchesHelperCancel(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() {
 		_, err := fx.broker.Run(context.Background(), "arch", model.HelperRunRequest{
+			ExecutorID: "dsh", ModelID: "flash", Provider: "google", ReasoningEffort: "low",
 			Kind: model.HelperKindInspect, Prompt: "never completes", RepoPath: fx.repo,
 		})
 		errCh <- err
@@ -680,6 +678,7 @@ func TestBrokerWorkspaceMutatedDetection(t *testing.T) {
 			_ = os.WriteFile(filepath.Join(fx.repo, "dirty_leftover.txt"), []byte("oops\n"), 0o644)
 		})
 		resp, err := fx.broker.Run(context.Background(), "arch", model.HelperRunRequest{
+			ExecutorID: "dsh", ModelID: "flash", Provider: "google", ReasoningEffort: "low",
 			Kind: model.HelperKindTest, Prompt: "run regression", RepoPath: fx.repo,
 		})
 		if err != nil {
@@ -694,12 +693,12 @@ func TestBrokerWorkspaceMutatedDetection(t *testing.T) {
 	})
 	t.Run(".tasks changes are ignored", func(t *testing.T) {
 		fx := newBrokerFixture(t, nil)
-		configureTestHelperRoute(t, fx)
 		done := installAutoResponder(fx, func(string, *model.HelperCallbackPayload) {
 			_ = os.MkdirAll(filepath.Join(fx.repo, ".tasks"), 0o755)
 			_ = os.WriteFile(filepath.Join(fx.repo, ".tasks", "note.txt"), []byte("ignored\n"), 0o644)
 		})
 		resp, err := fx.broker.Run(context.Background(), "arch", model.HelperRunRequest{
+			ExecutorID: "dsh", ModelID: "flash", Provider: "google", ReasoningEffort: "low",
 			Kind: model.HelperKindInspect, Prompt: "read only", RepoPath: fx.repo,
 		})
 		if err != nil {
@@ -728,6 +727,7 @@ func TestBrokerAnswerTruncationAndSummaryCap(t *testing.T) {
 		cb.Commands = []model.HelperCommandRecord{{Command: "go test ./...", ExitCode: 0, DurationMs: 50, Output: "long output"}}
 	})
 	resp, err := fx.broker.Run(context.Background(), "arch", model.HelperRunRequest{
+		ExecutorID: "dsh", ModelID: "flash", Provider: "google", ReasoningEffort: "low",
 		Kind: model.HelperKindInspect, Prompt: "big answer", RepoPath: fx.repo,
 	})
 	if err != nil {
@@ -899,9 +899,13 @@ func TestBrokerAutomaticallyCleansOldArtifacts(t *testing.T) {
 	}
 
 	if _, err := fx.broker.Run(context.Background(), "ARCH", model.HelperRunRequest{
-		Kind:     model.HelperKindInspect,
-		Prompt:   "cleanup test",
-		RepoPath: fx.repo,
+		ExecutorID:      "dsh",
+		ModelID:         "flash",
+		Provider:        "google",
+		ReasoningEffort: "low",
+		Kind:            model.HelperKindInspect,
+		Prompt:          "cleanup test",
+		RepoPath:        fx.repo,
 	}); err == nil {
 		t.Fatal("run should fail when the executor never claims")
 	}

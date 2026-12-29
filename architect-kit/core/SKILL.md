@@ -38,7 +38,7 @@ description: TaskHub 2.0 Architect orchestrator skill (pure HTTP API + Managed G
   - 依据任务组目标与架构决策直接答复；仅真正未决的业务取舍才升级询问用户。
 - **终验交付（Gate 2: `pending_verify`）**：
   - 从 API 读取任务摘要、问题账本与 TaskHub Managed Git diff（`refs/taskhub/groups/<group_id>/tasks/<task_id>`）。
-  - 可选借助 Helper（只读/只测，留痕存于服务端 `~/.taskhub/helper/runs/`）辅助复核，但最终裁决归架构师主模型。
+  - 可选借助 Helper（只读/只测，经 TaskHub 派发，留痕存于服务端 `~/.taskhub/helper/runs/`）辅助复核；**Helper 无任何全局/默认配置**，每次准备调用 Helper 之前都必须先查在线已授权执行器并向用户确认本次使用的执行器、模型与推理强度，再显式传参发起调用，最终裁决归架构师主模型。
   - 通过调用 `approve-delivery`；需返工则登记问题（`issue add`）并调用 `request-rework`（附清晰返工要求）。
 - **合入目标分支（Managed Git）**：
   - 服务端不直接操作节点磁盘 Git。全部任务终验通过后，通过 `POST /api/v1/groups/{id}/git/merge` 向执行器智能体下发合并任务（写明需求、修改范围、目标分支与 base commit），由执行器智能体在本地校验并合入后销毁 `.worktrees/<task_id>`。

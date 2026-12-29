@@ -12,13 +12,12 @@ import (
 	"time"
 )
 
-// helperToolNames 是五个架构师专属 Helper 工具名。
+// helperToolNames 是四个架构师专属 Helper 工具名（已移除全局默认的 helper_configure）。
 var helperToolNames = []string{
 	"helper_inspect",
 	"helper_review",
 	"helper_test",
 	"helper_triage",
-	"helper_configure",
 }
 
 // TestHelperClientTimeoutDefaultsAndMax 覆盖默认 1800s（30 分钟）、上限 3600s（60 分钟）。
@@ -123,8 +122,10 @@ func TestHelperToolsSchemaContract(t *testing.T) {
 	for _, tc := range cases {
 		schema := toolSchema(t, server, tc.name)
 		required := schemaRequired(schema)
-		if !required["prompt"] || !required["repo_path"] {
-			t.Fatalf("%s must require prompt and repo_path, got %v", tc.name, required)
+		for _, reqKey := range []string{"executor", "model", "reasoning_effort", "prompt", "repo_path"} {
+			if !required[reqKey] {
+				t.Fatalf("%s must require %q, got %v", tc.name, reqKey, required)
+			}
 		}
 		props := schemaProps(t, schema)
 		for _, prop := range tc.optionalProps {
@@ -133,14 +134,9 @@ func TestHelperToolsSchemaContract(t *testing.T) {
 			}
 		}
 	}
-	configureSchema := toolSchema(t, server, "helper_configure")
-	if len(schemaRequired(configureSchema)) != 0 {
-		t.Fatalf("helper_configure must not require arguments: %v", configureSchema["required"])
-	}
-	props := schemaProps(t, configureSchema)
-	for _, prop := range []string{"executor", "model", "model_provider", "reasoning_effort"} {
-		if _, ok := props[prop]; !ok {
-			t.Fatalf("helper_configure schema missing property %q", prop)
+	for _, tool := range server.architectTools() {
+		if tool.Name == "helper_configure" {
+			t.Fatal("helper_configure must not be exposed (Helper has no saved default route)")
 		}
 	}
 }
@@ -216,30 +212,31 @@ func TestHelperToolsCallMapping(t *testing.T) {
 		{
 			name: "helper_inspect",
 			args: map[string]any{
+				"executor": "dsh", "model": "flash", "model_provider": "google", "reasoning_effort": "low",
 				"prompt": "find main", "repo_path": "/tmp/repo", "focus_paths": []string{"main.go"},
 				"include_git_history": true, "group_id": "G1", "task_id": "G1-T01", "timeout_sec": 15,
 				"worktree_path": "/tmp/repo/.worktrees/G1-T01",
 			},
 			wantKind: "inspect",
-			wantBody: map[string]any{"focus_paths": []any{"main.go"}, "include_git_history": true, "group_id": "G1", "task_id": "G1-T01", "timeout_sec": float64(15), "worktree_path": "/tmp/repo/.worktrees/G1-T01"},
+			wantBody: map[string]any{"executor_id": "dsh", "model_id": "flash", "provider": "google", "reasoning_effort": "low", "focus_paths": []any{"main.go"}, "include_git_history": true, "group_id": "G1", "task_id": "G1-T01", "timeout_sec": float64(15), "worktree_path": "/tmp/repo/.worktrees/G1-T01"},
 		},
 		{
 			name:     "helper_review",
-			args:     map[string]any{"prompt": "review change", "repo_path": "/tmp/repo", "base_ref": "main", "spec_paths": []string{"SPEC.md"}},
+			args:     map[string]any{"executor": "dsh", "model": "flash", "reasoning_effort": "low", "prompt": "review change", "repo_path": "/tmp/repo", "base_ref": "main", "spec_paths": []string{"SPEC.md"}},
 			wantKind: "review",
-			wantBody: map[string]any{"base_ref": "main", "spec_paths": []any{"SPEC.md"}},
+			wantBody: map[string]any{"executor_id": "dsh", "model_id": "flash", "reasoning_effort": "low", "base_ref": "main", "spec_paths": []any{"SPEC.md"}},
 		},
 		{
 			name:     "helper_test",
-			args:     map[string]any{"prompt": "run tests", "repo_path": "/tmp/repo", "test_commands": []string{"go test ./..."}, "spec_paths": []string{"SPEC.md"}},
+			args:     map[string]any{"executor": "dsh", "model": "flash", "reasoning_effort": "medium", "prompt": "run tests", "repo_path": "/tmp/repo", "test_commands": []string{"go test ./..."}, "spec_paths": []string{"SPEC.md"}},
 			wantKind: "test",
-			wantBody: map[string]any{"test_commands": []any{"go test ./..."}, "spec_paths": []any{"SPEC.md"}},
+			wantBody: map[string]any{"executor_id": "dsh", "model_id": "flash", "reasoning_effort": "medium", "test_commands": []any{"go test ./..."}, "spec_paths": []any{"SPEC.md"}},
 		},
 		{
 			name:     "helper_triage",
-			args:     map[string]any{"prompt": "triage failure", "repo_path": "/tmp/repo", "log_paths": []string{"test.log"}, "allow_repro": false},
+			args:     map[string]any{"executor": "dsh", "model": "flash", "reasoning_effort": "low", "prompt": "triage failure", "repo_path": "/tmp/repo", "log_paths": []string{"test.log"}, "allow_repro": false},
 			wantKind: "triage",
-			wantBody: map[string]any{"log_paths": []any{"test.log"}, "allow_repro": false},
+			wantBody: map[string]any{"executor_id": "dsh", "model_id": "flash", "reasoning_effort": "low", "log_paths": []any{"test.log"}, "allow_repro": false},
 		},
 	}
 	for _, tc := range cases {
@@ -264,7 +261,7 @@ func TestHelperToolsCallMapping(t *testing.T) {
 
 	// triage 未传 allow_repro 时不得凭空写入该字段。
 	t.Run("helper_triage omits allow_repro when unset", func(t *testing.T) {
-		if _, err := callArchitectTool(t, server, "helper_triage", map[string]any{"prompt": "p", "repo_path": "/tmp/repo"}); err != nil {
+		if _, err := callArchitectTool(t, server, "helper_triage", map[string]any{"executor": "dsh", "model": "flash", "reasoning_effort": "low", "prompt": "p", "repo_path": "/tmp/repo"}); err != nil {
 			t.Fatalf("call triage: %v", err)
 		}
 		_, _, body := capture.snapshot()
@@ -273,37 +270,13 @@ func TestHelperToolsCallMapping(t *testing.T) {
 		}
 	})
 
-	// helper_configure 无参查询、传参更新、缺参报错。
-	t.Run("helper_configure query", func(t *testing.T) {
-		if _, err := callArchitectTool(t, server, "helper_configure", map[string]any{}); err != nil {
-			t.Fatalf("query route: %v", err)
-		}
-		method, path, _ := capture.snapshot()
-		if method != http.MethodGet || path != "/api/v1/helper/route" {
-			t.Fatalf("unexpected query request %s %s", method, path)
-		}
-	})
-	t.Run("helper_configure update", func(t *testing.T) {
-		if _, err := callArchitectTool(t, server, "helper_configure", map[string]any{
-			"executor": "dsh", "model": "flash", "model_provider": "google", "reasoning_effort": "low",
-		}); err != nil {
-			t.Fatalf("configure: %v", err)
-		}
-		method, path, body := capture.snapshot()
-		if method != http.MethodPut || path != "/api/v1/helper/route" {
-			t.Fatalf("unexpected configure request %s %s", method, path)
-		}
-		if body["executor_id"] != "dsh" || body["model_id"] != "flash" || body["provider"] != "google" || body["reasoning_effort"] != "low" {
-			t.Fatalf("unexpected configure body: %v", body)
-		}
-	})
-	t.Run("helper_configure partial args rejected", func(t *testing.T) {
-		if _, err := callArchitectTool(t, server, "helper_configure", map[string]any{"executor": "dsh"}); err == nil {
-			t.Fatal("partial configure args must be rejected")
+	t.Run("missing required executor rejected", func(t *testing.T) {
+		if _, err := callArchitectTool(t, server, "helper_inspect", map[string]any{"model": "flash", "reasoning_effort": "low", "prompt": "p", "repo_path": "/tmp/repo"}); err == nil {
+			t.Fatal("missing executor must be rejected")
 		}
 	})
 	t.Run("missing required prompt rejected", func(t *testing.T) {
-		if _, err := callArchitectTool(t, server, "helper_inspect", map[string]any{"repo_path": "/tmp/repo"}); err == nil {
+		if _, err := callArchitectTool(t, server, "helper_inspect", map[string]any{"executor": "dsh", "model": "flash", "reasoning_effort": "low", "repo_path": "/tmp/repo"}); err == nil {
 			t.Fatal("missing prompt must be rejected")
 		}
 	})

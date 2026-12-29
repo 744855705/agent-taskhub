@@ -54,11 +54,7 @@
     groupDocTab: "design", taskDocTab: "design", docRawMode: {},
     manualGateBusy: false
   };
-  // Helper 助手页签状态：路由、历史筛选与全量留痕复核缓存。
-  state.helperArchitect = "antigravity";
-  state.helperRoute = null;
-  state.helperRouteError = "";
-  state.helperArchitectIds = [];
+  // Helper 助手页签状态：运行历史筛选与全量留痕复核缓存（不保留默认路由）。
   state.helperRuns = [];
   state.helperRunsError = "";
   state.helperKindFilter = "all";
@@ -985,146 +981,6 @@
     });
   }
 
-  function helperFindExecutor(executorId) {
-    var match = null;
-    helperEligibleExecutors().forEach(function (record) {
-      if (String(record.executor_id || "") === String(executorId || "")) { match = record; }
-    });
-    return match;
-  }
-
-  function helperSelectedModel() {
-    var execSelect = byId("helper-route-executor");
-    var modelSelect = byId("helper-route-model");
-    if (!execSelect || !modelSelect) { return null; }
-    var executor = helperFindExecutor(String(execSelect.value || ""));
-    if (!executor) { return null; }
-    var models = Array.isArray(executor.models) ? executor.models : [];
-    var modelId = String(modelSelect.value || "");
-    var found = null;
-    models.forEach(function (model) {
-      if (String(model.id || "") === modelId) { found = model; }
-    });
-    return found;
-  }
-
-  function helperArchitectValue() {
-    var input = byId("helper-architect-input");
-    var value = input ? String(input.value || "").trim() : "";
-    return value || String(state.helperArchitect || "").trim() || "antigravity";
-  }
-
-  function renderHelperArchitectPicks() {
-    var box = byId("helper-architect-picks");
-    if (!box) { return; }
-    var ids = Array.isArray(state.helperArchitectIds) ? state.helperArchitectIds.slice() : [];
-    var current = String(state.helperArchitect || "").trim();
-    if (current && ids.indexOf(current) === -1) { ids.push(current); }
-    if (!ids.length) { box.innerHTML = ""; return; }
-    box.innerHTML = `<span class="label">已存在架构师</span>` + ids.map(function (id) {
-      var active = id === current ? " active" : "";
-      return `<button type="button" class="helper-architect-pick${active}" data-helper-architect-pick="${escapeHtml(id)}">${escapeHtml(id)}</button>`;
-    }).join("");
-  }
-
-  function renderHelperRouteForm(preferredModelId, preferredEffort) {
-    var archInput = byId("helper-architect-input");
-    if (archInput && document.activeElement !== archInput) {
-      archInput.value = String(state.helperArchitect || "").trim() || "antigravity";
-    }
-    var execSelect = byId("helper-route-executor");
-    if (!execSelect) { return; }
-    var eligible = helperEligibleExecutors();
-    var route = state.helperRoute;
-    var routeExecutor = route ? String(route.executor_id || "") : "";
-    var preferredExecutor = routeExecutor;
-    if (!preferredExecutor && eligible.length) { preferredExecutor = String(eligible[0].executor_id || ""); }
-    execSelect.innerHTML = `<option value="">请选择在线且支持 Helper 的执行器…</option>` + eligible.map(function (record) {
-      var id = String(record.executor_id || "");
-      return `<option value="${escapeHtml(id)}">${escapeHtml(executorDisplayLabel(record))}</option>`;
-    }).join("");
-    var hasPreferred = eligible.some(function (record) { return String(record.executor_id || "") === preferredExecutor; });
-    execSelect.value = hasPreferred ? preferredExecutor : "";
-    renderHelperRouteModels(
-      preferredModelId != null ? preferredModelId : (route ? String(route.model_id || "") : ""),
-      preferredEffort != null ? preferredEffort : (route ? String(route.reasoning_effort || "") : "")
-    );
-    renderHelperArchitectPicks();
-  }
-
-  function renderHelperRouteModels(preferredModelId, preferredEffort) {
-    var execSelect = byId("helper-route-executor");
-    var modelSelect = byId("helper-route-model");
-    if (!execSelect || !modelSelect) { return; }
-    var executor = helperFindExecutor(String(execSelect.value || ""));
-    if (!executor) {
-      modelSelect.innerHTML = `<option value="">请先选择执行器</option>`;
-      renderHelperRouteEfforts("");
-      return;
-    }
-    var models = Array.isArray(executor.models) ? executor.models : [];
-    if (!models.length) {
-      modelSelect.innerHTML = `<option value="">该执行器未上报可用模型</option>`;
-      renderHelperRouteEfforts("");
-      return;
-    }
-    modelSelect.innerHTML = models.map(function (model) {
-      var id = String(model.id || "");
-      var label = String(model.display_name || "").trim() || id;
-      if (model.provider) { label += " · " + model.provider; }
-      return `<option value="${escapeHtml(id)}">${escapeHtml(label)}</option>`;
-    }).join("");
-    var preferred = String(preferredModelId || "");
-    var exists = models.some(function (model) { return String(model.id || "") === preferred; });
-    if (exists) {
-      modelSelect.value = preferred;
-    } else {
-      var fallback = null;
-      models.forEach(function (model) {
-        if (!fallback && model.is_default) { fallback = model; }
-      });
-      if (!fallback) { fallback = models[0]; }
-      modelSelect.value = String(fallback.id || "");
-    }
-    renderHelperRouteEfforts(preferredEffort || "");
-  }
-
-  function renderHelperRouteEfforts(preferredEffort) {
-    var effortSelect = byId("helper-route-effort");
-    if (!effortSelect) { return; }
-    var model = helperSelectedModel();
-    var efforts = model && Array.isArray(model.reasoning_efforts) && model.reasoning_efforts.length
-      ? model.reasoning_efforts.slice()
-      : ["default"];
-    effortSelect.innerHTML = efforts.map(function (eff) {
-      return `<option value="${escapeHtml(eff)}">${escapeHtml(eff)}</option>`;
-    }).join("");
-    var preferred = String(preferredEffort || "");
-    if (preferred && efforts.indexOf(preferred) !== -1) {
-      effortSelect.value = preferred;
-    } else if (model && model.default_effort && efforts.indexOf(model.default_effort) !== -1) {
-      effortSelect.value = model.default_effort;
-    } else {
-      effortSelect.value = efforts[0];
-    }
-    var hint = byId("helper-route-hint");
-    if (hint) {
-      var parts = [];
-      var provider = model && model.provider ? model.provider : "（未声明）";
-      parts.push("模型 provider：" + provider);
-      if (state.helperRouteError) {
-        parts.push(state.helperRouteError);
-      } else if (state.helperRoute) {
-        parts.push("架构师 " + (state.helperRoute.architect_id || state.helperArchitect) + " 当前已保存：" +
-          (state.helperRoute.executor_id || "—") + " → " + (state.helperRoute.model_id || "—") +
-          " → " + (state.helperRoute.reasoning_effort || "—"));
-      } else {
-        parts.push("架构师 " + (state.helperArchitect || "antigravity") + " 尚未配置 Helper 路由");
-      }
-      hint.textContent = parts.join(" · ");
-    }
-  }
-
   async function loadHelperExecutors() {
     try {
       var payload = await api("/api/v1/executors");
@@ -1132,81 +988,6 @@
       state.executorsError = "";
     } catch (err) {
       state.executorsError = "执行器列表加载失败：" + err.message;
-    }
-    renderHelperRouteForm();
-  }
-
-  async function loadHelperArchitectList() {
-    try {
-      var payload = await api("/api/v1/helper/route?all=true");
-      var routes = payload && Array.isArray(payload.routes) ? payload.routes : [];
-      var ids = ["antigravity"];
-      routes.forEach(function (route) {
-        var id = String(route && route.architect_id || "").trim();
-        if (id && ids.indexOf(id) === -1) { ids.push(id); }
-      });
-      state.helperArchitectIds = ids;
-      var list = byId("helper-architect-list");
-      if (list) {
-        list.innerHTML = ids.map(function (id) {
-          return `<option value="${escapeHtml(id)}"></option>`;
-        }).join("");
-      }
-    } catch (err) {
-      state.helperArchitectIds = ["antigravity"];
-    }
-    renderHelperArchitectPicks();
-  }
-
-  async function loadHelperRoute() {
-    var architect = String(state.helperArchitect || "").trim() || "antigravity";
-    try {
-      var payload = await api("/api/v1/helper/route?architect_id=" + encodeURIComponent(architect));
-      if ((String(state.helperArchitect || "").trim() || "antigravity") !== architect) { return; }
-      state.helperRoute = payload && payload.route ? payload.route : null;
-      state.helperRouteError = "";
-    } catch (err) {
-      state.helperRoute = null;
-      state.helperRouteError = "Helper 路由加载失败：" + err.message;
-    }
-    renderHelperRouteForm();
-  }
-
-  async function saveHelperRoute() {
-    var button = byId("helper-route-save");
-    var execSelect = byId("helper-route-executor");
-    var modelSelect = byId("helper-route-model");
-    var effortSelect = byId("helper-route-effort");
-    var executorId = execSelect ? String(execSelect.value || "") : "";
-    var modelId = modelSelect ? String(modelSelect.value || "") : "";
-    var effort = effortSelect ? String(effortSelect.value || "") : "";
-    var architect = helperArchitectValue();
-    if (!executorId || !modelId || !effort) {
-      showToast("请先选择执行器、模型与推理强度，再保存 Helper 路由", "error");
-      return;
-    }
-    var model = helperSelectedModel();
-    var provider = model && model.provider ? String(model.provider) : "";
-    if (button) { button.disabled = true; }
-    try {
-      var payload = await api("/api/v1/helper/route", {
-        method: "PUT",
-        body: {
-          architect_id: architect,
-          executor_id: executorId,
-          model_id: modelId,
-          provider: provider,
-          reasoning_effort: effort
-        }
-      });
-      state.helperRoute = payload && payload.route ? payload.route : state.helperRoute;
-      state.helperRouteError = "";
-      renderHelperRouteForm(modelId, effort);
-      showToast("已保存架构师 " + architect + " 的 Helper 路由：" + executorId + " → " + modelId + " → " + effort, "ok");
-    } catch (err) {
-      showToast("保存 Helper 路由失败：" + err.message, "error");
-    } finally {
-      if (button) { button.disabled = false; }
     }
   }
 
@@ -1671,8 +1452,7 @@
   }
 
   async function loadHelperTab() {
-    await loadHelperExecutors();
-    await Promise.all([loadHelperArchitectList(), loadHelperRoute(), loadHelperRuns()]);
+    await Promise.all([loadHelperExecutors(), loadHelperRuns()]);
   }
 
   function updateGroupStatusCounts() {
@@ -4689,22 +4469,6 @@
           void loadHelperRuns();
           return;
         }
-        var pickBtn = event.target.closest("button[data-helper-architect-pick]");
-        if (pickBtn) {
-          state.helperArchitect = pickBtn.getAttribute("data-helper-architect-pick") || "antigravity";
-          var archInput = byId("helper-architect-input");
-          if (archInput) { archInput.value = state.helperArchitect; }
-          void loadHelperRoute();
-          return;
-        }
-        if (event.target.closest("#helper-route-refresh")) {
-          void loadHelperTab();
-          return;
-        }
-        if (event.target.closest("#helper-route-save")) {
-          void saveHelperRoute();
-          return;
-        }
         if (event.target.closest("#helper-runs-refresh")) {
           void loadHelperRuns();
           return;
@@ -4740,20 +4504,6 @@
       helperPanel.addEventListener("change", function (event) {
         var target = event.target;
         if (!target) { return; }
-        if (target.id === "helper-architect-input") {
-          state.helperArchitect = String(target.value || "").trim() || "antigravity";
-          void loadHelperRoute();
-          renderHelperArchitectPicks();
-          return;
-        }
-        if (target.id === "helper-route-executor") {
-          renderHelperRouteModels("", "");
-          return;
-        }
-        if (target.id === "helper-route-model") {
-          renderHelperRouteEfforts("");
-          return;
-        }
         if (target.id === "helper-status-filter") {
           state.helperStatusFilter = String(target.value || "");
           void loadHelperRuns();

@@ -29,20 +29,16 @@ func helperClientTimeout(timeoutSec int) time.Duration {
 	return time.Duration(effective)*time.Second + helperClientBuffer
 }
 
-// cmdHelper 分发 taskhub helper 子命令群。
+// cmdHelper 分发 taskhub helper 子命令群（无默认路由配置，每次调用必须显式传入 --executor/--model/--effort）。
 func cmdHelper(args []string) int {
 	if len(args) == 0 {
-		return fail(errors.New("usage: taskhub helper <inspect|review|test|triage|configure|route|list|show> ..."))
+		return fail(errors.New("usage: taskhub helper <inspect|review|test|triage|list|show> ..."))
 	}
 	sub := strings.ToLower(strings.TrimSpace(args[0]))
 	rest := args[1:]
 	switch sub {
 	case "inspect", "review", "test", "triage":
 		return cmdHelperRun(sub, rest)
-	case "configure":
-		return cmdHelperConfigure(rest)
-	case "route":
-		return cmdHelperRoute(rest)
 	case "list":
 		return cmdHelperList(rest)
 	case "show":
@@ -61,10 +57,14 @@ func cmdHelperRun(kind string, args []string) int {
 	return callAndPrintWithTimeout(roleArchitect, http.MethodPost, "/api/v1/helper/runs", req, helperClientTimeout(req.TimeoutSec))
 }
 
-// parseHelperRunArgs 解析 helper run 子命令参数并组装请求体。
+// parseHelperRunArgs 解析 helper run 子命令参数并组装请求体（强制显式指定执行器三元组）。
 func parseHelperRunArgs(kind string, args []string) (model.HelperRunRequest, error) {
 	fs := newCommand("helper " + kind)
-	repo := fs.String("repo", "", "仓库绝对路径")
+	executor := fs.String("executor", "", "必填：目标执行器 ID（须在线且支持 helper 能力）")
+	modelID := fs.String("model", "", "必填：目标模型 ID")
+	provider := fs.String("provider", "", "可选：模型提供方 ID")
+	effort := fs.String("effort", "", "必填：推理强度档位")
+	repo := fs.String("repo", "", "仓库路径或项目标识")
 	prompt := fs.String("prompt", "", "一次性的明确任务说明")
 	worktree := fs.String("worktree", "", "任务 worktree 绝对路径")
 	group := fs.String("group", "", "任务组 ID（仅索引关联）")
@@ -94,6 +94,15 @@ func parseHelperRunArgs(kind string, args []string) (model.HelperRunRequest, err
 	if len(pos) > 0 {
 		return model.HelperRunRequest{}, fmt.Errorf("unexpected positional arguments: %v", pos)
 	}
+	if err := mustString("executor", *executor); err != nil {
+		return model.HelperRunRequest{}, err
+	}
+	if err := mustString("model", *modelID); err != nil {
+		return model.HelperRunRequest{}, err
+	}
+	if err := mustString("effort", *effort); err != nil {
+		return model.HelperRunRequest{}, err
+	}
 	if err := mustString("repo", *repo); err != nil {
 		return model.HelperRunRequest{}, err
 	}
@@ -101,14 +110,18 @@ func parseHelperRunArgs(kind string, args []string) (model.HelperRunRequest, err
 		return model.HelperRunRequest{}, err
 	}
 	req := model.HelperRunRequest{
-		Kind:         kind,
-		Prompt:       strings.TrimSpace(*prompt),
-		RepoPath:     strings.TrimSpace(*repo),
-		WorktreePath: strings.TrimSpace(*worktree),
-		FocusPaths:   splitCSV(*focus),
-		GroupID:      strings.TrimSpace(*group),
-		TaskID:       strings.TrimSpace(*task),
-		TimeoutSec:   *timeout,
+		ExecutorID:      strings.TrimSpace(*executor),
+		ModelID:         strings.TrimSpace(*modelID),
+		Provider:        strings.TrimSpace(*provider),
+		ReasoningEffort: strings.TrimSpace(*effort),
+		Kind:            kind,
+		Prompt:          strings.TrimSpace(*prompt),
+		RepoPath:        strings.TrimSpace(*repo),
+		WorktreePath:    strings.TrimSpace(*worktree),
+		FocusPaths:      splitCSV(*focus),
+		GroupID:         strings.TrimSpace(*group),
+		TaskID:          strings.TrimSpace(*task),
+		TimeoutSec:      *timeout,
 	}
 	switch kind {
 	case "inspect":
@@ -137,53 +150,6 @@ func parseHelperRunArgs(kind string, args []string) (model.HelperRunRequest, err
 		}
 	}
 	return req, nil
-}
-
-// cmdHelperConfigure 校验并写入 Helper 路由。
-func cmdHelperConfigure(args []string) int {
-	fs := newCommand("helper configure")
-	executor := fs.String("executor", "", "执行器 ID")
-	modelID := fs.String("model", "", "模型 ID")
-	provider := fs.String("provider", "", "模型提供方 ID")
-	effort := fs.String("effort", "", "推理强度档位")
-	pos, err := parseArgs(fs, args)
-	if err != nil {
-		return fail(err)
-	}
-	if len(pos) > 0 {
-		return fail(fmt.Errorf("unexpected positional arguments: %v", pos))
-	}
-	for name, value := range map[string]string{
-		"executor": *executor,
-		"model":    *modelID,
-		"effort":   *effort,
-	} {
-		if strings.TrimSpace(value) == "" {
-			return fail(errors.New("missing required flag --" + name))
-		}
-	}
-	body := map[string]any{
-		"executor_id":      strings.TrimSpace(*executor),
-		"model_id":         strings.TrimSpace(*modelID),
-		"reasoning_effort": strings.TrimSpace(*effort),
-	}
-	if trimmed := strings.TrimSpace(*provider); trimmed != "" {
-		body["provider"] = trimmed
-	}
-	return callAndPrint(roleArchitect, http.MethodPut, "/api/v1/helper/route", body)
-}
-
-// cmdHelperRoute 查询当前架构师的 Helper 路由。
-func cmdHelperRoute(args []string) int {
-	fs := newCommand("helper route")
-	pos, err := parseArgs(fs, args)
-	if err != nil {
-		return fail(err)
-	}
-	if len(pos) > 0 {
-		return fail(fmt.Errorf("unexpected positional arguments: %v", pos))
-	}
-	return callAndPrint(roleArchitect, http.MethodGet, "/api/v1/helper/route", nil)
 }
 
 // cmdHelperList 按仓库/类型/任务组过滤 Helper 运行记录。

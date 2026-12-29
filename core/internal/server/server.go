@@ -398,8 +398,7 @@ func (s *Server) routes() {
 	mux.HandleFunc("GET /api/v1/tasks/{id}/diff", s.guardWithUICookie(roleAny, s.requireTaskArchitect(s.handleTaskDiff)))
 
 	// v2.2 Helper 打杂控制面：路由配置、同步运行、回调与留痕读取。
-	mux.HandleFunc("GET /api/v1/helper/route", s.guardWithUICookie(roleAny, s.handleHelperGetRoute))
-	mux.HandleFunc("PUT /api/v1/helper/route", s.guardWithUICookie(roleArchitect, s.handleHelperPutRoute))
+	// Helper 控制面（无全局/默认路由配置：每次调用必须显式传入执行器/模型/推理强度，经 TaskHub 派发与留痕）。
 	mux.HandleFunc("POST /api/v1/helper/runs", s.guard(roleArchitect, s.handleHelperCreateRun))
 	mux.HandleFunc("GET /api/v1/helper/runs", s.guardWithUICookie(roleAny, s.handleHelperListRuns))
 	mux.HandleFunc("GET /api/v1/helper/runs/{run_id}", s.guardWithUICookie(roleAny, s.handleHelperGetRun))

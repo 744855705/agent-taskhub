@@ -105,7 +105,12 @@ type HelperRunFilter struct {
 }
 
 // HelperRunRequest 是 POST /api/v1/helper/runs 与 CLI/MCP 的请求体。
+// 2.0 架构不再使用全局/持久化默认 Helper 路由：每次调用必须显式传入 ExecutorID / ModelID / ReasoningEffort。
 type HelperRunRequest struct {
+	ExecutorID        string   `json:"executor_id"`
+	ModelID           string   `json:"model_id"`
+	Provider          string   `json:"provider,omitempty"`
+	ReasoningEffort   string   `json:"reasoning_effort"`
 	Kind              string   `json:"kind"`
 	Prompt            string   `json:"prompt"`
 	RepoPath          string   `json:"repo_path"`

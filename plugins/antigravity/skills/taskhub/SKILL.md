@@ -32,7 +32,7 @@ description: Single-entry Architect orchestrator for TaskHub 2.0 (pure HTTP API 
 4. **事件驱动监管**：
    - `pending_approval`：对照任务目标与影响面审批方案（`approve-plan` / `reject-plan`）。
    - `executor_question`：依据既定设计直接答复，仅未决业务取舍升级用户。
-   - `pending_verify`：通过 API 查看交付摘要、问题账本与 TaskHub Managed Git diff；必要时使用 Helper（只读/只测，留痕存于服务端 `~/.taskhub/helper/runs/`）辅助复查；通过调 `approve-delivery`，不通过登记问题并 `request-rework`。
+   - `pending_verify`：通过 API 查看交付摘要、问题账本与 TaskHub Managed Git diff；必要时经 TaskHub 派发 Helper（只读/只测，留痕存于服务端 `~/.taskhub/helper/runs/`）辅助复查——**Helper 无任何默认/持久化路由配置**，每次调用前必须先查在线执行器并询问用户选定本次执行器、模型与推理强度，再显式传参调用；通过调 `approve-delivery`，不通过登记问题并 `request-rework`。
 5. **Managed Git 合入收口**：
    - 全部子任务完成后，调用 `POST /api/v1/groups/{id}/git/merge` 向执行器智能体下发合并任务（明确需求、修改清单、目标分支与 base commit），由执行器智能体完成合入与 `.worktrees/` 清理。
 

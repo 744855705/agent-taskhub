@@ -331,7 +331,8 @@ func (b *Broker) ReadArtifact(repoPath, relDir, relPath string) ([]byte, error) 
 	return b.artifacts.ReadArtifact(repoPath, relDir, relPath)
 }
 
-// Run 执行一次同步 Helper 调用：校验路由、派发 SSE、等待认领与回传、落盘并返回紧凑结果。
+// Run 执行一次同步 Helper 调用：强制校验本次显式传入的执行器/模型/推理强度（绝不使用默认或持久化路由）、
+// 经 TaskHub 派发 SSE、等待认领与回传、落盘并返回紧凑结果。
 func (b *Broker) Run(ctx context.Context, architectID string, req model.HelperRunRequest) (*model.HelperRunResponse, error) {
 	if b == nil || b.store == nil || b.executors == nil || b.dispatcher == nil {
 		return nil, errors.New("helper: broker is not initialized")
@@ -340,6 +341,10 @@ func (b *Broker) Run(ctx context.Context, architectID string, req model.HelperRu
 		ctx = context.Background()
 	}
 	arch := NormalizeArchitectID(architectID)
+	req.ExecutorID = strings.TrimSpace(req.ExecutorID)
+	req.ModelID = strings.TrimSpace(req.ModelID)
+	req.Provider = strings.TrimSpace(req.Provider)
+	req.ReasoningEffort = strings.TrimSpace(req.ReasoningEffort)
 	req.Kind = strings.ToLower(strings.TrimSpace(req.Kind))
 	req.Prompt = strings.TrimSpace(req.Prompt)
 	req.RepoPath = strings.TrimSpace(req.RepoPath)
@@ -351,26 +356,25 @@ func (b *Broker) Run(ctx context.Context, architectID string, req model.HelperRu
 	if !ok {
 		return nil, NewError(model.HelperErrRunner, fmt.Sprintf("unsupported helper kind %q", req.Kind))
 	}
-
-	route, err := b.store.GetHelperRoute(ctx, arch)
-	if err != nil {
-		if errors.Is(err, model.ErrNotFound) {
-			candidates, listErr := b.helperCandidates(ctx)
-			if listErr != nil {
-				candidates = []Candidate{}
-			}
-			return nil, &Error{
-				Code:       model.HelperErrNotConfigured,
-				Message:    fmt.Sprintf("no helper route configured for architect %q", arch),
-				Candidates: candidates,
-			}
+	if req.ExecutorID == "" || req.ModelID == "" || req.ReasoningEffort == "" {
+		candidates, listErr := b.helperCandidates(ctx)
+		if listErr != nil {
+			candidates = []Candidate{}
 		}
-		return nil, NewError(model.HelperErrRunner, "load helper route: "+err.Error())
+		return nil, &Error{
+			Code:       model.HelperErrNotConfigured,
+			Message:    "executor_id, model_id and reasoning_effort must be explicitly selected before calling helper",
+			Candidates: candidates,
+		}
 	}
-	if route == nil {
-		return nil, NewError(model.HelperErrNotConfigured, fmt.Sprintf("no helper route configured for architect %q", arch))
+	route := &model.HelperRoute{
+		ArchitectID:     arch,
+		ExecutorID:      req.ExecutorID,
+		ModelID:         req.ModelID,
+		Provider:        req.Provider,
+		ReasoningEffort: req.ReasoningEffort,
 	}
-	executorID := strings.TrimSpace(route.ExecutorID)
+	executorID := route.ExecutorID
 	execRecord, err := b.executors.Get(ctx, executorID)
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {

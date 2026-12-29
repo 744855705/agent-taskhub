@@ -19,7 +19,6 @@ func TestConsoleProfileBadgeAndDropdownMarkers(t *testing.T) {
 		"executorDisplayLabel",
 		"[profile:",
 		"executorOptionLabel",
-		"renderHelperRouteForm",
 	} {
 		if !strings.Contains(script, marker) {
 			t.Fatalf("app.js missing profile marker %s", marker)

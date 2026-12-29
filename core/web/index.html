@@ -423,45 +423,11 @@
       </div>
     </section>
     <section id="tab-helper" class="tab-panel" role="tabpanel" aria-label="Helper 助手">
-      <section id="helper-route-card" class="card helper-route-card">
-        <div class="card-head">
-          <div>
-            <h2>Helper 路由配置</h2>
-            <p class="muted">按架构师独立保存 Helper 三元组：仅筛选在线且声明 helper 能力的执行器 → 其上报模型 → 该模型支持的推理强度</p>
-          </div>
-          <button id="helper-route-refresh" class="btn btn-ghost btn-sm" type="button">刷新路由</button>
-        </div>
-        <div class="helper-route-grid">
-          <label class="form-row" for="helper-architect-input">
-            <span>架构师 ID（默认 antigravity）</span>
-            <input id="helper-architect-input" type="text" list="helper-architect-list" value="antigravity" autocomplete="off" placeholder="例如 antigravity">
-            <datalist id="helper-architect-list"></datalist>
-          </label>
-          <label class="form-row" for="helper-route-executor">
-            <span>执行器</span>
-            <select id="helper-route-executor"></select>
-          </label>
-          <label class="form-row" for="helper-route-model">
-            <span>模型</span>
-            <select id="helper-route-model"></select>
-          </label>
-          <label class="form-row" for="helper-route-effort">
-            <span>推理强度</span>
-            <select id="helper-route-effort"></select>
-          </label>
-        </div>
-        <div id="helper-architect-picks" class="helper-architect-picks"></div>
-        <p id="helper-route-hint" class="hint helper-route-hint"></p>
-        <div class="form-actions">
-          <button id="helper-route-save" class="btn btn-primary" type="button">保存 Helper 路由</button>
-        </div>
-      </section>
-
       <section class="card helper-history-card">
         <div class="card-head">
           <div>
-            <h2>Helper 运行历史</h2>
-            <p class="muted">GET /api/v1/helper/runs · 按功能类型、状态、仓库 / 任务组过滤，点击运行记录打开全量留痕复核</p>
+            <h2>Helper 运行历史（按次经 TaskHub 派发）</h2>
+            <p class="muted">Helper 不保留全局/默认配置：每次调用前由架构师向用户确认在线执行器、模型与推理强度后经 TaskHub API 下发，全量留痕集中存放在服务端供下方复核</p>
           </div>
           <button id="helper-runs-refresh" class="btn btn-ghost btn-sm" type="button">刷新历史</button>
         </div>

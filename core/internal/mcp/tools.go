@@ -43,7 +43,6 @@ func (s *Server) architectTools() []tool {
 		s.helperReviewTool(),
 		s.helperTestTool(),
 		s.helperTriageTool(),
-		s.helperConfigureTool(),
 	}
 }
 
