@@ -198,6 +198,15 @@ func (s *Server) checkWatchdogState(ctx context.Context, state *model.TaskRuntim
 	}
 	cfg := s.watchdogSnapshot()
 
+	// 额度/配额耗尽：架构师与系统绝不擅自换模型，立即暂停当前任务、阻塞本组后续派发并推送人工。
+	if (state.RuntimeStatus == model.RuntimeError || state.RuntimeStatus == model.RuntimeIdle) &&
+		classifyQuotaError(state.LastError) {
+		if _, err := s.pauseGroupForQuota(ctx, task, state.LastError); err != nil && ctx.Err() == nil {
+			s.logger.Printf("pause group %s for quota: %v", task.GroupID, err)
+		}
+		return
+	}
+
 	// 极端失联保底：已绑会话且心跳超时、尚未熔断 → 标 disconnected 并推一次 session_stalled。
 	// 若守护进程刚重启（last_heartbeat_at 早于 s.started），从 s.started 起算宽限期，
 	// 避免服务重上线 5 秒后就在桥接还没来得及重连时把所有旧任务误打成停摆/失联。
@@ -239,13 +248,33 @@ func (s *Server) checkWatchdogState(ctx context.Context, state *model.TaskRuntim
 		if strings.TrimSpace(message) == "" {
 			return
 		}
-		if _, seq, nudgeErr := s.engine.RecordNudge(ctx, task.TaskID, message, true); nudgeErr == nil {
+		_, seq, applied, nudgeErr := s.engine.RecordAutoNudgeIfEligible(ctx, task.TaskID, message, cfg.maxAutoNudges)
+		if nudgeErr != nil {
+			if ctx.Err() == nil {
+				s.logger.Printf("watchdog auto nudge %s: %v", task.TaskID, nudgeErr)
+			}
+			return
+		}
+		if applied {
 			s.publishNewEvents(ctx)
-			s.publishWakeWithMessage(task, string(task.Status), seq, message)
-		} else if ctx.Err() == nil {
-			s.logger.Printf("watchdog auto nudge %s: %v", task.TaskID, nudgeErr)
+			fresh := task
+			if latest, getErr := s.engine.GetTask(ctx, task.TaskID); getErr == nil && latest != nil {
+				fresh = latest
+			}
+			s.publishWakeWithMessage(fresh, string(fresh.Status), seq, message)
 		}
 		return
+	}
+	// 网络不可达/Provider 不可用且 2 次自动推动仍失败：触发任务组唯一梯度恢复器。
+	// 不触发普通停摆熔断；仅暂停故障任务并阻塞本组尚未开启的后续任务。
+	if errText := firstNonEmptyText(state.LastError, task.EscalationReason); classifyNetworkOrProviderError(errText) {
+		if _, err := s.startGroupBackoff(ctx, task, errText); err != nil {
+			if ctx.Err() == nil {
+				s.logger.Printf("start group backoff %s: %v", task.TaskID, err)
+			}
+		} else {
+			return
+		}
 	}
 	if !state.StalledEmitted {
 		reason := fmt.Sprintf("自动抽动已达上限 %d 次仍处于 %s（末条摘要：%s）",

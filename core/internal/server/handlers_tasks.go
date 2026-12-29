@@ -260,7 +260,11 @@ func (s *Server) handleListGroups(w http.ResponseWriter, r *http.Request) {
 		}
 		groups = filtered
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "groups": groups})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"groups":     groups,
+		"recoveries": s.groupRecoveryMap(r.Context()),
+	})
 }
 
 // groupMatchesStatusFilter 统一 ?status= 口径：active 表示所有非终态组
@@ -286,10 +290,12 @@ func (s *Server) handleGetGroup(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, err)
 		return
 	}
+	groupRecovery, _ := s.engine.GetGroupRecovery(r.Context(), group.GroupID)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":    true,
-		"group": group,
-		"tasks": tasks,
+		"ok":       true,
+		"group":    group,
+		"tasks":    tasks,
+		"recovery": groupRecovery,
 	})
 }
 
@@ -401,12 +407,16 @@ func (s *Server) handleReleaseTask(w http.ResponseWriter, r *http.Request) {
 	warnings := make([]string, 0)
 	if unlocked {
 		if group, gErr := s.engine.GetGroup(ctx, task.GroupID); gErr == nil && group.DispatchMode == model.DispatchAuto {
-			launched, _, dispatchErr := s.ensureDispatchedWorktree(ctx, group, task.TaskID)
-			if dispatchErr != nil {
-				warnings = append(warnings, task.TaskID+": "+dispatchErr.Error())
+			if rec := s.groupRecoveryBlocked(ctx, group.GroupID); rec != nil {
+				warnings = append(warnings, task.TaskID+": 任务组级恢复器处于 "+rec.State+" 状态，已阻塞自动派发")
 			} else {
-				task = launched
-				s.launchTask(ctx, group, launched)
+				launched, _, dispatchErr := s.ensureDispatchedWorktree(ctx, group, task.TaskID)
+				if dispatchErr != nil {
+					warnings = append(warnings, task.TaskID+": "+dispatchErr.Error())
+				} else {
+					task = launched
+					s.launchTask(ctx, group, launched)
+				}
 			}
 		}
 	}
@@ -705,6 +715,18 @@ func (s *Server) handleClaim(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	taskID := strings.TrimSpace(r.PathValue("id"))
+	current, curErr := s.engine.GetTask(ctx, taskID)
+	if curErr != nil {
+		s.writeErr(w, curErr)
+		return
+	}
+	if current.Status == model.StatusReady {
+		if rec := s.groupRecoveryBlocked(ctx, current.GroupID); rec != nil {
+			writeError(w, http.StatusConflict, "group_recovery_active",
+				"任务组 "+current.GroupID+" 正处于组级恢复状态（"+rec.State+"），尚未开启的任务暂不可认领")
+			return
+		}
+	}
 	claimed, seq, err := s.engine.ClaimTask(ctx, taskID, strings.TrimSpace(req.Executor), strings.TrimSpace(req.SessionID))
 	if err != nil {
 		s.writeErr(w, err)

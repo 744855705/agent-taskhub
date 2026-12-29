@@ -134,6 +134,10 @@ func (s *Server) replayPendingLaunches(ctx context.Context, w http.ResponseWrite
 		return 0, err
 	}
 	for _, group := range groups {
+		if s.groupRecoveryBlocked(ctx, group.GroupID) != nil {
+			// 任务组处于组级梯度恢复/全线暂停/额度暂停时，阻塞所有尚未开启任务的开窗补推。
+			continue
+		}
 		tasks, err := s.engine.ListTasks(ctx, group.GroupID, string(model.StatusReady))
 		if err != nil {
 			return 0, err

@@ -25,17 +25,28 @@ import (
 // cmdServe 启动 HTTP/SSE 服务。--daemon 由自拉起路径传入，仅影响日志措辞。
 func cmdServe(args []string) int {
 	fs := newCommand("serve")
-	addr := fs.String("addr", "", "监听地址（仅回环），默认取 TASKHUB_ADDR")
+	addr := fs.String("addr", "", "兼容旧参数：监听地址（仅回环），默认取 TASKHUB_ADDR")
+	listen := fs.String("listen", "", "显式监听地址（默认 127.0.0.1:7420；跨机可传 0.0.0.0:7420）")
 	daemonMode := fs.Bool("daemon", false, "以守护进程方式运行（由 taskhub up/ui 自拉起时使用）")
 	if _, err := parseArgs(fs, args); err != nil {
 		return fail(err)
 	}
 	home := daemon.HomeDir()
-	listenAddr := strings.TrimSpace(*addr)
-	if listenAddr == "" {
-		listenAddr = daemon.Addr()
+	var (
+		normalized string
+		err        error
+	)
+	switch {
+	case strings.TrimSpace(*listen) != "":
+		// 显式 --listen 允许 0.0.0.0 / 内网 IP 跨机监听；缺省与旧 --addr 仍只允许回环。
+		normalized, err = daemon.NormalizeServeAddr(*listen)
+	default:
+		listenAddr := strings.TrimSpace(*addr)
+		if listenAddr == "" {
+			listenAddr = daemon.Addr()
+		}
+		normalized, err = daemon.NormalizeAddr(listenAddr)
 	}
-	normalized, err := daemon.NormalizeAddr(listenAddr)
 	if err != nil {
 		return fail(err)
 	}
