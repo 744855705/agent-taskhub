@@ -601,12 +601,15 @@ func cmdMCP(ctx context.Context, e *env, args []string) error {
 // ---- install / uninstall ----
 
 type installMarker struct {
-	Version   string   `json:"version"`
-	Host      string   `json:"host"`
-	Role      string   `json:"role"`
-	Files     []string `json:"files,omitempty"`
-	MCPConfig string   `json:"mcp_config,omitempty"`
-	MCPServer string   `json:"mcp_server,omitempty"`
+	Version       string   `json:"version"`
+	Host          string   `json:"host"`
+	Role          string   `json:"role"`
+	Files         []string `json:"files,omitempty"`
+	DeployedPaths []string `json:"deployed_paths,omitempty"`
+	MCPConfig     string   `json:"mcp_config,omitempty"`
+	MCPFormat     string   `json:"mcp_format,omitempty"`
+	MCPServer     string   `json:"mcp_server,omitempty"`
+	DSHProfiles   []string `json:"dsh_profiles,omitempty"`
 }
 
 func standardBinaryPath() (string, error) {
@@ -732,22 +735,26 @@ func cmdInstall(ctx context.Context, e *env, args []string) error {
 	}
 	marker := installMarker{Version: newVersion, Host: manifest.Host, Role: role}
 	installedFiles := make([]string, 0, len(manifest.Files))
+	deployedPaths := make([]string, 0, len(manifest.Files)+1)
 	for _, file := range manifest.Files {
 		if strings.TrimSpace(file.Host) != "" && strings.ToLower(strings.TrimSpace(file.Host)) != manifest.Host {
+			continue
+		}
+		if strings.TrimSpace(file.Role) != "" && strings.ToLower(strings.TrimSpace(file.Role)) != role {
 			continue
 		}
 		sourceRel := strings.TrimSpace(file.Source)
 		if sourceRel == "" {
 			sourceRel = strings.TrimSpace(file.Target)
 		}
-		targetRel := strings.TrimSpace(file.Target)
-		if targetRel == "" {
-			targetRel = sourceRel
+		targetSpec := strings.TrimSpace(file.Target)
+		if targetSpec == "" {
+			targetSpec = sourceRel
 		}
-		if sourceRel == "" || targetRel == "" {
+		if sourceRel == "" || targetSpec == "" {
 			continue
 		}
-		base := filepath.Base(targetRel)
+		base := filepath.Base(targetSpec)
 		if base == binaryName || base == binaryName+".exe" {
 			continue
 		}
@@ -755,30 +762,34 @@ func cmdInstall(ctx context.Context, e *env, args []string) error {
 		if err != nil {
 			return err
 		}
-		dst, err := joinUnder(hostConfigDir, targetRel)
+		dst, isHomeTarget, err := resolvePluginTargetPath(hostConfigDir, targetSpec)
 		if err != nil {
 			return err
 		}
-		data, err := os.ReadFile(src)
+		if err := deployPluginEntry(src, dst, file.Executable); err != nil {
+			return err
+		}
+		installedFiles = append(installedFiles, targetSpec)
+		if isHomeTarget {
+			deployedPaths = append(deployedPaths, dst)
+		}
+	}
+	if manifest.Host == "codex" {
+		if bridgeBinPath, err := installCodexBridgeLauncher(hostConfigDir); err == nil && bridgeBinPath != "" {
+			deployedPaths = append(deployedPaths, bridgeBinPath)
+			output["codex_bridge_bin"] = bridgeBinPath
+		}
+	}
+	if manifest.Host == "dsh" {
+		updatedProfiles, err := registerDSHBridgeInProfiles(filepath.Join(hostConfigDir, "dsh-taskhub-bridge"))
 		if err != nil {
-			return fmt.Errorf("read plugin file %q: %w", src, err)
-		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 			return err
 		}
-		mode := os.FileMode(0o600)
-		if info, statErr := os.Stat(src); statErr == nil {
-			mode = info.Mode().Perm()
-			if mode&0o077 != 0 && mode&0o111 == 0 {
-				mode = 0o600
-			}
-		}
-		if err := os.WriteFile(dst, data, mode); err != nil {
-			return err
-		}
-		installedFiles = append(installedFiles, targetRel)
+		marker.DSHProfiles = updatedProfiles
+		output["dsh_profiles"] = updatedProfiles
 	}
 	marker.Files = installedFiles
+	marker.DeployedPaths = deployedPaths
 
 	store, err := e.stateStore()
 	if err != nil {
@@ -815,24 +826,44 @@ func cmdInstall(ctx context.Context, e *env, args []string) error {
 		if strings.TrimSpace(serverName) == "" {
 			serverName = "taskhub"
 		}
+		mcpFormat := strings.ToLower(strings.TrimSpace(manifest.MCPConfig.Format))
+		if mcpFormat == "" {
+			mcpFormat = "json"
+		}
 		mcpPath := filepath.Join(hostConfigDir, "mcp.json")
-		if err := agentcli.SafeMergeJSONMCPConfig(mcpPath, serverName, entry); err != nil {
-			return err
+		if strings.TrimSpace(manifest.MCPConfig.ConfigPath) != "" {
+			resolved, _, err := resolvePluginTargetPath(hostConfigDir, manifest.MCPConfig.ConfigPath)
+			if err != nil {
+				return err
+			}
+			mcpPath = resolved
+		}
+		switch mcpFormat {
+		case "toml":
+			if err := safeMergeTOMLMCPConfig(mcpPath, serverName, entry); err != nil {
+				return err
+			}
+		default:
+			if err := agentcli.SafeMergeJSONMCPConfig(mcpPath, serverName, entry); err != nil {
+				return err
+			}
 		}
 		marker.MCPConfig = mcpPath
+		marker.MCPFormat = mcpFormat
 		marker.MCPServer = serverName
-		output["mcp_config"] = map[string]any{"path": mcpPath, "server_name": serverName}
+		output["mcp_config"] = map[string]any{"path": mcpPath, "format": mcpFormat, "server_name": serverName}
 	}
 	markerPath := filepath.Join(hostConfigDir, "taskhub-agent-install.json")
 	if err := writeInstallMarker(markerPath, marker); err != nil {
 		return err
 	}
 	output["manifest"] = map[string]any{
-		"package_type": manifest.PackageType,
-		"version":      manifest.Version,
-		"host":         manifest.Host,
-		"default_role": manifest.DefaultRole,
-		"files":        installedFiles,
+		"package_type":   manifest.PackageType,
+		"version":        manifest.Version,
+		"host":           manifest.Host,
+		"default_role":   manifest.DefaultRole,
+		"files":          installedFiles,
+		"deployed_paths": deployedPaths,
 	}
 	return printJSON(e.stdout, output)
 }
@@ -948,17 +979,39 @@ func cleanupHostInstall(hostConfigDir string) error {
 		return fmt.Errorf("parse install marker: %w", err)
 	}
 	for _, rel := range marker.Files {
+		if strings.HasPrefix(strings.ReplaceAll(strings.TrimSpace(rel), `\`, "/"), "~/") {
+			continue
+		}
 		path, err := joinUnder(hostConfigDir, rel)
 		if err != nil {
 			return err
 		}
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		if err := os.RemoveAll(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	for _, absPath := range marker.DeployedPaths {
+		if strings.TrimSpace(absPath) == "" {
+			continue
+		}
+		if err := os.RemoveAll(absPath); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	if len(marker.DSHProfiles) > 0 {
+		if err := unregisterDSHBridgeFromProfiles(marker.DSHProfiles); err != nil {
 			return err
 		}
 	}
 	if marker.MCPConfig != "" && marker.MCPServer != "" {
-		if err := removeMCPEntry(marker.MCPConfig, marker.MCPServer); err != nil {
-			return err
+		if marker.MCPFormat == "toml" {
+			if err := removeTOMLMCPEntry(marker.MCPConfig, marker.MCPServer); err != nil {
+				return err
+			}
+		} else {
+			if err := removeMCPEntry(marker.MCPConfig, marker.MCPServer); err != nil {
+				return err
+			}
 		}
 	}
 	if err := os.Remove(markerPath); err != nil && !os.IsNotExist(err) {
@@ -966,6 +1019,291 @@ func cleanupHostInstall(hostConfigDir string) error {
 	}
 	_ = os.Remove(hostConfigDir) // only succeeds when empty
 	return nil
+}
+
+func resolvePluginTargetPath(hostConfigDir, targetSpec string) (string, bool, error) {
+	normalized := strings.ReplaceAll(strings.TrimSpace(targetSpec), `\`, "/")
+	if strings.HasPrefix(normalized, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", false, err
+		}
+		rel := strings.TrimPrefix(normalized, "~/")
+		dst, err := joinUnder(home, filepath.FromSlash(rel))
+		if err != nil {
+			return "", false, err
+		}
+		return dst, true, nil
+	}
+	dst, err := joinUnder(hostConfigDir, filepath.FromSlash(normalized))
+	if err != nil {
+		return "", false, err
+	}
+	return dst, false, nil
+}
+
+func deployPluginEntry(src, dst string, forceExec bool) error {
+	info, err := os.Stat(src)
+	if err != nil {
+		return fmt.Errorf("stat plugin source %q: %w", src, err)
+	}
+	if !info.IsDir() {
+		return copySinglePluginFile(src, dst, info.Mode().Perm(), forceExec)
+	}
+	// Replace an existing symlink/file at dst before copying a directory tree.
+	if existing, err := os.Lstat(dst); err == nil {
+		if existing.Mode()&os.ModeSymlink != 0 || !existing.IsDir() {
+			if err := os.Remove(dst); err != nil {
+				return err
+			}
+		}
+	}
+	return filepath.Walk(src, func(path string, fi os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := dst
+		if rel != "." {
+			target = filepath.Join(dst, rel)
+		}
+		if fi.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		return copySinglePluginFile(path, target, fi.Mode().Perm(), forceExec)
+	})
+}
+
+func copySinglePluginFile(src, dst string, mode os.FileMode, forceExec bool) error {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return fmt.Errorf("read plugin file %q: %w", src, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	if forceExec || mode&0o111 != 0 {
+		mode = 0o755
+	} else if mode == 0 {
+		mode = 0o644
+	}
+	return os.WriteFile(dst, data, mode)
+}
+
+func installCodexBridgeLauncher(hostConfigDir string) (string, error) {
+	bridgeScript := filepath.Join(hostConfigDir, "codex-taskhub-bridge", "bin", "codex-taskhub-bridge.mjs")
+	if _, err := os.Stat(bridgeScript); err != nil {
+		return "", nil
+	}
+	_ = os.Chmod(bridgeScript, 0o755)
+	targetBin, err := standardBinaryPath()
+	if err != nil {
+		return "", err
+	}
+	binDir := filepath.Dir(targetBin)
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		return "", err
+	}
+	if runtime.GOOS == "windows" {
+		cmdPath := filepath.Join(binDir, "codex-taskhub-bridge.cmd")
+		content := fmt.Sprintf("@echo off\r\nnode \"%s\" %%*\r\n", bridgeScript)
+		if err := os.WriteFile(cmdPath, []byte(content), 0o755); err != nil {
+			return "", err
+		}
+		return cmdPath, nil
+	}
+	linkPath := filepath.Join(binDir, "codex-taskhub-bridge")
+	_ = os.Remove(linkPath)
+	if err := os.Symlink(bridgeScript, linkPath); err != nil {
+		return "", err
+	}
+	return linkPath, nil
+}
+
+func registerDSHBridgeInProfiles(bridgeDir string) ([]string, error) {
+	if _, err := os.Stat(bridgeDir); err != nil {
+		return nil, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	profilesRoot := filepath.Join(home, ".dsh", "profiles")
+	entries, err := os.ReadDir(profilesRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	updated := make([]string, 0)
+	fileDep := "file:" + filepath.ToSlash(bridgeDir)
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		pkgPath := filepath.Join(profilesRoot, entry.Name(), "package.json")
+		raw, err := os.ReadFile(pkgPath)
+		if err != nil {
+			continue
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			continue
+		}
+		deps, _ := doc["dependencies"].(map[string]any)
+		if deps == nil {
+			deps = map[string]any{}
+			doc["dependencies"] = deps
+		}
+		deps["dsh-taskhub-bridge"] = fileDep
+
+		dshObj, _ := doc["dsh"].(map[string]any)
+		if dshObj == nil {
+			dshObj = map[string]any{}
+			doc["dsh"] = dshObj
+		}
+		profObj, _ := dshObj["profile"].(map[string]any)
+		if profObj == nil {
+			profObj = map[string]any{}
+			dshObj["profile"] = profObj
+		}
+		rawBundles, _ := profObj["bundles"].([]any)
+		hasBundle := false
+		for _, b := range rawBundles {
+			if s, ok := b.(string); ok && s == "dsh-taskhub-bridge" {
+				hasBundle = true
+				break
+			}
+		}
+		if !hasBundle {
+			profObj["bundles"] = append(rawBundles, "dsh-taskhub-bridge")
+		}
+		out, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			return updated, err
+		}
+		out = append(out, '\n')
+		if err := os.WriteFile(pkgPath, out, 0o644); err != nil {
+			return updated, err
+		}
+		updated = append(updated, pkgPath)
+	}
+	return updated, nil
+}
+
+func unregisterDSHBridgeFromProfiles(profilePkgPaths []string) error {
+	for _, pkgPath := range profilePkgPaths {
+		raw, err := os.ReadFile(pkgPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return err
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			continue
+		}
+		if deps, ok := doc["dependencies"].(map[string]any); ok {
+			delete(deps, "dsh-taskhub-bridge")
+		}
+		if dshObj, ok := doc["dsh"].(map[string]any); ok {
+			if profObj, ok := dshObj["profile"].(map[string]any); ok {
+				if rawBundles, ok := profObj["bundles"].([]any); ok {
+					filtered := make([]any, 0, len(rawBundles))
+					for _, b := range rawBundles {
+						if s, ok := b.(string); ok && s == "dsh-taskhub-bridge" {
+							continue
+						}
+						filtered = append(filtered, b)
+					}
+					profObj["bundles"] = filtered
+				}
+			}
+		}
+		out, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			return err
+		}
+		out = append(out, '\n')
+		if err := os.WriteFile(pkgPath, out, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func safeMergeTOMLMCPConfig(path, serverName string, entry map[string]any) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	existing := ""
+	if raw, err := os.ReadFile(path); err == nil {
+		existing = string(raw)
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	sectionHeader := fmt.Sprintf("[mcp_servers.%s]", serverName)
+	cleaned := removeTOMLSection(existing, sectionHeader)
+
+	var b strings.Builder
+	trimmed := strings.TrimRight(cleaned, "\r\n")
+	if trimmed != "" {
+		b.WriteString(trimmed)
+		b.WriteString("\n\n")
+	}
+	b.WriteString(sectionHeader)
+	b.WriteString("\n")
+	if cmd, _ := entry["command"].(string); cmd != "" {
+		b.WriteString(fmt.Sprintf("command = %q\n", cmd))
+	}
+	if rawArgs, ok := entry["args"].([]any); ok && len(rawArgs) > 0 {
+		quoted := make([]string, 0, len(rawArgs))
+		for _, a := range rawArgs {
+			quoted = append(quoted, fmt.Sprintf("%q", fmt.Sprint(a)))
+		}
+		b.WriteString("args = [" + strings.Join(quoted, ", ") + "]\n")
+	}
+	return os.WriteFile(path, []byte(b.String()), 0o600)
+}
+
+func removeTOMLMCPEntry(path, serverName string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	cleaned := removeTOMLSection(string(raw), fmt.Sprintf("[mcp_servers.%s]", serverName))
+	if strings.TrimSpace(cleaned) == "" {
+		return os.Remove(path)
+	}
+	return os.WriteFile(path, []byte(strings.TrimRight(cleaned, "\r\n")+"\n"), 0o600)
+}
+
+func removeTOMLSection(doc, header string) string {
+	lines := strings.Split(strings.ReplaceAll(doc, "\r\n", "\n"), "\n")
+	out := make([]string, 0, len(lines))
+	skip := false
+	for _, line := range lines {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(trim, "[") && strings.HasSuffix(trim, "]") {
+			if trim == header {
+				skip = true
+				continue
+			}
+			skip = false
+		}
+		if !skip {
+			out = append(out, line)
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 func removeMCPEntry(path, serverName string) error {

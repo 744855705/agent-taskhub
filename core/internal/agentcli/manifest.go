@@ -24,12 +24,14 @@ type Manifest struct {
 	MCPConfig   *MCPConfig     `json:"mcp_config,omitempty"`
 }
 
-// ManifestFile describes one packaged file. It accepts either a plain string
-// (source == target) or an object with source/target/host keys.
+// ManifestFile describes one packaged file or directory. It accepts either a
+// plain string (source == target) or an object with source/target/host/role keys.
 type ManifestFile struct {
-	Source string `json:"source,omitempty"`
-	Target string `json:"target,omitempty"`
-	Host   string `json:"host,omitempty"`
+	Source     string `json:"source,omitempty"`
+	Target     string `json:"target,omitempty"`
+	Host       string `json:"host,omitempty"`
+	Role       string `json:"role,omitempty"`
+	Executable bool   `json:"executable,omitempty"`
 }
 
 // UnmarshalJSON accepts both "plugin/file.js" and {"source":...,"target":...}.
@@ -51,8 +53,11 @@ func (f *ManifestFile) UnmarshalJSON(data []byte) error {
 }
 
 // MCPConfig declares the host MCP server entry shipped by a plugin package. It
-// accepts either {"server_name":...,"entry":{...}} or a bare entry object.
+// accepts either {"config_path":...,"format":...,"server_name":...,"entry":{...}}
+// or a bare entry object.
 type MCPConfig struct {
+	ConfigPath string         `json:"config_path,omitempty"`
+	Format     string         `json:"format,omitempty"`
 	ServerName string         `json:"server_name,omitempty"`
 	Entry      map[string]any `json:"entry,omitempty"`
 }
@@ -65,7 +70,9 @@ func (c *MCPConfig) UnmarshalJSON(data []byte) error {
 	}
 	_, hasName := raw["server_name"]
 	_, hasEntry := raw["entry"]
-	if hasName || hasEntry {
+	_, hasConfigPath := raw["config_path"]
+	_, hasFormat := raw["format"]
+	if hasName || hasEntry || hasConfigPath || hasFormat {
 		type alias MCPConfig
 		var wrapped alias
 		if err := json.Unmarshal(data, &wrapped); err != nil {
@@ -142,7 +149,7 @@ func normalizeAndValidateManifest(manifest *Manifest) error {
 			}
 		}
 		if file.Target != "" {
-			if err := validateRelativePackagePath("target", file.Target); err != nil {
+			if err := validateTargetPackagePath("target", file.Target); err != nil {
 				return fmt.Errorf("%w: files[%d]: %v", ErrInvalidManifest, i, err)
 			}
 		}
@@ -151,8 +158,30 @@ func normalizeAndValidateManifest(manifest *Manifest) error {
 				return fmt.Errorf("%w: files[%d]: %v", ErrInvalidManifest, i, err)
 			}
 		}
+		if file.Role != "" {
+			role, err := normalizeRole(file.Role)
+			if err != nil {
+				return fmt.Errorf("%w: files[%d]: %v", ErrInvalidManifest, i, err)
+			}
+			file.Role = role
+		}
 	}
 	if manifest.MCPConfig != nil {
+		manifest.MCPConfig.ConfigPath = strings.TrimSpace(manifest.MCPConfig.ConfigPath)
+		if manifest.MCPConfig.ConfigPath != "" {
+			if err := validateTargetPackagePath("mcp_config.config_path", manifest.MCPConfig.ConfigPath); err != nil {
+				return fmt.Errorf("%w: %v", ErrInvalidManifest, err)
+			}
+		}
+		manifest.MCPConfig.Format = strings.ToLower(strings.TrimSpace(manifest.MCPConfig.Format))
+		if manifest.MCPConfig.Format == "" {
+			manifest.MCPConfig.Format = "json"
+		}
+		switch manifest.MCPConfig.Format {
+		case "json", "toml", "yaml":
+		default:
+			return fmt.Errorf("%w: mcp_config.format %q must be json, toml, or yaml", ErrInvalidManifest, manifest.MCPConfig.Format)
+		}
 		manifest.MCPConfig.ServerName = strings.TrimSpace(manifest.MCPConfig.ServerName)
 		if manifest.MCPConfig.ServerName == "" {
 			manifest.MCPConfig.ServerName = "taskhub"
@@ -162,6 +191,19 @@ func normalizeAndValidateManifest(manifest *Manifest) error {
 		}
 	}
 	return nil
+}
+
+// validateTargetPackagePath allows either a package-relative path or a
+// home-relative path starting with "~/" (used to target real host plugin/skill
+// directories such as "~/.gemini/config/plugins/plan-and-verify").
+func validateTargetPackagePath(kind, value string) error {
+	trimmed := strings.TrimSpace(value)
+	normalized := strings.ReplaceAll(trimmed, `\`, "/")
+	if strings.HasPrefix(normalized, "~/") {
+		rest := strings.TrimPrefix(normalized, "~/")
+		return validateRelativePackagePath(kind, rest)
+	}
+	return validateRelativePackagePath(kind, value)
 }
 
 func validateRelativePackagePath(kind, value string) error {

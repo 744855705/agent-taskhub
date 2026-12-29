@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 $ErrorActionPreference = 'Stop'
 
 $Usage = @'
@@ -146,7 +146,7 @@ function Copy-IntoStage([string]$Stage, [string]$RelPath) {
     Copy-Item -LiteralPath $src -Destination $dest -Recurse -Force
 }
 
-function Write-Manifest([string]$Path, [string]$PackageType, [string]$PackageName, [string]$HostName, [string]$Role, [string]$Binary, [string[]]$Contents) {
+function Write-Manifest([string]$Path, [string]$PackageType, [string]$PackageName, [string]$HostName, [string]$Role, [string]$Binary, [object[]]$Files, [object]$MCPConfig, [string[]]$Contents) {
     $manifest = [ordered]@{
         package_type = $PackageType
         package_name = $PackageName
@@ -161,8 +161,14 @@ function Write-Manifest([string]$Path, [string]$PackageType, [string]$PackageNam
     $manifest['binary'] = $Binary
     $manifest['build_commit'] = $BuildCommit
     $manifest['created_at'] = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    if ($null -ne $Files -and $Files.Count -gt 0) {
+        $manifest['files'] = @($Files)
+    }
+    if ($null -ne $MCPConfig) {
+        $manifest['mcp_config'] = $MCPConfig
+    }
     $manifest['contents'] = @($Contents)
-    $json = ($manifest | ConvertTo-Json -Depth 6)
+    $json = ($manifest | ConvertTo-Json -Depth 8)
     Write-Utf8NoBom $Path ($json + "`n")
 }
 
@@ -188,7 +194,7 @@ function New-Package([string]$Stage, [string]$BaseName) {
     $produced.Add($BaseName + "." + $ext)
 }
 
-function New-PluginStage([string]$HostName, [string]$Role, [string[]]$Paths) {
+function New-PluginStage([string]$HostName, [string]$Role, [object[]]$Files, [object]$MCPConfig, [string[]]$Paths) {
     $base = "taskhub-plugin-$HostName-$Version-$TargetOs-$TargetArch"
     $stage = Join-Path $stageRoot $base
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
@@ -201,7 +207,7 @@ function New-PluginStage([string]$HostName, [string]$Role, [string[]]$Paths) {
     }
     $contents.Add('manifest.json')
     $contents.Add('INSTALL_FOR_AGENT.md')
-    Write-Manifest (Join-Path $stage 'manifest.json') 'plugin' ("taskhub-plugin-$HostName") $HostName $Role $agent $contents.ToArray()
+    Write-Manifest (Join-Path $stage 'manifest.json') 'plugin' ("taskhub-plugin-$HostName") $HostName $Role $agent $Files $MCPConfig $contents.ToArray()
     New-Package $stage $base
 }
 
@@ -318,13 +324,25 @@ taskhub-agent hub test <alias> --agent <agent-id>
         New-Item -ItemType Directory -Force -Path $serverStage | Out-Null
         Copy-Item -LiteralPath (Join-Path $buildDir $bin) -Destination (Join-Path $serverStage $bin) -Force
         Copy-Item -LiteralPath $InstallDoc -Destination (Join-Path $serverStage 'INSTALL_FOR_AGENT.md') -Force
-        Write-Manifest (Join-Path $serverStage 'manifest.json') 'server' 'taskhub-server' '' '' $bin @($bin, 'manifest.json', 'INSTALL_FOR_AGENT.md')
+        Write-Manifest (Join-Path $serverStage 'manifest.json') 'server' 'taskhub-server' '' '' $bin @() $null @($bin, 'manifest.json', 'INSTALL_FOR_AGENT.md')
         New-Package $serverStage ("taskhub-server-" + $Version + "-" + $TargetOs + "-" + $TargetArch)
 
-        New-PluginStage 'antigravity' 'architect' @('plugins/antigravity')
-        New-PluginStage 'dsh' 'executor' @('plugins/dsh-taskhub-bridge', 'dsh-kit/skills/taskhub')
-        New-PluginStage 'codex' 'executor' @('plugins/codex-taskhub-bridge', 'executor-kit/skills/taskhub')
-        New-PluginStage 'claude-code' 'architect' @('architect-kit/core')
+        New-PluginStage 'antigravity' 'architect' `
+            @([ordered]@{ source = 'plugins/antigravity'; target = '~/.gemini/config/plugins/plan-and-verify' }) `
+            ([ordered]@{ config_path = '~/.gemini/settings.json'; format = 'json'; server_name = 'taskhub'; entry = [ordered]@{ command = 'taskhub-agent' } }) `
+            @('plugins/antigravity')
+        New-PluginStage 'dsh' 'executor' `
+            @([ordered]@{ source = 'dsh-kit/skills/taskhub'; target = '~/.dsh/skills/taskhub' }, [ordered]@{ source = 'plugins/dsh-taskhub-bridge'; target = 'dsh-taskhub-bridge' }) `
+            ([ordered]@{ config_path = '~/.dsh/taskhub/mcp.json'; format = 'json'; server_name = 'taskhub'; entry = [ordered]@{ command = 'taskhub-agent' } }) `
+            @('plugins/dsh-taskhub-bridge', 'dsh-kit/skills/taskhub')
+        New-PluginStage 'codex' 'executor' `
+            @([ordered]@{ source = 'executor-kit/skills/taskhub'; target = '~/.codex/skills/taskhub-executor' }, [ordered]@{ source = 'plugins/codex-taskhub-bridge'; target = 'codex-taskhub-bridge' }) `
+            ([ordered]@{ config_path = '~/.codex/config.toml'; format = 'toml'; server_name = 'taskhub'; entry = [ordered]@{ command = 'taskhub-agent' } }) `
+            @('plugins/codex-taskhub-bridge', 'executor-kit/skills/taskhub')
+        New-PluginStage 'claude-code' 'architect' `
+            @([ordered]@{ source = 'architect-kit/core'; target = '~/.claude/skills/taskhub' }) `
+            ([ordered]@{ config_path = '~/.claude.json'; format = 'json'; server_name = 'taskhub'; entry = [ordered]@{ command = 'taskhub-agent' } }) `
+            @('architect-kit/core')
     }
 
     if ($produced.Count -eq 0) {

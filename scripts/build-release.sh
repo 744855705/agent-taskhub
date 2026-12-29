@@ -193,8 +193,8 @@ MD
 fi
 
 write_manifest() {
-  local path="$1" pkgtype="$2" pkgname="$3" host="$4" role="$5" binary="$6"
-  shift 6
+  local path="$1" pkgtype="$2" pkgname="$3" host="$4" role="$5" binary="$6" files_json="$7" mcp_json="$8"
+  shift 8
   {
     printf '{\n'
     printf '  "package_type": "%s",\n' "$pkgtype"
@@ -209,6 +209,12 @@ write_manifest() {
     printf '  "binary": "%s",\n' "$binary"
     printf '  "build_commit": "%s",\n' "$BUILD_COMMIT"
     printf '  "created_at": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    if [ -n "$files_json" ]; then
+      printf '  "files": %s,\n' "$files_json"
+    fi
+    if [ -n "$mcp_json" ]; then
+      printf '  "mcp_config": %s,\n' "$mcp_json"
+    fi
     printf '  "contents": ['
     local first=1 item
     for item in "$@"; do
@@ -265,8 +271,8 @@ make_archive() {
 }
 
 stage_plugin() {
-  local host="$1" role="$2"
-  shift 2
+  local host="$1" role="$2" files_json="$3" mcp_json="$4"
+  shift 4
   local pkg="taskhub-plugin-$host-$VERSION-$os-$arch"
   local s="$BUILD_ROOT/stage/${os}-${arch}/$pkg"
   rm -rf "$s"
@@ -286,7 +292,7 @@ stage_plugin() {
   local contents=()
   for item in "$@"; do contents+=("$item/"); done
   contents+=("manifest.json" "INSTALL_FOR_AGENT.md")
-  write_manifest "$s/manifest.json" "plugin" "taskhub-plugin-$host" "$host" "$role" "$agentname" "${contents[@]}"
+  write_manifest "$s/manifest.json" "plugin" "taskhub-plugin-$host" "$host" "$role" "$agentname" "$files_json" "$mcp_json" "${contents[@]}"
   make_archive "$s" "$pkg"
 }
 
@@ -346,14 +352,26 @@ for raw_target in "${TARGET_LIST[@]}"; do
   cp "$build_dir/$binname" "$stage/$binname"
   chmod 755 "$stage/$binname"
   cp "$INSTALL_SRC" "$stage/INSTALL_FOR_AGENT.md"
-  write_manifest "$stage/manifest.json" "server" "taskhub-server" "" "" "$binname" "$binname" "manifest.json" "INSTALL_FOR_AGENT.md"
+  write_manifest "$stage/manifest.json" "server" "taskhub-server" "" "" "$binname" "" "" "$binname" "manifest.json" "INSTALL_FOR_AGENT.md"
   make_archive "$stage" "$pkg"
 
-  # 2) 按宿主独立插件包
-  stage_plugin "antigravity" "architect" "plugins/antigravity"
-  stage_plugin "dsh" "executor" "plugins/dsh-taskhub-bridge" "dsh-kit/skills/taskhub"
-  stage_plugin "codex" "executor" "plugins/codex-taskhub-bridge" "executor-kit/skills/taskhub"
-  stage_plugin "claude-code" "architect" "architect-kit/core"
+  # 2) 按宿主独立插件包（含 files 真实宿主目标路径与 mcp_config）
+  stage_plugin "antigravity" "architect" \
+    '[{"source":"plugins/antigravity","target":"~/.gemini/config/plugins/plan-and-verify"}]' \
+    '{"config_path":"~/.gemini/settings.json","format":"json","server_name":"taskhub","entry":{"command":"taskhub-agent"}}' \
+    "plugins/antigravity"
+  stage_plugin "dsh" "executor" \
+    '[{"source":"dsh-kit/skills/taskhub","target":"~/.dsh/skills/taskhub"},{"source":"plugins/dsh-taskhub-bridge","target":"dsh-taskhub-bridge"}]' \
+    '{"config_path":"~/.dsh/taskhub/mcp.json","format":"json","server_name":"taskhub","entry":{"command":"taskhub-agent"}}' \
+    "plugins/dsh-taskhub-bridge" "dsh-kit/skills/taskhub"
+  stage_plugin "codex" "executor" \
+    '[{"source":"executor-kit/skills/taskhub","target":"~/.codex/skills/taskhub-executor"},{"source":"plugins/codex-taskhub-bridge","target":"codex-taskhub-bridge"}]' \
+    '{"config_path":"~/.codex/config.toml","format":"toml","server_name":"taskhub","entry":{"command":"taskhub-agent"}}' \
+    "plugins/codex-taskhub-bridge" "executor-kit/skills/taskhub"
+  stage_plugin "claude-code" "architect" \
+    '[{"source":"architect-kit/core","target":"~/.claude/skills/taskhub"}]' \
+    '{"config_path":"~/.claude.json","format":"json","server_name":"taskhub","entry":{"command":"taskhub-agent"}}' \
+    "architect-kit/core"
 done
 
 if [ "${#PRODUCED[@]}" -eq 0 ]; then
