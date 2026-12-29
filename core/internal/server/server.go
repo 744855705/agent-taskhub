@@ -63,6 +63,11 @@ type Options struct {
 	MaxAutoNudges        int
 	BridgeSilenceTimeout time.Duration
 	RunningStallTimeout  time.Duration
+	// 组级梯度恢复：固定梯度可由测试注入短周期；AttemptGrace 是单档尝试的观察窗口。
+	RecoveryIntervals    []time.Duration
+	RecoveryTick         time.Duration
+	RecoveryAttemptGrace time.Duration
+	RecoveryProbe        func(ctx context.Context, rec *dag.GroupRecovery, tasks []model.Task) (bool, string)
 }
 
 // Server 持有一次守护进程运行期的全部组件。
@@ -107,6 +112,17 @@ type Server struct {
 	pendingNodes *pendingNodeRegistry
 	mergeLocks   map[string]*sync.Mutex
 	mergeLocksMu sync.Mutex
+
+	// 任务组级唯一梯度恢复器运行期状态（单 goroutine 巡检）。
+	recoveryMu        sync.Mutex
+	recoveryCancel    context.CancelFunc
+	recoveryDone      chan struct{}
+	recoveryIntervals []time.Duration
+	recoveryTick      time.Duration
+	recoveryGrace     time.Duration
+	recoveryProbe     func(ctx context.Context, rec *dag.GroupRecovery, tasks []model.Task) (bool, string)
+	recoveryClock     func() time.Time
+	recoveryClockMu   sync.RWMutex
 }
 
 // New 打开数据库并组装服务；homeDir 下同时落 taskhub.db 与 notifiers.json。
@@ -181,6 +197,12 @@ func New(opts Options) (*Server, error) {
 		pendingNodes: newPendingNodeRegistry(),
 		mergeLocks:   make(map[string]*sync.Mutex),
 	}
+	if len(opts.RecoveryIntervals) > 0 {
+		s.recoveryIntervals = append([]time.Duration(nil), opts.RecoveryIntervals...)
+	}
+	s.recoveryTick = opts.RecoveryTick
+	s.recoveryGrace = opts.RecoveryAttemptGrace
+	s.recoveryProbe = opts.RecoveryProbe
 	// 用真实 taskhub 二进制运行时让裸仓 hook 指向自身绝对路径，避免依赖 PATH；
 	// 测试二进制不满足命名条件，保留 mgit 默认的 "taskhub git hook pre-receive"。
 	if exe, exeErr := os.Executable(); exeErr == nil && isTaskhubExecutable(exe) {
@@ -214,6 +236,7 @@ func New(opts Options) (*Server, error) {
 	}
 	s.routes()
 	s.startWatchdog()
+	s.startRecoveryLoop()
 	return s, nil
 }
 
@@ -248,6 +271,7 @@ func (s *Server) Close() error {
 			<-s.watchdogDone
 		}
 		s.watchdogMu.Unlock()
+		s.stopRecoveryLoop()
 		if s.notifier != nil {
 			err = errors.Join(err, s.notifier.Stop())
 		}
@@ -344,6 +368,8 @@ func (s *Server) routes() {
 	mux.HandleFunc("GET /api/v1/tasks/{id}/session-state", s.guardWithUICookie(roleAny, s.requireTaskArchitect(s.handleGetSessionState)))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/nudge", s.guardWithUICookie(roleArchitect, s.requireTaskArchitect(s.handleNudge)))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/interrupt", s.guardWithUICookie(roleArchitect, s.requireTaskArchitect(s.handleInterrupt)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/intervene", s.guardIntervene(s.requireTaskArchitect(s.handleIntervene)))
+	mux.HandleFunc("POST /api/v1/tasks/{id}/reset-session", s.guardIntervene(s.requireTaskArchitect(s.handleResetSession)))
 	mux.HandleFunc("POST /api/v1/tasks/{id}/questions", s.guard(roleAny, s.requireTaskArchitect(s.handleCreateQuestion)))
 	mux.HandleFunc("GET /api/v1/tasks/{id}/questions", s.guardWithUICookie(roleAny, s.requireTaskArchitect(s.handleListQuestions)))
 	mux.HandleFunc("GET /api/v1/tasks/{id}/questions/{qid}", s.guardWithUICookie(roleAny, s.requireTaskArchitect(s.handleGetQuestion)))

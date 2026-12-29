@@ -1460,6 +1460,59 @@ func cmdTask(ctx context.Context, e *env, args []string) error {
 			return err
 		}
 		return printJSON(e.stdout, result)
+	case "intervene":
+		fs := newCommand("task intervene")
+		hub := fs.String("hub", "", "Hub 别名")
+		agent := fs.String("agent", "", "身份 ID")
+		action := fs.String("action", "", "必选：resume|reset|reassign|hard_block|cancel")
+		reason := fs.String("reason", "", "介入原因")
+		interruptFirst := fs.Bool("interrupt-first", false, "resume 时先强停当前回合")
+		keepSession := fs.Bool("keep-session", false, "reassign 保留原会话与 worktree")
+		preserveWorktree := fs.Bool("preserve-worktree", false, "reassign 保留未合入 worktree")
+		executor := fs.String("executor", "", "目标执行器")
+		modelName := fs.String("model", "", "目标模型")
+		provider := fs.String("provider", "", "目标 Provider")
+		effort := fs.String("effort", "", "目标推理强度")
+		noDispatch := fs.Bool("no-dispatch", false, "不自动派发")
+		pos, err := parseArgs(fs, rest)
+		if err != nil {
+			return err
+		}
+		if err := requirePositional(pos, 1, "taskhub-agent task intervene <task-id> --hub <alias> --agent <agent-id> --action <resume|reset|reassign|hard_block|cancel>"); err != nil {
+			return err
+		}
+		if err := requireString("action", *action); err != nil {
+			return err
+		}
+		target, err := resolve(hub, agent, pos)
+		if err != nil {
+			return err
+		}
+		payload := map[string]any{
+			"action":            strings.TrimSpace(*action),
+			"reason":            strings.TrimSpace(*reason),
+			"interrupt_first":   *interruptFirst,
+			"keep_session":      *keepSession,
+			"preserve_worktree": *preserveWorktree,
+			"auto_dispatch":     !*noDispatch,
+		}
+		if trimmed := strings.TrimSpace(*executor); trimmed != "" {
+			payload["executor"] = trimmed
+		}
+		if trimmed := strings.TrimSpace(*modelName); trimmed != "" {
+			payload["model"] = trimmed
+		}
+		if trimmed := strings.TrimSpace(*provider); trimmed != "" {
+			payload["provider"] = trimmed
+		}
+		if trimmed := strings.TrimSpace(*effort); trimmed != "" {
+			payload["reasoning_effort"] = trimmed
+		}
+		result, err := e.targetJSON(ctx, target, http.MethodPost, "/api/v1/tasks/"+url.PathEscape(pos[0])+"/intervene", payload)
+		if err != nil {
+			return err
+		}
+		return printJSON(e.stdout, result)
 	default:
 		return fmt.Errorf("unknown task subcommand %q", sub)
 	}

@@ -378,7 +378,12 @@ func (e *Engine) RecordSessionStalled(ctx context.Context, taskID, reason string
 		if markDisconnected {
 			state.RuntimeStatus = model.RuntimeDisconnected
 		}
-		state.UpdatedAt = now
+		// UpdatedAt 只记录最后一次真实进展时间：停摆标记本身不是进展，
+		// 覆盖它会把「无进展」计时重置，也会让执行端随后上报的同构心跳
+		// 看起来像覆盖了 UpdatedAt。仅在历史行缺值时补写。
+		if state.UpdatedAt == "" {
+			state.UpdatedAt = now
+		}
 		if err := upsertRuntimeStateTx(ctx, tx, *state); err != nil {
 			return err
 		}

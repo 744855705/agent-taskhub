@@ -39,7 +39,7 @@
     staged: "📦 已暂存·待启动", running: "🟢 进行中", done: "✅ 已完成", abandoned: "⛔ 已终止"
   };
   var state = {
-    groups: [], tasks: [], observers: [], notifierConfig: null,
+    groups: [], tasks: [], observers: [], notifierConfig: null, groupRecoveries: {},
     selectedTaskId: null, drawerTask: null, drawerGroup: null,
     qrScode: "", qrPollTimer: null, qrPolling: false,
     aibotTargetPollTimer: null, aibotTargetPolling: false, aibotHadTarget: false,
@@ -236,6 +236,59 @@
     });
   }
 
+  var INTERVENE_LADDER_TEXT = "1m → 5m → 10m → 15m → 30m → 60m";
+
+  function recoveryForGroup(groupId) {
+    var map = state.groupRecoveries || {};
+    return map[groupId] || null;
+  }
+
+  function recoveryStateLabel(value) {
+    switch (String(value || "")) {
+      case "active": return "梯度恢复中";
+      case "exhausted": return "6 档耗尽 · 全线暂停";
+      case "quota_paused": return "额度耗尽 · 暂停待人工";
+      default: return String(value || "恢复中");
+    }
+  }
+
+  function recoveryAttachedIds(rec) {
+    if (!rec || !Array.isArray(rec.attached_tasks)) { return []; }
+    return rec.attached_tasks.map(function (item) { return item && item.task_id; }).filter(Boolean);
+  }
+
+  function groupNeedsIntervention(groupId) {
+    if (recoveryForGroup(groupId)) { return true; }
+    return state.tasks.some(function (task) {
+      return task.group_id === groupId && task.status === "escalated";
+    });
+  }
+
+  function groupInterventionTaskId(groupId) {
+    var ids = recoveryAttachedIds(recoveryForGroup(groupId));
+    if (ids.length) { return ids[0]; }
+    var escalated = state.tasks.find(function (task) {
+      return task.group_id === groupId && task.status === "escalated";
+    });
+    return escalated ? escalated.task_id : "";
+  }
+
+  function recoverySummaryHtml(rec) {
+    if (!rec) { return ""; }
+    var parts = [];
+    parts.push(`<span class="recovery-state-badge">⚙ 组级恢复：${escapeHtml(recoveryStateLabel(rec.state))}</span>`);
+    if (rec.reason) { parts.push(`<span>原因：${escapeHtml(rec.reason)}</span>`); }
+    if (rec.state === "active") {
+      parts.push(`<span>当前档位：第 ${Number(rec.tier || 0) + 1} 档 / ${escapeHtml(INTERVENE_LADDER_TEXT)}</span>`);
+    }
+    if (rec.next_attempt_at) { parts.push(`<span>下次尝试：${escapeHtml(formatTime(rec.next_attempt_at))}</span>`); }
+    var ids = recoveryAttachedIds(rec);
+    if (ids.length) {
+      parts.push(`<span>挂靠任务：${ids.map(function (id) { return "<code>" + escapeHtml(id) + "</code>"; }).join("、")}</span>`);
+    }
+    return `<div class="group-recovery-strip">${parts.join("")}</div>`;
+  }
+
   async function api(path, options) {
     var opts = Object.assign({ credentials: "same-origin" }, options || {});
     var headers = Object.assign({}, opts.headers || {});
@@ -352,6 +405,7 @@
       ]);
       if (seq !== requestSeq.board) { return; }
       state.groups = results[0] && Array.isArray(results[0].groups) ? results[0].groups : [];
+      state.groupRecoveries = results[0] && results[0].recoveries ? results[0].recoveries : {};
       state.tasks = results[1] && Array.isArray(results[1].tasks) ? results[1].tasks : [];
       state.observers = results[2] && Array.isArray(results[2].observers) ? results[2].observers : [];
       if (results[3] && Array.isArray(results[3].executors)) {
@@ -1783,6 +1837,14 @@
     var mode = String(group.dispatch_mode || "gated");
     var status = String(group.status || "staged");
     var readyCount = dispatchableTasks(group.group_id).length;
+    var recovery = recoveryForGroup(group.group_id);
+    var needsIntervention = groupNeedsIntervention(group.group_id);
+    var interventionTaskId = groupInterventionTaskId(group.group_id);
+    var interventionBadge = needsIntervention ? `<span class="intervention-badge">⚠ 需要介入</span>` : "";
+    var interventionButton = needsIntervention && interventionTaskId
+      ? `<button class="btn btn-danger btn-sm" type="button" data-jump-task="${escapeHtml(interventionTaskId)}">去处理介入</button>`
+      : "";
+    var recoveryStrip = recovery ? recoverySummaryHtml(recovery) : "";
     var dispatchButton = readyCount > 0
       ? `<button class="btn btn-primary" type="button" data-dispatch-group="${escapeHtml(group.group_id)}">推送就绪任务（${readyCount}）</button>`
       : "";
@@ -1819,6 +1881,7 @@
             </button>
             <span class="status-badge status-${escapeHtml(groupStatusBadgeClass(status))}">${escapeHtml(GROUP_STATUS_LABELS[status] || status)}</span>
             <span class="dispatch-badge dispatch-${escapeHtml(mode)}">${escapeHtml(dispatchModeLabel(mode))}</span>
+            ${interventionBadge}
           </div>
           <p class="group-meta">
             ${ymd ? `<span>日期 <code>${escapeHtml(ymd)}</code></span>` : ""}
@@ -1837,11 +1900,13 @@
         <div class="group-actions">
           <span class="group-count">${tasks.length} 个任务</span>
           <button class="btn btn-sm" type="button" data-open-group="${escapeHtml(group.group_id)}">详情</button>
+          ${interventionButton}
           ${dispatchButton}
           ${deleteButton}
           ${collapseButton}
         </div>
       </header>
+      ${recoveryStrip}
       ${collapsed ? "" : (edges.length ? `<div class="dag-strip"><span class="dag-label">DAG 依赖</span>${edges.join("")}</div>` : "")}
       ${collapsed ? "" : `<div class="task-grid">${cards || `<div class="empty">该组暂无任务</div>`}</div>`}
     </section>`;
@@ -2233,9 +2298,19 @@
     var done = Number(stats.done_tasks) || 0;
     var pct = total > 0 ? Math.round((done * 100) / total) : 0;
     var readyCount = dispatchableTasks(group.group_id).length;
+    var recovery = detail.recovery || recoveryForGroup(group.group_id);
+    var needsIntervention = !!recovery || tasks.some(function (t) { return t.status === "escalated"; });
+    var interventionTaskId = recoveryAttachedIds(recovery)[0] || "";
+    if (!interventionTaskId) {
+      var escalatedTask = tasks.find(function (t) { return t.status === "escalated"; });
+      if (escalatedTask) { interventionTaskId = escalatedTask.task_id; }
+    }
+    var interventionBadge = needsIntervention ? `<span class="intervention-badge">⚠ 需要介入</span>` : "";
+    var recoveryStrip = recovery ? recoverySummaryHtml(recovery) : "";
 
     byId("group-page-crumb").textContent = (group.group_id || "任务组") + " · " + (group.title || "");
     byId("group-page-actions").innerHTML = `
+      ${needsIntervention && interventionTaskId ? `<button class="btn btn-danger btn-sm" type="button" data-jump-task="${escapeHtml(interventionTaskId)}">去处理介入</button>` : ""}
       ${readyCount > 0 ? `<button class="btn btn-primary btn-sm" type="button" data-group-page-dispatch="${escapeHtml(group.group_id)}">推送就绪任务（${readyCount}）</button>` : ""}
       ${status === "staged" ? `<button class="btn btn-danger btn-sm" type="button" data-group-detail-delete="${escapeHtml(group.group_id)}">删除暂存组</button>` : ""}
     `;
@@ -2248,6 +2323,7 @@
             <h2 class="hero-title">${escapeHtml(group.title || group.group_id)}</h2>
             <span class="status-badge status-${escapeHtml(groupStatusBadgeClass(status))}">${escapeHtml(GROUP_STATUS_LABELS[status] || status)}</span>
             <span class="dispatch-badge dispatch-${escapeHtml(mode)}">${escapeHtml(dispatchModeLabel(mode))}</span>
+            ${interventionBadge}
           </div>
           <div class="hero-meta-row">
             <span>标题锁定不可修改</span>
@@ -2265,6 +2341,7 @@
           </div>
         </div>
       </div>
+      ${recoveryStrip}
       <div class="progress-wrap">
         <div class="progress-head">
           <span>整体交付进度</span>
@@ -2338,6 +2415,7 @@
       var holdReason = String(t.manual_hold_reason || "").trim();
       var alerts = [];
       if (held) { alerts.push('<span class="manual-hold-badge">✋ 待人工放行</span>'); }
+      if (t.status === "escalated") { alerts.push('<span class="intervention-badge">⚠ 需要介入</span>'); }
       if (b.open_issues > 0) { alerts.push(`<span class="issue-alert">⚠ ${b.open_issues} 问题</span>`); }
       if (b.open_questions > 0) { alerts.push(`<span class="issue-alert">❓ ${b.open_questions} 提问</span>`); }
       if (t.reject_count > 0 || t.rework_count > 0) { alerts.push(`<span class="counters">打回 ${t.reject_count} · 返工 ${t.rework_count}</span>`); }
@@ -2522,6 +2600,8 @@
     var groupOverview = detail.group_overview || {};
     var upstream = Array.isArray(detail.upstream_tasks) ? detail.upstream_tasks : [];
     var downstream = Array.isArray(detail.downstream_tasks) ? detail.downstream_tasks : [];
+    var diagnosis = detail.diagnosis || null;
+    var groupRecovery = detail.group_recovery || recoveryForGroup(task.group_id);
 
     byId("task-page-crumb").textContent = (task.task_id || "任务") + " · " + (task.title || "");
     var groupCrumb = byId("task-page-group-crumb");
@@ -2590,6 +2670,13 @@
       </div>
       ${manualGateHtml}
       ${task.escalation_reason ? `<div class="escalation-reason">⚠ 升级原因：${escapeHtml(task.escalation_reason)}</div>` : ""}
+      ${diagnosis ? `<div class="diagnosis-banner diagnosis-${escapeHtml(diagnosis.category || "healthy")}">
+        <strong>🩺 故障诊断：${escapeHtml(diagnosis.reason || "未检测到异常")}</strong>
+        <span>推荐动作：<span class="rec-action-highlight">${escapeHtml(diagnosis.recommended_label || diagnosis.recommended_action || "—")}</span></span>
+        ${diagnosis.last_error ? `<code>${escapeHtml(diagnosis.last_error)}</code>` : ""}
+        ${diagnosis.same_failure_streak ? `<span>连续同错：${escapeHtml(String(diagnosis.same_failure_streak))} 次</span>` : ""}
+      </div>` : ""}
+      ${groupRecovery ? recoverySummaryHtml(groupRecovery) : ""}
     `;
 
     var upHtml = upstream.length ? upstream.map(function (u) {
@@ -3415,12 +3502,64 @@
     }
     buttons += `<button class="btn" type="button" data-drawer-action="wake">唤醒会话</button>`;
     buttons += `<button class="btn" type="button" data-drawer-action="copy-merge">复制集成枝合并命令</button>`;
+    var detail = state.taskDetailBundle && state.taskDetailBundle.detail ? state.taskDetailBundle.detail : {};
+    var diagnosis = detail.diagnosis || null;
+    var rec = detail.group_recovery || recoveryForGroup(task.group_id);
+    var recommended = diagnosis && diagnosis.recommended_action ? diagnosis.recommended_action : "";
+    var terminal = task.status === "done" || task.status === "cancelled";
+    var actionDefs = [
+      { key: "resume", label: "🔄 原地恢复 (resume)", desc: "保留原会话与 worktree" },
+      { key: "reset", label: "♻️ 重置会话重跑 (reset)", desc: "废弃旧会话并安全销毁未提交 worktree" },
+      { key: "reassign", label: "🔀 切换执行配置 (reassign)", desc: "换供应商/模型/执行器，可勾选保留会话" },
+      { key: "hard_block", label: "⛔ 硬阻断保留现场 (hard_block)", desc: "强停但保留 worktree 与诊断日志" },
+      { key: "cancel", label: "🗑️ 终止任务 (cancel)", desc: "归档会话并销毁未合入 worktree" }
+    ];
+    var interveneButtons = actionDefs.map(function (def) {
+      var cls = "btn" + (def.key === recommended ? " btn-rec" : "");
+      var tag = def.key === recommended ? ' <span class="rec-tag">推荐</span>' : "";
+      return `<button class="${cls}" type="button" data-intervene-action="${def.key}" ${terminal ? "disabled" : ""}>${escapeHtml(def.label)}${tag}</button>`;
+    }).join("");
+    var recommendList = diagnosis && Array.isArray(diagnosis.recommendations)
+      ? diagnosis.recommendations.map(function (item) {
+          var cls = "diagnosis-rec" + (item.highlight ? " diagnosis-rec-active" : "");
+          return `<span class="${cls}">${escapeHtml(item.label || item.action || "")}：${escapeHtml(item.reason || "")}</span>`;
+        }).join("")
+      : "";
+    var diagHtml = diagnosis
+      ? `<div class="intervene-diag diagnosis-${escapeHtml(diagnosis.category || "healthy")}">
+          <strong>🩺 故障诊断：${escapeHtml(diagnosis.reason || "未检测到明显故障")}</strong>
+          ${diagnosis.last_error ? `<code>${escapeHtml(diagnosis.last_error)}</code>` : ""}
+          <div class="diagnosis-recommendations">${recommendList}</div>
+        </div>`
+      : `<div class="intervene-diag muted">暂无故障诊断数据</div>`;
+    var recHtml = rec ? recoverySummaryHtml(rec) : "";
+    var hintHtml = terminal
+      ? `<p class="hint">任务处于终态（done/cancelled），禁止任何分级介入。</p>`
+      : `<p class="hint">以上 5 档动作均带二次确认，确认后调用 <code>POST /api/v1/tasks/{id}/intervene</code> 并实时刷新。</p>`;
     box.innerHTML = `<h3>人工操作</h3>
       <label class="form-row" for="detail-reason">
         <span>操作原因（可选）</span>
         <input id="detail-reason" type="text" placeholder="将记录到审计事件中">
       </label>
       <div class="form-actions">${buttons}</div>
+      <div class="intervene-panel" data-intervene-panel>
+        ${diagHtml}
+        ${recHtml}
+        <div class="intervene-grid">
+          <label>目标执行器<input id="intervene-executor" type="text" value="${escapeHtml(task.target_executor || group.default_executor || "")}"></label>
+          <label>目标模型<input id="intervene-model" type="text" value="${escapeHtml(task.target_model || group.default_model || "")}"></label>
+          <label>目标 Provider<input id="intervene-provider" type="text" value="${escapeHtml(task.target_model_provider || group.default_model_provider || "")}"></label>
+          <label>推理强度<input id="intervene-effort" type="text" value="${escapeHtml(task.target_reasoning_effort || group.default_reasoning_effort || "")}"></label>
+        </div>
+        <div class="intervene-toggles">
+          <label><input type="checkbox" id="intervene-keep-session"> reassign 保留原会话（同供应商切换 / keep_session）</label>
+          <label><input type="checkbox" id="intervene-preserve-worktree"> reassign 保留未合入 worktree</label>
+          <label><input type="checkbox" id="intervene-interrupt-first"> resume 前先强停卡死回合</label>
+          <label><input type="checkbox" id="intervene-auto-dispatch" checked> reset/reassign 后自动派发</label>
+        </div>
+        <div class="form-actions intervene-actions">${interveneButtons}</div>
+        ${hintHtml}
+      </div>
       <p class="hint">双闸门审批仍需在 CLI 或 Agent 中完成；此处仅提供人工运维操作。</p>`;
     box.setAttribute("data-merge-branch", group.integration_branch || "");
     box.classList.remove("hidden");
@@ -4185,6 +4324,11 @@
         }
         return;
       }
+      var jumpTaskBtn = event.target.closest("button[data-jump-task]");
+      if (jumpTaskBtn) {
+        openTaskPage(jumpTaskBtn.getAttribute("data-jump-task"), true);
+        return;
+      }
       var openGroupBtn = event.target.closest("[data-open-group]");
       if (openGroupBtn) {
         openGroupPage(openGroupBtn.getAttribute("data-open-group"), true);
@@ -4368,6 +4512,57 @@
         await Promise.all([loadBoard(), refreshDrawer(taskId, true)]);
       } catch (err) {
         showToast("操作失败：" + err.message, "error");
+      } finally {
+        button.disabled = false;
+      }
+    });
+    byId("detail-actions").addEventListener("click", async function (event) {
+      var button = event.target.closest("button[data-intervene-action]");
+      if (!button) { return; }
+      var action = button.getAttribute("data-intervene-action");
+      var taskId = state.selectedTaskId;
+      if (!taskId) { return; }
+      var reasonInput = byId("detail-reason");
+      var payload = {
+        action: action,
+        reason: reasonInput ? reasonInput.value.trim() : "",
+        interrupt_first: !!(byId("intervene-interrupt-first") && byId("intervene-interrupt-first").checked),
+        keep_session: !!(byId("intervene-keep-session") && byId("intervene-keep-session").checked),
+        preserve_worktree: !!(byId("intervene-preserve-worktree") && byId("intervene-preserve-worktree").checked),
+        auto_dispatch: !!(byId("intervene-auto-dispatch") && byId("intervene-auto-dispatch").checked)
+      };
+      if (action === "reassign") {
+        payload.executor = byId("intervene-executor") ? byId("intervene-executor").value.trim() : "";
+        payload.model = byId("intervene-model") ? byId("intervene-model").value.trim() : "";
+        payload.provider = byId("intervene-provider") ? byId("intervene-provider").value.trim() : "";
+        payload.reasoning_effort = byId("intervene-effort") ? byId("intervene-effort").value.trim() : "";
+      }
+      var actionLabels = {
+        resume: "原地恢复 (resume)",
+        reset: "重置会话重跑 (reset)",
+        reassign: "切换执行配置 (reassign)",
+        hard_block: "硬阻断保留现场 (hard_block)",
+        cancel: "终止任务 (cancel)"
+      };
+      var confirmText = "确认对任务 " + taskId + " 执行「" + (actionLabels[action] || action) + "」？";
+      if (action === "reset" || action === "cancel") {
+        confirmText += "\n将归档旧会话，并安全销毁未合入的 worktree 与临时分支，操作不可撤销。";
+      } else if (action === "hard_block") {
+        confirmText += "\n将强停会话但保留 worktree 现场与诊断日志，任务进入 escalated + manual_hold，禁止自动重跑。";
+      } else if (action === "reassign") {
+        confirmText += payload.keep_session ? "\n已勾选保留原会话与 worktree，仅更新配置后原地续跑。" : "\n将归档旧会话并以全新上下文重跑。";
+      }
+      if (!window.confirm(confirmText)) { return; }
+      button.disabled = true;
+      try {
+        await api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/intervene", {
+          method: "POST",
+          body: payload
+        });
+        showToast("已执行分级介入：" + (actionLabels[action] || action), "ok");
+        await Promise.all([loadBoard(), refreshDrawer(taskId, true)]);
+      } catch (err) {
+        showToast("分级介入失败：" + err.message, "error");
       } finally {
         button.disabled = false;
       }

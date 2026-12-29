@@ -84,6 +84,12 @@ const usage = `taskhub — 本地多智能体任务分发控制面
   nudge <task_id> [--message <text>] [--interrupt]
                                         手动抽一下（architect.token；--interrupt 先强停死锁回合再抽动）
   interrupt <task_id> [--reason <text>] 纯强制急停（只停执行端当前卡死回合，不发新消息、不取消任务）
+  intervene <task_id> --action <resume|reset|reassign|hard_block|cancel> [--reason <text>]
+                                       5 档统一分级介入：resume/reset/reassign/hard_block/cancel
+                                       [--interrupt-first] [--keep-session] [--executor ...] [--model ...]
+                                       [--provider ...] [--effort ...] [--preserve-worktree] [--no-dispatch]
+  reset-session <task_id> [--reason <text>] [--no-dispatch]
+                                       intervene --action reset 的快捷别名（全新上下文重跑）
   session-state <task_id> [--role architect|executor]
                                         查询任务实时运行态（运行态/末条摘要/抽动计数）
   notify-test                           发送一条纯单向测试推送
@@ -240,6 +246,10 @@ func run(args []string) int {
 		return cmdNudge(rest)
 	case "interrupt":
 		return cmdInterrupt(rest)
+	case "intervene":
+		return cmdIntervene(rest)
+	case "reset-session":
+		return cmdResetSession(rest)
 	case "session-state":
 		return cmdSessionState(rest)
 	case "notify-test":

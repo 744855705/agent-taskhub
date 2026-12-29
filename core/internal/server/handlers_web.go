@@ -178,6 +178,7 @@ func (s *Server) handleTaskDetail(w http.ResponseWriter, r *http.Request) {
 		OutputTokens:      task.OutputTokens,
 		CachedInputTokens: task.CachedInputTokens,
 	}
+	groupRecovery, _ := s.engine.GetGroupRecovery(ctx, group.GroupID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                    true,
 		"task_id":               task.TaskID,
@@ -202,6 +203,8 @@ func (s *Server) handleTaskDetail(w http.ResponseWriter, r *http.Request) {
 		"merge_commit":          task.MergeCommit,
 		"scope_check":           parseTaskScopeCheck(task.ScopeCheckJSON),
 		"usage":                 usage,
+		"diagnosis":             s.buildTaskDiagnosis(ctx, task),
+		"group_recovery":        groupRecovery,
 	})
 }
 
@@ -334,6 +337,7 @@ func (s *Server) handleGroupDetail(w http.ResponseWriter, r *http.Request) {
 
 	stats := groupDetailStats{TotalTasks: len(tasks)}
 	badges := make(map[string]taskBadgeInfo, len(tasks))
+	diagnoses := make(map[string]*TaskDiagnosis, len(tasks))
 	for _, t := range tasks {
 		if t.ManualHold {
 			stats.ManualHeldTasks++
@@ -371,6 +375,7 @@ func (s *Server) handleGroupDetail(w http.ResponseWriter, r *http.Request) {
 			stats.TotalNudges += rs.NudgeCount
 		}
 		badges[t.TaskID] = badge
+		diagnoses[t.TaskID] = s.buildTaskDiagnosis(ctx, &t)
 	}
 
 	rawEvents, err := s.engine.ListEventsSince(ctx, group.GroupID, "", 0)
@@ -392,6 +397,7 @@ func (s *Server) handleGroupDetail(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, err)
 		return
 	}
+	recovery, _ := s.engine.GetGroupRecovery(ctx, group.GroupID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"group":       group,
@@ -404,6 +410,8 @@ func (s *Server) handleGroupDetail(w http.ResponseWriter, r *http.Request) {
 		"git_summary": gitSummary,
 		"timeline":    timeline,
 		"metrics":     metrics,
+		"recovery":    recovery,
+		"diagnoses":   diagnoses,
 	})
 }
 
