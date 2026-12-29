@@ -78,19 +78,16 @@ func extractArchitectFlag(args []string) ([]string, string, error) {
 	return cleaned, strings.TrimSpace(architect), nil
 }
 
-// loadEnv 解析环境变量并确保双 Token 存在（不存在则按契约生成）。
+// loadEnv 解析环境变量（2.0 已彻底移除静态双 Token，改用 TASKHUB_NODE_TOKEN）。
 func loadEnv() (*env, error) {
 	home := daemon.HomeDir()
-	architect, executor, err := daemon.EnsureTokens(home)
-	if err != nil {
-		return nil, err
-	}
+	nodeToken := strings.TrimSpace(os.Getenv("TASKHUB_NODE_TOKEN"))
 	return &env{
 		home:           home,
 		addr:           daemon.Addr(),
 		baseURL:        daemon.BaseURL(),
-		architectToken: architect,
-		executorToken:  executor,
+		architectToken: nodeToken,
+		executorToken:  nodeToken,
 		architectID:    effectiveArchitectID(),
 	}, nil
 }

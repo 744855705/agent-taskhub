@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -112,75 +111,40 @@ func checkDaemonHealth() (doctorCheck, bool) {
 	}, true
 }
 
-// checkHomeAndTokens 校验 home 目录、双 Token 存在且互不相同，以及 Token 文件权限。
+// checkHomeAndTokens 校验 home 目录与 2.0 Admin Key 文件权限（不再使用旧版 architect.token / executor.token）。
 func checkHomeAndTokens(home string) doctorCheck {
 	info, err := os.Stat(home)
 	if err != nil || !info.IsDir() {
 		return doctorCheck{
-			Name:   "home_and_tokens",
+			Name:   "home_and_auth",
 			Status: "fail",
 			Detail: fmt.Sprintf("home directory %s is missing", home),
-			FixCmd: "taskhub up",
+			FixCmd: "taskhub auth init",
 		}
 	}
-	architect, architectErr := daemon.ReadToken(home, daemon.ArchitectTokenFile)
-	executor, executorErr := daemon.ReadToken(home, daemon.ExecutorTokenFile)
-	if architectErr != nil || executorErr != nil {
+	adminKeyPath := filepath.Join(home, "admin.key")
+	keyInfo, keyErr := os.Stat(adminKeyPath)
+	if keyErr != nil {
 		return doctorCheck{
-			Name:   "home_and_tokens",
-			Status: "fail",
-			Detail: fmt.Sprintf("read tokens: %v", firstNonNilError(architectErr, executorErr)),
-			FixCmd: "taskhub up",
-		}
-	}
-	if strings.TrimSpace(architect) == "" || strings.TrimSpace(executor) == "" {
-		return doctorCheck{
-			Name:   "home_and_tokens",
-			Status: "fail",
-			Detail: "architect.token and/or executor.token is missing",
-			FixCmd: "taskhub up",
-		}
-	}
-	if architect == executor {
-		return doctorCheck{
-			Name:   "home_and_tokens",
-			Status: "fail",
-			Detail: "architect.token and executor.token must differ",
-			FixCmd: "taskhub up",
-		}
-	}
-	if issue := tokenPermissionIssue(home); issue != "" {
-		return doctorCheck{
-			Name:   "home_and_tokens",
+			Name:   "home_and_auth",
 			Status: "warn",
-			Detail: issue,
-			FixCmd: fmt.Sprintf("chmod 600 %s %s",
-				filepath.Join(home, daemon.ArchitectTokenFile), filepath.Join(home, daemon.ExecutorTokenFile)),
+			Detail: "admin.key not initialized yet (run `taskhub auth init`)",
+			FixCmd: "taskhub auth init",
+		}
+	}
+	if runtime.GOOS != "windows" && keyInfo.Mode().Perm()&0o077 != 0 {
+		return doctorCheck{
+			Name:   "home_and_auth",
+			Status: "warn",
+			Detail: fmt.Sprintf("admin.key permissions %o are too open (want 0600)", keyInfo.Mode().Perm()),
+			FixCmd: fmt.Sprintf("chmod 600 %s", adminKeyPath),
 		}
 	}
 	return doctorCheck{
-		Name:   "home_and_tokens",
+		Name:   "home_and_auth",
 		Status: "pass",
-		Detail: "home directory and dual tokens ok",
+		Detail: "home directory and admin.key ok",
 	}
-}
-
-// tokenPermissionIssue 在类 Unix 平台检查 Token 文件是否对其他用户可读。
-func tokenPermissionIssue(home string) string {
-	if runtime.GOOS == "windows" {
-		return ""
-	}
-	for _, name := range []string{daemon.ArchitectTokenFile, daemon.ExecutorTokenFile} {
-		path := filepath.Join(home, name)
-		info, err := os.Stat(path)
-		if err != nil {
-			continue
-		}
-		if perm := info.Mode().Perm(); perm&0o077 != 0 {
-			return fmt.Sprintf("%s permissions %o are too open (want 0600)", name, perm)
-		}
-	}
-	return ""
 }
 
 // checkDatabase 校验 taskhub.db 存在且可打开并读取 journal_mode（WAL）。
@@ -280,7 +244,7 @@ func checkGitIdentity(repoPath string) doctorCheck {
 	}
 }
 
-// checkExecutors 在守护在线时查询在线/离线执行器数量。
+// checkExecutors 在守护在线时从本机 SQLite 统计在线/离线执行器数量。
 func checkExecutors(home string, daemonOnline bool) doctorCheck {
 	if !daemonOnline {
 		return doctorCheck{
@@ -290,29 +254,21 @@ func checkExecutors(home string, daemonOnline bool) doctorCheck {
 			FixCmd: "taskhub up",
 		}
 	}
-	token, err := daemon.ReadToken(home, daemon.ArchitectTokenFile)
-	if err != nil || strings.TrimSpace(token) == "" {
+	dbPath := filepath.Join(home, daemon.DBFileName)
+	conn, err := sql.Open("sqlite", dbPath)
+	if err != nil {
 		return doctorCheck{
 			Name:   "executors",
 			Status: "warn",
-			Detail: "architect token missing; executor count unavailable",
+			Detail: "open db for executors: " + err.Error(),
 			FixCmd: "taskhub up",
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer func() { _ = conn.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	var payload struct {
-		Executors []struct {
-			ExecutorID  string `json:"executor_id"`
-			Status      string `json:"status"`
-			GitIdentity *struct {
-				Configured bool   `json:"configured"`
-				Name       string `json:"name"`
-				Email      string `json:"email"`
-			} `json:"git_identity"`
-		} `json:"executors"`
-	}
-	if err := daemon.NewClient(daemon.BaseURL(), token).Call(ctx, http.MethodGet, "/api/v1/executors", nil, &payload); err != nil {
+	rows, err := conn.QueryContext(ctx, `SELECT status FROM executors`)
+	if err != nil {
 		return doctorCheck{
 			Name:   "executors",
 			Status: "warn",
@@ -320,28 +276,21 @@ func checkExecutors(home string, daemonOnline bool) doctorCheck {
 			FixCmd: "taskhub up",
 		}
 	}
-	online := 0
-	missingGit := make([]string, 0)
-	for _, executor := range payload.Executors {
-		if executor.Status == "online" {
-			online++
-			if executor.GitIdentity != nil && !executor.GitIdentity.Configured {
-				missingGit = append(missingGit, executor.ExecutorID)
+	defer func() { _ = rows.Close() }()
+	online, total := 0, 0
+	for rows.Next() {
+		var status string
+		if scanErr := rows.Scan(&status); scanErr == nil {
+			total++
+			if status == "online" {
+				online++
 			}
-		}
-	}
-	if len(missingGit) > 0 {
-		return doctorCheck{
-			Name:   "executors",
-			Status: "warn",
-			Detail: fmt.Sprintf("%d online / %d offline (missing git identity on: %s)", online, len(payload.Executors)-online, strings.Join(missingGit, ", ")),
-			FixCmd: `git config --global user.name "<Your Name>" && git config --global user.email "<you@example.com>"`,
 		}
 	}
 	return doctorCheck{
 		Name:   "executors",
 		Status: "pass",
-		Detail: fmt.Sprintf("%d online / %d offline", online, len(payload.Executors)-online),
+		Detail: fmt.Sprintf("%d online / %d offline", online, total-online),
 	}
 }
 

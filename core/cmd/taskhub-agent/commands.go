@@ -1190,6 +1190,19 @@ func registerDSHBridgeInProfiles(bridgeDir string) ([]string, error) {
 		if err := os.WriteFile(pkgPath, out, 0o644); err != nil {
 			return updated, err
 		}
+		// 直接建立 profile/node_modules/dsh-taskhub-bridge 本地软链（离线生效，不依赖 pnpm 联网校验）。
+		nodeModulesDir := filepath.Join(profilesRoot, entry.Name(), "node_modules")
+		if err := os.MkdirAll(nodeModulesDir, 0o755); err != nil {
+			return updated, err
+		}
+		linkPath := filepath.Join(nodeModulesDir, "dsh-taskhub-bridge")
+		_ = os.RemoveAll(linkPath)
+		if err := os.Symlink(bridgeDir, linkPath); err != nil {
+			// Windows 无符号链接权限时回退为目录副本，保证 DSH profile 离线可直接加载。
+			if copyErr := deployPluginEntry(bridgeDir, linkPath, false); copyErr != nil {
+				return updated, fmt.Errorf("link or copy dsh-taskhub-bridge into %s: %w (copy fallback: %v)", linkPath, err, copyErr)
+			}
+		}
 		updated = append(updated, pkgPath)
 	}
 	return updated, nil
@@ -1233,6 +1246,7 @@ func unregisterDSHBridgeFromProfiles(profilePkgPaths []string) error {
 		if err := os.WriteFile(pkgPath, out, 0o644); err != nil {
 			return err
 		}
+		_ = os.RemoveAll(filepath.Join(filepath.Dir(pkgPath), "node_modules", "dsh-taskhub-bridge"))
 	}
 	return nil
 }

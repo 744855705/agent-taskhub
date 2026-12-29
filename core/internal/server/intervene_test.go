@@ -4,9 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -71,17 +69,14 @@ func TestInterveneFiveActionsBoundariesAndDiagnosis(t *testing.T) {
 	engine := h.server.Engine()
 	ctx := context.Background()
 
-	// 1) reset：保留会话归档 + 销毁脏 worktree/临时分支 + 清空指定字段。
+	// 1) reset：保留会话归档 + 清空逻辑工作树/分支元数据与运行态字段（2.0 服务端不操作节点磁盘 worktree）。
 	claimForIntervene(t, h, ids[0], "sess-reset")
 	before, err := engine.GetTask(ctx, ids[0])
 	if err != nil {
 		t.Fatalf("get reset task: %v", err)
 	}
 	if strings.TrimSpace(before.WorktreePath) == "" {
-		t.Fatalf("expected worktree for claimed task %s", ids[0])
-	}
-	if err := os.WriteFile(filepath.Join(before.WorktreePath, "dirty.txt"), []byte("dirty\n"), 0o644); err != nil {
-		t.Fatalf("write dirty file: %v", err)
+		t.Fatalf("expected worktree metadata for claimed task %s", ids[0])
 	}
 	// 先写一点运行态脏数据，验证 reset 会清空 stalled_emitted/nudge_count/last_error。
 	if _, err := h.server.store.DB().Exec(`UPDATE task_runtime_state SET nudge_count=2, stalled_emitted=1, last_error='polluted' WHERE task_id=?`, ids[0]); err != nil {
@@ -98,12 +93,6 @@ func TestInterveneFiveActionsBoundariesAndDiagnosis(t *testing.T) {
 		afterReset.ApprovalID != "" || afterReset.WorktreePath != "" || afterReset.BranchName != "" {
 		t.Fatalf("reset fields not cleared: %+v", afterReset)
 	}
-	if _, err := os.Stat(before.WorktreePath); !os.IsNotExist(err) {
-		t.Fatalf("dirty worktree must be destroyed by reset, stat err=%v", err)
-	}
-	if branchExistsInRepo(t, h.repo, "taskhub/G-INTV-1--G-INTV-1-T01") {
-		t.Fatalf("task branch must be deleted by reset")
-	}
 	rs, _ := engine.GetRuntimeState(ctx, ids[0])
 	if rs == nil || rs.NudgeCount != 0 || rs.StalledEmitted || rs.LastError != "" || rs.SessionID != "" {
 		t.Fatalf("reset must clear runtime state: %+v", rs)
@@ -119,11 +108,8 @@ func TestInterveneFiveActionsBoundariesAndDiagnosis(t *testing.T) {
 	if resumeAfter.SessionID != "sess-resume" || resumeAfter.WorktreePath != resumeBefore.WorktreePath || resumeAfter.Status != model.StatusPlanning {
 		t.Fatalf("resume must keep session/worktree: before=%+v after=%+v", resumeBefore, resumeAfter)
 	}
-	if st, err := os.Stat(resumeAfter.WorktreePath); err != nil || !st.IsDir() {
-		t.Fatalf("resume worktree missing: %v", err)
-	}
 
-	// 3) reassign keep_session=true：保留会话与 worktree，仅更新 provider/可选参数。
+	// 3) reassign keep_session=true：保留会话与 worktree 元数据，仅更新 provider/可选参数。
 	claimForIntervene(t, h, ids[2], "sess-reassign-keep")
 	keepBefore, _ := engine.GetTask(ctx, ids[2])
 	h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[2]+"/intervene", h.archToken, map[string]any{
@@ -137,13 +123,9 @@ func TestInterveneFiveActionsBoundariesAndDiagnosis(t *testing.T) {
 		keepAfter.Status != model.StatusPlanning {
 		t.Fatalf("reassign keep_session=true mismatch: %+v", keepAfter)
 	}
-	if _, err := os.Stat(keepAfter.WorktreePath); err != nil {
-		t.Fatalf("keep_session reassign must keep worktree: %v", err)
-	}
 
-	// 4) reassign keep_session=false：归档旧会话、更新配置、销毁 worktree 并回 ready。
+	// 4) reassign keep_session=false：归档旧会话、更新配置、清空 worktree/分支元数据并回 ready。
 	claimForIntervene(t, h, ids[3], "sess-reassign-new")
-	newBefore, _ := engine.GetTask(ctx, ids[3])
 	h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[3]+"/intervene", h.archToken, map[string]any{
 		"action": "reassign", "keep_session": false, "preserve_worktree": false,
 		"provider": "p2", "model": "m2", "executor": "e2", "reasoning_effort": "high",
@@ -155,12 +137,6 @@ func TestInterveneFiveActionsBoundariesAndDiagnosis(t *testing.T) {
 		newAfter.TargetExecutor != "e2" || newAfter.TargetReasoningEffort != "high" {
 		t.Fatalf("reassign keep_session=false mismatch: %+v", newAfter)
 	}
-	if _, err := os.Stat(newBefore.WorktreePath); !os.IsNotExist(err) {
-		t.Fatalf("reassign keep_session=false must destroy worktree, err=%v", err)
-	}
-	if branchExistsInRepo(t, h.repo, "taskhub/G-INTV-1--G-INTV-1-T04") {
-		t.Fatalf("reassign keep_session=false must delete task branch")
-	}
 
 	// reset-session 快捷别名等价 action=reset。
 	claimForIntervene(t, h, ids[3], "sess-alias")
@@ -171,7 +147,7 @@ func TestInterveneFiveActionsBoundariesAndDiagnosis(t *testing.T) {
 		t.Fatalf("reset-session alias mismatch: %v", aliasResp)
 	}
 
-	// 5) hard_block：强停但保留 worktree 现场与 session，置 manual_hold + escalated。
+	// 5) hard_block：强停但保留 worktree 元数据与 session，置 manual_hold + escalated。
 	claimForIntervene(t, h, ids[4], "sess-hard")
 	hardBefore, _ := engine.GetTask(ctx, ids[4])
 	h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[4]+"/intervene", h.archToken, map[string]any{
@@ -182,22 +158,15 @@ func TestInterveneFiveActionsBoundariesAndDiagnosis(t *testing.T) {
 		hardAfter.WorktreePath != hardBefore.WorktreePath || hardAfter.SessionID != "sess-hard" {
 		t.Fatalf("hard_block mismatch: %+v", hardAfter)
 	}
-	if _, err := os.Stat(hardAfter.WorktreePath); err != nil {
-		t.Fatalf("hard_block must preserve worktree: %v", err)
-	}
 
-	// 6) cancel：销毁 worktree、清空会话、置 cancelled。
+	// 6) cancel：清空会话与 worktree 元数据、置 cancelled。
 	claimForIntervene(t, h, ids[5], "sess-cancel")
-	cancelBefore, _ := engine.GetTask(ctx, ids[5])
 	h.mustDo(http.MethodPost, "/api/v1/tasks/"+ids[5]+"/intervene", h.archToken, map[string]any{
 		"action": "cancel", "reason": "manual terminate",
 	}, http.StatusOK)
 	cancelAfter, _ := engine.GetTask(ctx, ids[5])
 	if cancelAfter.Status != model.StatusCancelled || cancelAfter.SessionID != "" || cancelAfter.WorktreePath != "" {
 		t.Fatalf("cancel mismatch: %+v", cancelAfter)
-	}
-	if _, err := os.Stat(cancelBefore.WorktreePath); !os.IsNotExist(err) {
-		t.Fatalf("cancel must destroy worktree, err=%v", err)
 	}
 
 	// 终态任务拒绝介入：cancelled → 409 task_terminal_cannot_intervene。

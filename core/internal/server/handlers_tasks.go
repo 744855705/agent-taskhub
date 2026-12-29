@@ -121,16 +121,7 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		writeFlatError(w, http.StatusBadRequest, "bad_request", "invalid isolation_mode "+isolationMode+" (want worktree or none)")
 		return
 	}
-	integrationHead := ""
-	// isolation_mode=none 不要求 Git 仓库，也不创建集成枝与 worktree。
-	if branch != "" && effectiveIsolation != model.IsolationNone {
-		sha, err := s.git.EnsureIntegrationBranch(ctx, req.RepoPath, branch, req.BaseCommit)
-		if err != nil {
-			s.writeErr(w, err)
-			return
-		}
-		integrationHead = sha
-	}
+	integrationHead := strings.TrimSpace(req.BaseCommit)
 	input := dag.CreateGroupInput{
 		GroupID:                groupID,
 		RepoPath:               req.RepoPath,
@@ -433,20 +424,13 @@ func (s *Server) handleReleaseTask(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	groupID := strings.TrimSpace(r.PathValue("id"))
-	group, err := s.engine.GetGroup(ctx, groupID)
-	if err != nil {
+	if _, err := s.engine.GetGroup(ctx, groupID); err != nil {
 		s.writeErr(w, err)
 		return
 	}
 	if err := s.engine.DeleteStagedGroup(ctx, groupID); err != nil {
 		s.writeErr(w, err)
 		return
-	}
-	// 顺手清理未曾使用过的暂存集成枝（失败只记日志，不阻塞删组）。
-	if group.RepoPath != "" && group.IntegrationBranch != "" {
-		if delErr := s.git.DeleteUnusedBranch(ctx, group.RepoPath, group.IntegrationBranch, group.BaseCommit); delErr != nil {
-			s.logger.Printf("delete unused staged branch %s: %v", group.IntegrationBranch, delErr)
-		}
 	}
 	s.publishNewEvents(ctx)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -518,16 +502,6 @@ func (s *Server) handleStartGroup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	baseOverride := strings.TrimSpace(req.BaseCommit)
-	if baseOverride != "" {
-		if pre.RepoPath != "" && pre.IntegrationBranch != "" {
-			resolved, resetErr := s.git.ResetIntegrationBranch(ctx, pre.RepoPath, pre.IntegrationBranch, baseOverride)
-			if resetErr != nil {
-				s.writeErr(w, resetErr)
-				return
-			}
-			baseOverride = resolved
-		}
-	}
 	ready, err := s.engine.StartGroupWithOptions(ctx, groupID, dag.StartGroupOptions{
 		BaseCommit:             baseOverride,
 		DefaultExecutor:        startExecutor,
@@ -939,50 +913,9 @@ func (s *Server) handleSubmitVerify(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// submitVerifyScopeCheck 对任务做确定性 Scope/Guardrail 预检并持久化结果。
-//
-// 仅当任务关联了存在的 worktree、有非空有效基线，且存在已批准文件清单或
-// .taskhub.yml guardrails.protected_paths 时才执行；不满足条件返回 (nil, nil)。
-func (s *Server) submitVerifyScopeCheck(ctx context.Context, taskID string) (*gitwt.ScopeCheckReport, error) {
-	task, err := s.engine.GetTask(ctx, taskID)
-	if err != nil {
-		return nil, err
-	}
-	group, err := s.engine.GetGroup(ctx, task.GroupID)
-	if err != nil {
-		return nil, err
-	}
-	wtPath := strings.TrimSpace(task.WorktreePath)
-	if wtPath == "" {
-		return nil, nil
-	}
-	if info, statErr := os.Stat(wtPath); statErr != nil || !info.IsDir() {
-		return nil, nil
-	}
-	base := strings.TrimSpace(effectiveBaseCommit(group, task))
-	if base == "" {
-		return nil, nil
-	}
-	approved := approvedScopeFiles(task.ApprovedScopeJSON)
-	var protected []string
-	if repoCfg, cfgErr := gitwt.LoadRepoConfig(group.RepoPath); cfgErr == nil && repoCfg != nil {
-		protected = repoCfg.Guardrails.ProtectedPaths
-	}
-	if len(approved) == 0 && len(protected) == 0 {
-		return nil, nil
-	}
-	report, err := gitwt.InspectScopeAndGuardrails(ctx, wtPath, base, approved, nil)
-	if err != nil {
-		return nil, err
-	}
-	raw, err := json.Marshal(report)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.engine.SaveTaskScopeCheck(ctx, taskID, string(raw)); err != nil {
-		return nil, err
-	}
-	return report, nil
+// submitVerifyScopeCheck 在 2.0 纯分布式模式下不再直接读取节点工作树磁盘。
+func (s *Server) submitVerifyScopeCheck(_ context.Context, _ string) (*gitwt.ScopeCheckReport, error) {
+	return nil, nil
 }
 
 // handleRequestRework 终验驳回：写 PATCH 路径并计数，超阈值熔断。

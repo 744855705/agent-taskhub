@@ -5,11 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os/exec"
-	"path/filepath"
 	"strings"
 
 	"github.com/744855705/agent-taskhub/core/internal/dag"
+	"github.com/744855705/agent-taskhub/core/internal/mgit"
 	"github.com/744855705/agent-taskhub/core/internal/model"
 	"github.com/744855705/agent-taskhub/core/internal/notify"
 )
@@ -345,41 +344,15 @@ func actualTaskBranchName(integrationBranch, taskBranch string) string {
 	return base + "--" + rest
 }
 
-// destroyTaskWorktree 安全销毁未合入的脏 worktree 与临时任务分支。
+// destroyTaskWorktree 在 2.0 架构下仅清理 TaskHub Managed Git 中的未合入任务分支 ref，
+// 绝不访问节点磁盘 worktree（节点侧 .worktrees/<task_id> 由执行器智能体负责销毁）。
 func (s *Server) destroyTaskWorktree(ctx context.Context, group *model.Group, task *model.Task, preserve bool) error {
-	if preserve || group == nil || task == nil {
+	if preserve || group == nil || task == nil || s.mgitStore == nil {
 		return nil
 	}
-	if s.groupIsolationMode(group) == model.IsolationNone {
+	if err := s.mgitStore.DeleteBranchRef(ctx, group.GroupID, mgit.TaskBranchRef(group.GroupID, task.TaskID)); err != nil {
+		// 裸仓或分支尚未推送时忽略不存在错误。
 		return nil
-	}
-	wt := strings.TrimSpace(task.WorktreePath)
-	repo := strings.TrimSpace(group.RepoPath)
-	if wt == "" || repo == "" {
-		return nil
-	}
-	if filepath.Clean(wt) == filepath.Clean(repo) {
-		return nil
-	}
-	if err := s.git.RemoveWorktree(ctx, repo, wt); err != nil {
-		return fmt.Errorf("remove worktree %s: %w", wt, err)
-	}
-	branch := strings.TrimSpace(task.BranchName)
-	if branch == "" {
-		return nil
-	}
-	actual := actualTaskBranchName(strings.TrimSpace(group.IntegrationBranch), branch)
-	if actual == "" || actual == strings.TrimSuffix(strings.TrimSpace(group.IntegrationBranch), "/") {
-		return nil
-	}
-	cmd := exec.CommandContext(ctx, "git", "-C", repo, "branch", "-D", actual)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		text := strings.TrimSpace(string(out))
-		if strings.Contains(strings.ToLower(text), "not found") {
-			return nil
-		}
-		return fmt.Errorf("delete task branch %s: %v (%s)", actual, err, text)
 	}
 	return nil
 }

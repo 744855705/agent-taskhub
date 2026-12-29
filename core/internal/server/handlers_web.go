@@ -2,12 +2,8 @@ package server
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/744855705/agent-taskhub/core/internal/daemon"
@@ -16,8 +12,15 @@ import (
 	"github.com/744855705/agent-taskhub/core/web"
 )
 
-// maxPreviewBytes 限制单次只读预览的大小，避免超大 Markdown 拖垮浏览器与响应。
-const maxPreviewBytes = 256 << 10
+// inlinePreview 从 SQLite 持久化字段构造只读预览对象，绝不访问节点文件系统。
+func inlinePreview(uri, content string) taskFilePreview {
+	trimmed := strings.TrimSpace(content)
+	return taskFilePreview{
+		Path:    uri,
+		Exists:  trimmed != "",
+		Content: trimmed,
+	}
+}
 
 // observerView 是看板展示所需的观察者视图（含基于 PID 的在线判定）。
 type observerView struct {
@@ -117,17 +120,9 @@ func (s *Server) handleTaskDetail(w http.ResponseWriter, r *http.Request) {
 	for _, ev := range rawEvents {
 		events = append(events, s.eventRecord(ctx, ev))
 	}
-	patch, err := previewTaskFile(group.RepoPath, taskPreviewCandidate(task.PatchPath, task.TaskDir, "PATCH.md"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_path", err.Error())
-		return
-	}
-	report, err := previewTaskFile(group.RepoPath, taskPreviewCandidate(task.DeliveryReportPath, task.TaskDir, "delivery_report.md"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_path", err.Error())
-		return
-	}
-	// issues 与链式提交是 v1.1 抽屉首页必需的只读字段：抽屉一次取全后
+	patch := inlinePreview("api://tasks/"+task.TaskID+"/patch", task.PatchPath)
+	report := inlinePreview("api://tasks/"+task.TaskID+"/report", task.DeliveryReportPath)
+	// issues 与链式提交是抽屉首页必需的只读字段：抽屉一次取全后
 	// 才能同时渲染「未处理问题登记表」与 Effective Base / Merge Commit，
 	// 避免首屏再发一轮 /issues 请求造成闪烁。
 	issues, err := s.engine.ListIssues(ctx, task.TaskID, "")
@@ -145,26 +140,14 @@ func (s *Server) handleTaskDetail(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, err)
 		return
 	}
-	taskDoc, err := previewTaskFile(group.RepoPath, taskPreviewCandidate("", task.TaskDir, "TASK.md"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_path", err.Error())
-		return
-	}
+	taskDoc := inlinePreview("api://tasks/"+task.TaskID+"/spec", firstNonEmpty(task.Notes, task.Purpose, task.Goal))
 	allGroupTasks, err := s.engine.ListTasks(ctx, group.GroupID, "")
 	if err != nil {
 		s.writeErr(w, err)
 		return
 	}
-	designDoc, err := previewTaskFile(group.RepoPath, resolveGroupDesignDocCandidate(group, allGroupTasks))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_path", err.Error())
-		return
-	}
-	manifest, err := previewTaskFile(group.RepoPath, resolveGroupManifestCandidate(group, allGroupTasks))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_path", err.Error())
-		return
-	}
+	designDoc := inlinePreview("api://groups/"+group.GroupID+"/design", firstNonEmpty(group.Notes, group.Purpose))
+	manifest := inlinePreview("api://groups/"+group.GroupID+"/manifest", group.Goal)
 	upstream, downstream := resolveTaskRelations(task, allGroupTasks)
 	overview := resolveOverview(task.Purpose, task.Goal, task.ImpactScope, taskDoc.Content, "", task.Title)
 	groupOverview := resolveOverview(group.Purpose, group.Goal, group.ImpactScope, designDoc.Content, manifest.Content, group.Title)
@@ -172,7 +155,7 @@ func (s *Server) handleTaskDetail(w http.ResponseWriter, r *http.Request) {
 		groupOverview.ImpactScope = fmt.Sprintf("涉及 %d 个子任务，开发集成枝 %s（不直接改动主分支）", len(allGroupTasks), group.IntegrationBranch)
 	}
 	effBase := effectiveBaseCommit(group, task)
-	gitDiff := collectTaskGitDiff(ctx, group.RepoPath, task.WorktreePath, effBase, task.MergeCommit)
+	gitDiff := s.collectTaskGitDiff(ctx, group.GroupID, task.TaskID, effBase, task.MergeCommit)
 	usage := model.TaskUsage{
 		InputTokens:       task.InputTokens,
 		OutputTokens:      task.OutputTokens,
@@ -320,16 +303,8 @@ func (s *Server) handleGroupDetail(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, err)
 		return
 	}
-	designDoc, err := previewTaskFile(group.RepoPath, resolveGroupDesignDocCandidate(group, tasks))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_path", err.Error())
-		return
-	}
-	manifest, err := previewTaskFile(group.RepoPath, resolveGroupManifestCandidate(group, tasks))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_path", err.Error())
-		return
-	}
+	designDoc := inlinePreview("api://groups/"+group.GroupID+"/design", firstNonEmpty(group.Notes, group.Purpose))
+	manifest := inlinePreview("api://groups/"+group.GroupID+"/manifest", group.Goal)
 	overview := resolveOverview(group.Purpose, group.Goal, group.ImpactScope, designDoc.Content, manifest.Content, group.Title)
 	if overview.ImpactScope == "" && len(tasks) > 0 {
 		overview.ImpactScope = fmt.Sprintf("涉及 %d 个子任务，开发集成枝 %s（不直接改动主分支）", len(tasks), group.IntegrationBranch)
@@ -391,7 +366,7 @@ func (s *Server) handleGroupDetail(w http.ResponseWriter, r *http.Request) {
 		timeline = append(timeline, s.eventRecord(ctx, ev))
 	}
 
-	gitSummary := collectGroupGitSummary(ctx, group.RepoPath, group.BaseCommit, group.IntegrationBranch)
+	gitSummary := s.collectGroupGitSummary(ctx, group.GroupID, group.BaseCommit, group.IntegrationBranch)
 	metrics, err := s.engine.ComputeGroupMetrics(ctx, groupID)
 	if err != nil {
 		s.writeErr(w, err)
@@ -415,67 +390,7 @@ func (s *Server) handleGroupDetail(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// resolveGroupDir 推导任务组在主仓内的目录（优先从 manifest_path / design_doc_path，其次从首个 task_dir 上一级）。
-func resolveGroupDir(group *model.Group, tasks []model.Task) string {
-	if group != nil {
-		for _, p := range []string{group.DesignDocPath, group.ManifestPath} {
-			trimmed := strings.TrimSpace(p)
-			if trimmed != "" {
-				dir := filepath.Dir(trimmed)
-				if dir != "" && dir != "." {
-					return dir
-				}
-			}
-		}
-	}
-	for _, t := range tasks {
-		dir := strings.TrimRight(strings.TrimSpace(t.TaskDir), `/\`)
-		if dir == "" {
-			continue
-		}
-		parent := filepath.Dir(dir)
-		if parent != "" && parent != "." {
-			return parent
-		}
-	}
-	return ""
-}
-
-// resolveGroupDesignDocCandidate 推导任务组原始总需求设计文档路径：优先显式 design_doc_path，
-// 缺省在任务组目录下依次自动发现 DESIGN.md / PRD.md / SPEC.md / REQUIREMENTS.md（若都不存在仍返回默认 DESIGN.md 路径供页面提示）。
-func resolveGroupDesignDocCandidate(group *model.Group, tasks []model.Task) string {
-	if group != nil && strings.TrimSpace(group.DesignDocPath) != "" {
-		return strings.TrimSpace(group.DesignDocPath)
-	}
-	groupDir := resolveGroupDir(group, tasks)
-	if groupDir == "" {
-		return ""
-	}
-	candidates := []string{"DESIGN.md", "PRD.md", "SPEC.md", "REQUIREMENTS.md"}
-	if group != nil && strings.TrimSpace(group.RepoPath) != "" {
-		for _, name := range candidates {
-			rel := filepath.Join(groupDir, name)
-			full := filepath.Join(group.RepoPath, rel)
-			if info, err := os.Stat(full); err == nil && info.Mode().IsRegular() {
-				return rel
-			}
-		}
-	}
-	return filepath.Join(groupDir, "DESIGN.md")
-}
-
-// resolveGroupManifestCandidate 推导任务组 MANIFEST.md 相对路径：优先显式 manifest_path，缺省从任务组目录推断。
-func resolveGroupManifestCandidate(group *model.Group, tasks []model.Task) string {
-	if group != nil && strings.TrimSpace(group.ManifestPath) != "" {
-		return strings.TrimSpace(group.ManifestPath)
-	}
-	if dir := resolveGroupDir(group, tasks); dir != "" {
-		return filepath.Join(dir, "MANIFEST.md")
-	}
-	return ""
-}
-
-// resolveOverview 优先使用数据库显式字段；未显式填时，依次从主文档（DESIGN.md / TASK.md）与次文档（MANIFEST.md）抽取目的、目标、影响面与拍板决策。
+// resolveOverview 优先使用数据库显式字段；未显式填时，依次从主文档与次文档抽取目的、目标、影响面与拍板决策。
 func resolveOverview(purpose, goal, impact, primaryMD, secondaryMD, fallbackTitle string) detailOverview {
 	ov := detailOverview{
 		Purpose:     strings.TrimSpace(purpose),
@@ -592,102 +507,4 @@ func extractMarkdownSection(md string, headings ...string) string {
 		out = string(runes[:500]) + "…"
 	}
 	return out
-}
-
-// taskPreviewCandidate 选择要预览的文件：优先任务记录路径，缺省回退任务目录内约定文件。
-func taskPreviewCandidate(explicit, taskDir, defaultName string) string {
-	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
-		return trimmed
-	}
-	if strings.TrimSpace(taskDir) == "" {
-		return ""
-	}
-	return filepath.Join(taskDir, defaultName)
-}
-
-// previewTaskFile 在主仓内只读单个普通文本文件，严格防止路径穿越与符号链接逃逸。
-func previewTaskFile(repoPath, candidate string) (taskFilePreview, error) {
-	candidate = strings.TrimSpace(candidate)
-	if candidate == "" {
-		return taskFilePreview{}, nil
-	}
-	if strings.TrimSpace(repoPath) == "" {
-		return taskFilePreview{}, errors.New("preview repository path is empty")
-	}
-	root, err := filepath.Abs(repoPath)
-	if err != nil {
-		return taskFilePreview{}, fmt.Errorf("resolve repository path: %w", err)
-	}
-	root = filepath.Clean(root)
-	target := candidate
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(root, target)
-	}
-	target = filepath.Clean(target)
-	if !pathWithin(root, target) {
-		return taskFilePreview{}, errors.New("preview path escapes repository")
-	}
-	rel, err := filepath.Rel(root, target)
-	if err != nil {
-		return taskFilePreview{}, fmt.Errorf("resolve preview path: %w", err)
-	}
-	relSlash := filepath.ToSlash(rel)
-	if _, err := os.Lstat(target); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return taskFilePreview{Path: relSlash, Exists: false}, nil
-		}
-		return taskFilePreview{}, fmt.Errorf("inspect preview path: %w", err)
-	}
-	resolvedRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return taskFilePreview{}, fmt.Errorf("resolve repository symlinks: %w", err)
-	}
-	resolvedTarget, err := filepath.EvalSymlinks(target)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return taskFilePreview{Path: relSlash, Exists: false}, nil
-		}
-		return taskFilePreview{}, fmt.Errorf("resolve preview symlinks: %w", err)
-	}
-	if !pathWithin(resolvedRoot, resolvedTarget) {
-		return taskFilePreview{}, errors.New("preview path escapes repository")
-	}
-	info, err := os.Stat(resolvedTarget)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return taskFilePreview{Path: relSlash, Exists: false}, nil
-		}
-		return taskFilePreview{}, fmt.Errorf("stat preview path: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return taskFilePreview{}, errors.New("preview path is not a regular file")
-	}
-	file, err := os.Open(resolvedTarget)
-	if err != nil {
-		return taskFilePreview{}, fmt.Errorf("open preview file: %w", err)
-	}
-	defer func() { _ = file.Close() }()
-	data, err := io.ReadAll(io.LimitReader(file, maxPreviewBytes+1))
-	if err != nil {
-		return taskFilePreview{}, fmt.Errorf("read preview file: %w", err)
-	}
-	truncated := len(data) > maxPreviewBytes
-	if truncated {
-		data = data[:maxPreviewBytes]
-	}
-	return taskFilePreview{
-		Path:      relSlash,
-		Exists:    true,
-		Truncated: truncated,
-		Content:   string(data),
-	}, nil
-}
-
-// pathWithin 判定 target 是否位于 root 目录树内（含 root 本身）。
-func pathWithin(root, target string) bool {
-	rel, err := filepath.Rel(root, target)
-	if err != nil {
-		return false
-	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))
 }

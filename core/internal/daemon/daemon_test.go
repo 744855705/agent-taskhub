@@ -2,56 +2,13 @@ package daemon
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 )
-
-// TestEnsureTokensCreatesDistinctHexTokens 覆盖双 Token 契约：
-// 32 字节随机 hex、0600、互不相等、重复调用幂等。
-func TestEnsureTokensCreatesDistinctHexTokens(t *testing.T) {
-	home := t.TempDir()
-	architect, executor, err := EnsureTokens(home)
-	if err != nil {
-		t.Fatalf("ensure tokens: %v", err)
-	}
-	for name, token := range map[string]string{"architect": architect, "executor": executor} {
-		if len(token) != tokenBytes*2 {
-			t.Fatalf("%s token should be %d hex chars, got %d", name, tokenBytes*2, len(token))
-		}
-		if _, err := hex.DecodeString(token); err != nil {
-			t.Fatalf("%s token is not hex: %v", name, err)
-		}
-	}
-	if architect == executor {
-		t.Fatal("architect and executor tokens must differ")
-	}
-	if runtime.GOOS != "windows" {
-		for _, name := range []string{ArchitectTokenFile, ExecutorTokenFile} {
-			info, err := os.Stat(filepath.Join(home, name))
-			if err != nil {
-				t.Fatalf("stat %s: %v", name, err)
-			}
-			if mode := info.Mode().Perm(); mode != 0o600 {
-				t.Fatalf("%s should be 0600, got %o", name, mode)
-			}
-		}
-	}
-
-	againArchitect, againExecutor, err := EnsureTokens(home)
-	if err != nil {
-		t.Fatalf("ensure tokens twice: %v", err)
-	}
-	if againArchitect != architect || againExecutor != executor {
-		t.Fatal("EnsureTokens must be idempotent and reuse existing tokens")
-	}
-}
 
 // TestNormalizeAddrRejectsNonLoopback 覆盖「只监听 127.0.0.1」的安全红线。
 func TestNormalizeAddrRejectsNonLoopback(t *testing.T) {

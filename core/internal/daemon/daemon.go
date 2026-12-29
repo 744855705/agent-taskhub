@@ -9,8 +9,6 @@ package daemon
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,10 +33,6 @@ var Commit = "dev"
 const (
 	// DefaultAddr 是未显式配置时绑定的默认地址：仅回环，绝不对外监听。
 	DefaultAddr = "127.0.0.1:7420"
-
-	// ArchitectTokenFile / ExecutorTokenFile 是双 Token 的落盘文件名。
-	ArchitectTokenFile = "architect.token"
-	ExecutorTokenFile  = "executor.token"
 
 	// LockFileName / InfoFileName / LogFileName 是守护进程的运行时文件。
 	LockFileName = "daemon.lock"
@@ -175,77 +169,6 @@ func NormalizeServeAddr(raw string) (string, error) {
 // HealthURL 返回指定 base URL 的健康检查地址。
 func HealthURL(baseURL string) string {
 	return strings.TrimSuffix(baseURL, "/") + "/api/v1/health"
-}
-
-// EnsureTokens 确保 homeDir 下的双 Token 存在，返回 architect 与 executor token。
-//
-// 两者必须不相等：协议层靠它物理隔离「自批」路径。
-func EnsureTokens(homeDir string) (architect string, executor string, err error) {
-	if strings.TrimSpace(homeDir) == "" {
-		return "", "", errors.New("daemon: empty home dir")
-	}
-	dir, err := filepath.Abs(homeDir)
-	if err != nil {
-		return "", "", fmt.Errorf("daemon: resolve home %q: %w", homeDir, err)
-	}
-	if err := os.MkdirAll(dir, dirMode); err != nil {
-		return "", "", fmt.Errorf("daemon: create home %q: %w", dir, err)
-	}
-	architect, err = ensureToken(filepath.Join(dir, ArchitectTokenFile))
-	if err != nil {
-		return "", "", err
-	}
-	executor, err = ensureToken(filepath.Join(dir, ExecutorTokenFile))
-	if err != nil {
-		return "", "", err
-	}
-	if architect == executor {
-		// 历史文件被人工复制成同一值时重签执行器 Token，绝不共用同一凭证。
-		executor, err = writeToken(filepath.Join(dir, ExecutorTokenFile))
-		if err != nil {
-			return "", "", err
-		}
-	}
-	return architect, executor, nil
-}
-
-// ReadToken 读取单份 Token；不存在时返回空串而不是错误，便于调用方决定是否自动生成。
-func ReadToken(homeDir, name string) (string, error) {
-	raw, err := os.ReadFile(filepath.Join(homeDir, name))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "", nil
-		}
-		return "", fmt.Errorf("daemon: read token %q: %w", name, err)
-	}
-	return strings.TrimSpace(string(raw)), nil
-}
-
-func ensureToken(path string) (string, error) {
-	if raw, err := os.ReadFile(path); err == nil {
-		if token := strings.TrimSpace(string(raw)); token != "" {
-			return token, nil
-		}
-	} else if !os.IsNotExist(err) {
-		return "", fmt.Errorf("daemon: read token %q: %w", path, err)
-	}
-	return writeToken(path)
-}
-
-func writeToken(path string) (string, error) {
-	buf := make([]byte, tokenBytes)
-	if _, err := rand.Read(buf); err != nil {
-		return "", fmt.Errorf("daemon: generate token: %w", err)
-	}
-	token := hex.EncodeToString(buf)
-	if err := os.WriteFile(path, []byte(token+"\n"), fileMode); err != nil {
-		return "", fmt.Errorf("daemon: write token %q: %w", path, err)
-	}
-	// 某些平台（含 Windows 的部分文件系统）不继承 mode，显式再 chmod 一次。
-	if err := os.Chmod(path, fileMode); err != nil {
-		return "", fmt.Errorf("daemon: chmod token %q: %w", path, err)
-	}
-	return token, nil
 }
 
 // ProbeHealth 在 150ms 预算内探活 /api/v1/health，返回是否已就绪。

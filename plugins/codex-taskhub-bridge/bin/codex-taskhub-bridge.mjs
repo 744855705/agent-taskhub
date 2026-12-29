@@ -39,7 +39,7 @@ Options:
   --executor-id <id>         Registered executor ID (default: TASKHUB_EXECUTOR_ID or "codex")
   --display-name <name>      Human-readable display name (default: "Codex Client")
   --server-url <url>         TaskHub HTTP origin (default: TASKHUB_URL or "${DEFAULT_SERVER_URL}")
-  --token-path <path>        Executor token path (default: ~/.taskhub/executor.token)
+  --token-path <path>        Node token credential path (default: ~/.taskhub-agent/credentials/bridge-codex.json)
   --codex-bin <path>         Codex CLI binary (default: "codex")
   --approval-policy <policy> Codex approvalPolicy for thread/start (default: "never")
   --sandbox <mode>           Codex sandbox mode for thread/start (default: "danger-full-access")

@@ -3,11 +3,9 @@ package server
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"io"
 	"math"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -16,8 +14,6 @@ import (
 	"github.com/744855705/agent-taskhub/core/internal/config"
 	"github.com/744855705/agent-taskhub/core/internal/daemon"
 	"github.com/744855705/agent-taskhub/core/internal/db"
-	"github.com/744855705/agent-taskhub/core/internal/gitwt"
-	"github.com/744855705/agent-taskhub/core/internal/model"
 )
 
 // ---- v2.3 统一配置快照与热更新 ----
@@ -234,7 +230,7 @@ func (s *Server) handleGroupMetrics(w http.ResponseWriter, r *http.Request) {
 
 // ---- v2.3 Patch Diff 与交付收口 ----
 
-// handleGroupDiff 返回组集成枝相对 Base Commit 的完整 Patch Diff。
+// handleGroupDiff 仅从 TaskHub Managed Git 返回任务组的变更摘要，绝不访问节点文件系统。
 func (s *Server) handleGroupDiff(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	groupID := strings.TrimSpace(r.PathValue("id"))
@@ -243,15 +239,20 @@ func (s *Server) handleGroupDiff(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, err)
 		return
 	}
-	report, err := gitwt.CollectPatchDiff(ctx, group.RepoPath, group.BaseCommit, group.IntegrationBranch, 0)
-	if err != nil {
-		s.writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "diff": report})
+	summary := s.collectGroupGitSummary(ctx, group.GroupID, group.BaseCommit, group.IntegrationBranch)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true,
+		"diff": map[string]any{
+			"available":     summary.Available,
+			"base_commit":   summary.BaseCommit,
+			"target_ref":    summary.TargetRef,
+			"files_changed": summary.FilesChanged,
+			"diff_stat":     summary.DiffStat,
+		},
+	})
 }
 
-// handleTaskDiff 返回单任务的 Patch Diff：已合入看 effectiveBase..mergeCommit，进行中看 worktree 相对 effectiveBase。
+// handleTaskDiff 仅从 TaskHub Managed Git 返回单任务代码改动摘要，绝不访问节点工作树。
 func (s *Server) handleTaskDiff(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	taskID := strings.TrimSpace(r.PathValue("id"))
@@ -266,97 +267,22 @@ func (s *Server) handleTaskDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	base := strings.TrimSpace(effectiveBaseCommit(group, task))
-	var report *gitwt.PatchDiffReport
-	if mergeCommit := strings.TrimSpace(task.MergeCommit); mergeCommit != "" {
-		if base != "" {
-			report, err = gitwt.CollectPatchDiff(ctx, group.RepoPath, base, mergeCommit, 0)
-		}
-		if base == "" || err != nil {
-			report, err = gitwt.CollectPatchDiff(ctx, group.RepoPath, mergeCommit+"^", mergeCommit, 0)
-		}
-	} else {
-		dir := strings.TrimSpace(task.WorktreePath)
-		if dir == "" {
-			dir = group.RepoPath
-		} else if info, statErr := os.Stat(dir); statErr != nil || !info.IsDir() {
-			dir = group.RepoPath
-		}
-		report, err = gitwt.CollectPatchDiff(ctx, dir, base, "", 0)
-	}
-	if err != nil {
-		s.writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "diff": report})
+	diff := s.collectTaskGitDiff(ctx, group.GroupID, task.TaskID, base, task.MergeCommit)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true,
+		"diff": map[string]any{
+			"available":     diff.Available,
+			"ref_label":     diff.RefLabel,
+			"files_changed": diff.FilesChanged,
+			"diff_stat":     diff.DiffStat,
+		},
+	})
 }
 
-// handleFinishGroup 对已 done 的任务组收口集成枝：合入目标分支并返回结果。
+// handleFinishGroup 在 2.0 分布式架构下不再由服务端直接操作本机 Git 仓库；
+// 所有合入目标分支动作统一通过 POST /api/v1/groups/{id}/git/merge 下发给执行器智能体执行。
 func (s *Server) handleFinishGroup(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		TargetBranch  string `json:"target_branch"`
-		Strategy      string `json:"strategy"`
-		DeleteBranch  bool   `json:"delete_branch"`
-		CommitMessage string `json:"commit_message"`
-		GitUserName   string `json:"git_user_name"`
-		GitUserEmail  string `json:"git_user_email"`
-	}
-	if !s.readBody(w, r, &req) {
-		return
-	}
-	ctx := r.Context()
 	groupID := strings.TrimSpace(r.PathValue("id"))
-	group, err := s.engine.GetGroup(ctx, groupID)
-	if err != nil {
-		s.writeErr(w, err)
-		return
-	}
-	if group.Status != model.GroupDone {
-		writeError(w, http.StatusConflict, "invalid_transition",
-			"finish requires group status done, group "+groupID+" is "+string(group.Status))
-		return
-	}
-	strategy := strings.ToLower(strings.TrimSpace(req.Strategy))
-	switch strategy {
-	case "", "merge", "squash", "ff-only":
-	default:
-		writeError(w, http.StatusBadRequest, "bad_request", "strategy must be merge, squash or ff-only")
-		return
-	}
-	gitOverride := gitwt.GitIdentity{
-		Name:  strings.TrimSpace(req.GitUserName),
-		Email: strings.TrimSpace(req.GitUserEmail),
-	}
-	if !gitOverride.Valid() {
-		gitOverride = s.groupGitOverride(groupID)
-	}
-	result, err := s.git.FinishIntegrationBranch(ctx, group.RepoPath, group.IntegrationBranch, gitwt.FinishOptions{
-		TargetBranch: strings.TrimSpace(req.TargetBranch),
-		Strategy:     strategy,
-		CommitMsg:    strings.TrimSpace(req.CommitMessage),
-		DeleteBranch: req.DeleteBranch,
-		GitIdentity:  gitOverride,
-	})
-	if err != nil {
-		if errors.Is(err, gitwt.ErrMissingGitIdentity) {
-			s.writeErr(w, err)
-			return
-		}
-		if errors.Is(err, gitwt.ErrInvalidRepository) {
-			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
-			return
-		}
-		s.writeErr(w, err)
-		return
-	}
-	if result.Conflict {
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"ok":             false,
-			"code":           "merge_conflict",
-			"error":          map[string]string{"code": "merge_conflict", "message": "merge conflict while finishing integration branch"},
-			"conflict_files": result.ConflictFiles,
-			"result":         result,
-		})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": result})
+	writeError(w, http.StatusGone, "use_managed_git_merge",
+		"server-side local git finish has been removed in TaskHub 2.0; dispatch a merge task via POST /api/v1/groups/"+groupID+"/git/merge instead")
 }

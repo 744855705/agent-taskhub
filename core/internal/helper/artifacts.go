@@ -20,8 +20,8 @@ var (
 	ErrArtifactNotFound = errors.New("helper: artifact not found")
 )
 
-// helperRunsRelDir 是留痕根目录（相对 repo_path，POSIX 形式）。
-const helperRunsRelDir = ".tasks/_helper/runs"
+// helperRunsRelDir 是留痕相对目录（POSIX 形式，统一存放在 TaskHub 服务端 home 下，绝不写入用户仓库 .tasks/）。
+const helperRunsRelDir = "helper/runs"
 
 // ArtifactBundle 是写入一次运行全部留痕所需的数据。
 type ArtifactBundle struct {
@@ -33,7 +33,7 @@ type ArtifactBundle struct {
 	ResultMarkdown string
 }
 
-// ArtifactWriter 负责将一次 Helper 运行的全量留痕落盘到 <repo>/.tasks/_helper/runs/<run_id>/。
+// ArtifactWriter 负责将一次 Helper 运行的全量留痕落盘到服务端数据目录下的 helper/runs/<run_id>/。
 type ArtifactWriter interface {
 	WriteRunArtifacts(repoPath, runID string, bundle ArtifactBundle) (relDir, resultRelPath string, err error)
 	ReadArtifact(repoPath, relDir, relPath string) ([]byte, error)
@@ -41,14 +41,35 @@ type ArtifactWriter interface {
 }
 
 // fileArtifactWriter 是 ArtifactWriter 的默认文件系统实现。
-type fileArtifactWriter struct{}
+type fileArtifactWriter struct {
+	rootDir string
+}
 
 // NewArtifactWriter 构造默认留痕写入器。
 func NewArtifactWriter() ArtifactWriter { return fileArtifactWriter{} }
 
+// NewArtifactWriterAt 构造固定落盘到服务端指定目录（如 ~/.taskhub）的留痕写入器，彻底不访问用户仓库路径。
+func NewArtifactWriterAt(rootDir string) ArtifactWriter {
+	return fileArtifactWriter{rootDir: strings.TrimSpace(rootDir)}
+}
+
+func (w fileArtifactWriter) resolveRoot(repoPath string) (string, error) {
+	if w.rootDir != "" {
+		if err := os.MkdirAll(w.rootDir, 0o755); err != nil {
+			return "", fmt.Errorf("helper: create artifact root: %w", err)
+		}
+		return w.rootDir, nil
+	}
+	repoPath = strings.TrimSpace(repoPath)
+	if repoPath == "" {
+		return "", fmt.Errorf("%w: artifact root is empty", ErrArtifactPathInvalid)
+	}
+	return repoPath, nil
+}
+
 // artifactRelDir 返回一次运行的相对留痕目录。
 func artifactRelDir(runID string) string {
-	return filepath.ToSlash(filepath.Join(".tasks", "_helper", "runs", runID))
+	return filepath.ToSlash(filepath.Join("helper", "runs", runID))
 }
 
 // safePathComponent 只允许字母数字与 ._-，并拒绝 . / ..，防止拼接路径逃逸。
@@ -67,17 +88,17 @@ func safePathComponent(value string) bool {
 }
 
 // WriteRunArtifacts 在受控目录内写入 request/run/result/accessed_files/commands/transcript/raw 全量留痕。
-func (fileArtifactWriter) WriteRunArtifacts(repoPath, runID string, bundle ArtifactBundle) (string, string, error) {
-	repoPath = strings.TrimSpace(repoPath)
-	if repoPath == "" {
-		return "", "", fmt.Errorf("%w: repo_path is empty", ErrArtifactPathInvalid)
+func (w fileArtifactWriter) WriteRunArtifacts(repoPath, runID string, bundle ArtifactBundle) (string, string, error) {
+	root, err := w.resolveRoot(repoPath)
+	if err != nil {
+		return "", "", err
 	}
 	if !safePathComponent(runID) {
 		return "", "", fmt.Errorf("%w: run_id %q is not path-safe", ErrArtifactPathInvalid, runID)
 	}
-	baseDir := filepath.Join(repoPath, ".tasks", "_helper", "runs")
+	baseDir := filepath.Join(root, "helper", "runs")
 	runDir := filepath.Join(baseDir, runID)
-	if err := ensureNoSymlinkComponents(repoPath, runDir); err != nil {
+	if err := ensureNoSymlinkComponents(root, runDir); err != nil {
 		return "", "", err
 	}
 	if err := os.MkdirAll(filepath.Join(runDir, "raw"), 0o755); err != nil {
@@ -86,7 +107,7 @@ func (fileArtifactWriter) WriteRunArtifacts(repoPath, runID string, bundle Artif
 	if err := os.MkdirAll(filepath.Join(runDir, "scratch"), 0o755); err != nil {
 		return "", "", fmt.Errorf("helper: create scratch dir: %w", err)
 	}
-	if err := verifyRunDirWithinRepo(repoPath, runDir); err != nil {
+	if err := verifyRunDirWithinRepo(root, runDir); err != nil {
 		return "", "", err
 	}
 	for _, sub := range []string{"raw", "scratch"} {
@@ -161,10 +182,10 @@ func (fileArtifactWriter) WriteRunArtifacts(repoPath, runID string, bundle Artif
 }
 
 // ReadArtifact 读取留痕文件，严格限制在给定运行目录内并拒绝路径穿越与符号链接逃逸。
-func (fileArtifactWriter) ReadArtifact(repoPath, relDir, relPath string) ([]byte, error) {
-	repoPath = strings.TrimSpace(repoPath)
-	if repoPath == "" {
-		return nil, fmt.Errorf("%w: repo_path is empty", ErrArtifactPathInvalid)
+func (w fileArtifactWriter) ReadArtifact(repoPath, relDir, relPath string) ([]byte, error) {
+	root, err := w.resolveRoot(repoPath)
+	if err != nil {
+		return nil, err
 	}
 	runID, err := parseRunIDFromRelDir(relDir)
 	if err != nil {
@@ -190,7 +211,7 @@ func (fileArtifactWriter) ReadArtifact(repoPath, relDir, relPath string) ([]byte
 			return nil, fmt.Errorf("%w: artifact path contains ..", ErrArtifactPathInvalid)
 		}
 	}
-	baseDir := filepath.Join(repoPath, ".tasks", "_helper", "runs")
+	baseDir := filepath.Join(root, "helper", "runs")
 	runDir := filepath.Join(baseDir, runID)
 	resolvedRun, err := filepath.EvalSymlinks(runDir)
 	if err != nil {
@@ -235,9 +256,13 @@ func (fileArtifactWriter) ReadArtifact(repoPath, relDir, relPath string) ([]byte
 	return content, nil
 }
 
-// CleanupOldRuns 清理超过 maxAge 或超出 maxKeep 的旧运行留痕目录（仅限 .tasks/_helper/runs 下）。
-func (fileArtifactWriter) CleanupOldRuns(repoPath string, maxAge time.Duration, maxKeep int) {
-	baseDir := filepath.Join(strings.TrimSpace(repoPath), ".tasks", "_helper", "runs")
+// CleanupOldRuns 清理超过 maxAge 或超出 maxKeep 的旧运行留痕目录（仅限 helper/runs 下）。
+func (w fileArtifactWriter) CleanupOldRuns(repoPath string, maxAge time.Duration, maxKeep int) {
+	root, err := w.resolveRoot(repoPath)
+	if err != nil {
+		return
+	}
+	baseDir := filepath.Join(root, "helper", "runs")
 	entries, err := os.ReadDir(baseDir)
 	if err != nil {
 		return
@@ -324,7 +349,7 @@ func verifyRunDirWithinRepo(repoPath, runDir string) error {
 	if err != nil {
 		return fmt.Errorf("helper: resolve run dir: %w", err)
 	}
-	expected := filepath.Join(resolvedRepo, ".tasks", "_helper", "runs")
+	expected := filepath.Join(resolvedRepo, "helper", "runs")
 	if filepath.Dir(resolvedRun) != expected {
 		return fmt.Errorf("%w: run dir %q is outside %q", ErrArtifactPathInvalid, resolvedRun, expected)
 	}

@@ -2,14 +2,9 @@ package server
 
 import (
 	"context"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"strconv"
 	"strings"
-	"time"
 
-	"github.com/744855705/agent-taskhub/core/internal/procutil"
+	"github.com/744855705/agent-taskhub/core/internal/mgit"
 )
 
 // gitCommitBrief 是只读 Git 脉络卡片展示的单条提交摘要。
@@ -19,7 +14,7 @@ type gitCommitBrief struct {
 	AuthorDate string `json:"author_date"`
 }
 
-// gitGroupSummary 汇总任务组集成枝相对于基线提交的真实代码变更。
+// gitGroupSummary 汇总任务组在 TaskHub Managed Git 中的代码变更（绝不访问节点文件系统）。
 type gitGroupSummary struct {
 	Available    bool             `json:"available"`
 	BaseCommit   string           `json:"base_commit"`
@@ -30,7 +25,7 @@ type gitGroupSummary struct {
 	DiffStat     string           `json:"diff_stat"`
 }
 
-// gitTaskDiff 汇总单个子任务的真实代码改动（已合入看 merge_commit，进行中看 worktree diff）。
+// gitTaskDiff 汇总单个子任务在 TaskHub Managed Git 中的代码改动。
 type gitTaskDiff struct {
 	Available     bool   `json:"available"`
 	RefLabel      string `json:"ref_label"`
@@ -40,123 +35,64 @@ type gitTaskDiff struct {
 	DirtyStatus   string `json:"dirty_status"`
 }
 
-// runGitReadOnly 以短超时执行只读 git 查询；任意失败静默返回空串，绝不阻塞详情页渲染。
-func runGitReadOnly(ctx context.Context, dir string, args ...string) (string, bool) {
-	dir = strings.TrimSpace(dir)
-	if dir == "" {
-		return "", false
-	}
-	if _, err := os.Stat(dir); err != nil {
-		return "", false
-	}
-	tctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
-	defer cancel()
-	cmd := exec.CommandContext(tctx, "git", args...)
-	procutil.HideWindow(cmd)
-	cmd.Dir = dir
-	out, err := cmd.Output()
-	if err != nil {
-		return "", false
-	}
-	return strings.TrimRight(string(out), "\r\n"), true
-}
-
-// collectGroupGitSummary 只读采集 base_commit..integration_branch 的提交列表与 diff stat。
-func collectGroupGitSummary(ctx context.Context, repoPath, baseCommit, integrationBranch string) gitGroupSummary {
+// collectGroupGitSummary 仅从 TaskHub 自有 Managed Git 裸存储查询任务组变更，不访问任何节点目录。
+func (s *Server) collectGroupGitSummary(ctx context.Context, groupID, baseCommit, targetRef string) gitGroupSummary {
 	summary := gitGroupSummary{
 		BaseCommit: strings.TrimSpace(baseCommit),
-		TargetRef:  strings.TrimSpace(integrationBranch),
+		TargetRef:  strings.TrimSpace(targetRef),
 		Commits:    []gitCommitBrief{},
 	}
-	if summary.BaseCommit == "" || summary.TargetRef == "" || strings.TrimSpace(repoPath) == "" {
+	if s == nil || s.mgitStore == nil || summary.BaseCommit == "" {
 		return summary
 	}
-	if _, ok := runGitReadOnly(ctx, repoPath, "rev-parse", "--verify", summary.TargetRef+"^{commit}"); !ok {
-		return summary
+	baseRef := mgit.GroupBaseRef(groupID)
+	if summary.TargetRef == "" {
+		summary.TargetRef = baseRef
 	}
-	if _, ok := runGitReadOnly(ctx, repoPath, "rev-parse", "--verify", summary.BaseCommit+"^{commit}"); !ok {
+	statOut, err := s.mgitStore.DiffStat(ctx, groupID, summary.BaseCommit, baseRef)
+	if err != nil {
 		return summary
 	}
 	summary.Available = true
-	revRange := summary.BaseCommit + ".." + summary.TargetRef
-
-	if countText, ok := runGitReadOnly(ctx, repoPath, "rev-list", "--count", revRange); ok {
-		if n, err := strconv.Atoi(strings.TrimSpace(countText)); err == nil {
-			summary.CommitCount = n
-		}
-	}
-	if logOut, ok := runGitReadOnly(ctx, repoPath, "log", "--max-count=30", "--date=short", "--format=%h%x09%ad%x09%s", revRange); ok && logOut != "" {
-		for _, line := range strings.Split(logOut, "\n") {
-			parts := strings.SplitN(line, "\t", 3)
-			if len(parts) < 3 {
-				continue
-			}
-			summary.Commits = append(summary.Commits, gitCommitBrief{
-				SHA:        strings.TrimSpace(parts[0]),
-				AuthorDate: strings.TrimSpace(parts[1]),
-				Subject:    strings.TrimSpace(parts[2]),
-			})
-		}
-	}
-	if statOut, ok := runGitReadOnly(ctx, repoPath, "diff", "--stat", "--stat-width=100", revRange); ok {
-		summary.DiffStat = statOut
-		summary.FilesChanged = countDiffStatFiles(statOut)
-	}
+	summary.DiffStat = strings.TrimSpace(statOut)
+	summary.FilesChanged = countDiffStatFiles(summary.DiffStat)
 	return summary
 }
 
-// collectTaskGitDiff 只读采集单任务的实际代码改动。
-func collectTaskGitDiff(ctx context.Context, repoPath, worktreePath, effectiveBase, mergeCommit string) gitTaskDiff {
+// collectTaskGitDiff 仅从 TaskHub 自有 Managed Git 裸存储查询单任务代码改动，不访问任何节点工作树。
+func (s *Server) collectTaskGitDiff(ctx context.Context, groupID, taskID, effectiveBase, mergeCommit string) gitTaskDiff {
 	diff := gitTaskDiff{}
-	mergeCommit = strings.TrimSpace(mergeCommit)
-	if mergeCommit != "" && strings.TrimSpace(repoPath) != "" {
-		if subj, ok := runGitReadOnly(ctx, repoPath, "show", "-s", "--format=%s", mergeCommit); ok {
-			diff.CommitSubject = subj
-		}
-		if statOut, ok := runGitReadOnly(ctx, repoPath, "show", "--stat", "--stat-width=100", "--format=", mergeCommit); ok {
-			diff.Available = true
-			diff.RefLabel = "合入提交 " + mergeCommit
-			diff.DiffStat = strings.TrimSpace(statOut)
-			diff.FilesChanged = countDiffStatFiles(statOut)
-			return diff
-		}
+	if s == nil || s.mgitStore == nil {
+		return diff
 	}
-	worktreePath = strings.TrimSpace(worktreePath)
-	if worktreePath != "" {
-		if _, err := os.Stat(filepath.Clean(worktreePath)); err == nil {
-			base := strings.TrimSpace(effectiveBase)
-			if base != "" {
-				if statOut, ok := runGitReadOnly(ctx, worktreePath, "diff", "--stat", "--stat-width=100", base); ok {
-					diff.Available = true
-					diff.RefLabel = "工作树实时改动（相对 " + base + "）"
-					diff.DiffStat = strings.TrimSpace(statOut)
-					diff.FilesChanged = countDiffStatFiles(statOut)
-				}
-			}
-			if statusOut, ok := runGitReadOnly(ctx, worktreePath, "status", "--short"); ok && strings.TrimSpace(statusOut) != "" {
-				diff.Available = true
-				if diff.RefLabel == "" {
-					diff.RefLabel = "工作树未提交改动"
-				}
-				diff.DirtyStatus = strings.TrimSpace(statusOut)
-			}
-		}
+	headRef := strings.TrimSpace(mergeCommit)
+	refLabel := "合入提交 " + headRef
+	if headRef == "" {
+		headRef = mgit.TaskBranchRef(groupID, taskID)
+		refLabel = "任务分支 " + headRef
 	}
+	base := strings.TrimSpace(effectiveBase)
+	if base == "" {
+		base = mgit.GroupBaseRef(groupID)
+	}
+	statOut, err := s.mgitStore.DiffStat(ctx, groupID, base, headRef)
+	if err != nil {
+		return diff
+	}
+	diff.Available = true
+	diff.RefLabel = refLabel
+	diff.DiffStat = strings.TrimSpace(statOut)
+	diff.FilesChanged = countDiffStatFiles(diff.DiffStat)
 	return diff
 }
 
-// countDiffStatFiles 从 git diff --stat 末行解析改动文件数（如 "3 files changed, ..."）。
 func countDiffStatFiles(statOut string) int {
 	lines := strings.Split(strings.TrimSpace(statOut), "\n")
-	if len(lines) == 0 {
-		return 0
-	}
-	last := strings.TrimSpace(lines[len(lines)-1])
-	fields := strings.Fields(last)
-	if len(fields) >= 2 && strings.HasPrefix(fields[1], "file") {
-		if n, err := strconv.Atoi(fields[0]); err == nil {
-			return n
+	count := 0
+	for _, line := range lines {
+		if strings.Contains(line, "|") {
+			count++
 		}
 	}
-	return 0
+	return count
 }

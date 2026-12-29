@@ -365,9 +365,9 @@ for raw_target in "${TARGET_LIST[@]}"; do
     '{"config_path":"~/.dsh/taskhub/mcp.json","format":"json","server_name":"taskhub","entry":{"command":"taskhub-agent"}}' \
     "plugins/dsh-taskhub-bridge" "dsh-kit/skills/taskhub"
   stage_plugin "codex" "executor" \
-    '[{"source":"executor-kit/skills/taskhub","target":"~/.codex/skills/taskhub-executor"},{"source":"plugins/codex-taskhub-bridge","target":"codex-taskhub-bridge"}]' \
+    '[{"source":"executor-kit/skills/taskhub","target":"~/.codex/skills/taskhub-executor"},{"source":"plugins/codex-taskhub-bridge","target":"codex-taskhub-bridge"},{"source":"packages/taskhub-executor-sdk","target":"~/.codex/packages/taskhub-executor-sdk"}]' \
     '{"config_path":"~/.codex/config.toml","format":"toml","server_name":"taskhub","entry":{"command":"taskhub-agent"}}' \
-    "plugins/codex-taskhub-bridge" "executor-kit/skills/taskhub"
+    "plugins/codex-taskhub-bridge" "executor-kit/skills/taskhub" "packages/taskhub-executor-sdk"
   stage_plugin "claude-code" "architect" \
     '[{"source":"architect-kit/core","target":"~/.claude/skills/taskhub"}]' \
     '{"config_path":"~/.claude.json","format":"json","server_name":"taskhub","entry":{"command":"taskhub-agent"}}' \

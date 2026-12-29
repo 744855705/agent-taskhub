@@ -118,12 +118,13 @@ func (d *fakeDispatcher) SendHelperCancel(_ context.Context, executorID string, 
 
 // brokerFixture 是集成真实 SQLite 与真实留痕实现的测试夹具。
 type brokerFixture struct {
-	t      *testing.T
-	store  *db.Store
-	repo   string
-	execs  *fakeExecutors
-	disp   *fakeDispatcher
-	broker *Broker
+	t            *testing.T
+	store        *db.Store
+	repo         string
+	artifactRoot string
+	execs        *fakeExecutors
+	disp         *fakeDispatcher
+	broker       *Broker
 }
 
 func newBrokerFixture(t *testing.T, tweak func(*Options)) *brokerFixture {
@@ -143,11 +144,13 @@ func newBrokerFixture(t *testing.T, tweak func(*Options)) *brokerFixture {
 			{ID: "flash", Provider: "google", DisplayName: "Flash", ReasoningEfforts: []string{"low", "medium"}},
 		},
 	})
+	artifactRoot := t.TempDir()
 	disp := newFakeDispatcher()
 	opts := Options{
 		Store:        store,
 		Executors:    execs,
 		Dispatcher:   disp,
+		Artifacts:    NewArtifactWriterAt(artifactRoot),
 		ClaimTimeout: 500 * time.Millisecond,
 	}
 	if tweak != nil {
@@ -160,12 +163,13 @@ func newBrokerFixture(t *testing.T, tweak func(*Options)) *brokerFixture {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	return &brokerFixture{
-		t:      t,
-		store:  store,
-		repo:   initHelperTestRepo(t),
-		execs:  execs,
-		disp:   disp,
-		broker: broker,
+		t:            t,
+		store:        store,
+		repo:         initHelperTestRepo(t),
+		artifactRoot: artifactRoot,
+		execs:        execs,
+		disp:         disp,
+		broker:       broker,
 	}
 }
 
@@ -330,14 +334,14 @@ func TestBrokerRunRoundTripWritesAllArtifacts(t *testing.T) {
 		t.Fatalf("unexpected artifact paths: rel=%q result=%q", resp.ArtifactRelDir, resp.ResultRelPath)
 	}
 	for _, name := range []string{"request.json", "run.json", "result.md", "accessed_files.json", "commands.json", "transcript.jsonl"} {
-		if info, err := os.Stat(filepath.Join(fx.repo, resp.ArtifactRelDir, name)); err != nil || info.IsDir() {
+		if info, err := os.Stat(filepath.Join(fx.artifactRoot, resp.ArtifactRelDir, name)); err != nil || info.IsDir() {
 			t.Fatalf("missing artifact %s: %v", name, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(fx.repo, resp.ArtifactRelDir, "raw", "raw-001.txt")); err != nil {
+	if _, err := os.Stat(filepath.Join(fx.artifactRoot, resp.ArtifactRelDir, "raw", "raw-001.txt")); err != nil {
 		t.Fatalf("missing raw artifact: %v", err)
 	}
-	resultBody, err := os.ReadFile(filepath.Join(fx.repo, resp.ArtifactRelDir, "result.md"))
+	resultBody, err := os.ReadFile(filepath.Join(fx.artifactRoot, resp.ArtifactRelDir, "result.md"))
 	if err != nil || !strings.Contains(string(resultBody), "main.go:2") {
 		t.Fatalf("result.md must contain full answer: %q err=%v", resultBody, err)
 	}
@@ -602,7 +606,7 @@ func TestBrokerContextCancelDispatchesHelperCancel(t *testing.T) {
 	if rec.Status != model.HelperStatusCancelled || rec.ErrorCode != model.HelperErrCancelled || rec.ArtifactRelDir == "" {
 		t.Fatalf("unexpected cancelled run record: %+v", rec)
 	}
-	if _, err := os.Stat(filepath.Join(fx.repo, rec.ArtifactRelDir, "run.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(fx.artifactRoot, rec.ArtifactRelDir, "run.json")); err != nil {
 		t.Fatalf("failure metadata not persisted: %v", err)
 	}
 }
@@ -747,7 +751,7 @@ func TestBrokerAnswerTruncationAndSummaryCap(t *testing.T) {
 	if len(resp.CommandsSummary) != 1 || resp.CommandsSummary[0].Output != "" {
 		t.Fatalf("commands_summary should omit output: %+v", resp.CommandsSummary)
 	}
-	resultBody, err := os.ReadFile(filepath.Join(fx.repo, resp.ArtifactRelDir, "result.md"))
+	resultBody, err := os.ReadFile(filepath.Join(fx.artifactRoot, resp.ArtifactRelDir, "result.md"))
 	if err != nil {
 		t.Fatalf("read result.md: %v", err)
 	}
@@ -778,7 +782,7 @@ func TestArtifactWriterSecurityAndCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("write artifacts: %v", err)
 	}
-	if relDir != ".tasks/_helper/runs/hr_safe" || resultRel != relDir+"/result.md" {
+	if relDir != "helper/runs/hr_safe" || resultRel != relDir+"/result.md" {
 		t.Fatalf("unexpected artifact paths: rel=%q result=%q", relDir, resultRel)
 	}
 	body, err := writer.ReadArtifact(repo, relDir, "result.md")
@@ -795,7 +799,7 @@ func TestArtifactWriterSecurityAndCleanup(t *testing.T) {
 			t.Fatalf("path %q must be rejected with ErrArtifactPathInvalid, got %v", bad, err)
 		}
 	}
-	for _, badRelDir := range []string{"../../etc", ".tasks/_helper/runs/../../x", ".tasks/_helper/runs/hr_safe/extra"} {
+	for _, badRelDir := range []string{"../../etc", "helper/runs/../../x", "helper/runs/hr_safe/extra"} {
 		if _, err := writer.ReadArtifact(repo, badRelDir, "result.md"); !errors.Is(err, ErrArtifactPathInvalid) {
 			t.Fatalf("relDir %q must be rejected with ErrArtifactPathInvalid, got %v", badRelDir, err)
 		}
@@ -805,7 +809,7 @@ func TestArtifactWriterSecurityAndCleanup(t *testing.T) {
 	}
 
 	// 坏样本：符号链接逃逸。
-	runDir := filepath.Join(repo, ".tasks", "_helper", "runs", "hr_safe")
+	runDir := filepath.Join(repo, "helper", "runs", "hr_safe")
 	secret := filepath.Join(repo, "secret.txt")
 	if err := os.WriteFile(secret, []byte("top secret"), 0o644); err != nil {
 		t.Fatalf("write secret: %v", err)
@@ -830,7 +834,7 @@ func TestArtifactWriterSecurityAndCleanup(t *testing.T) {
 	// 坏样本：预置符号链接目录。
 	repo2 := t.TempDir()
 	outside := t.TempDir()
-	runLinkParent := filepath.Join(repo2, ".tasks", "_helper", "runs")
+	runLinkParent := filepath.Join(repo2, "helper", "runs")
 	if err := os.MkdirAll(runLinkParent, 0o755); err != nil {
 		t.Fatalf("mkdir link parent: %v", err)
 	}
@@ -859,7 +863,7 @@ func TestArtifactWriterSecurityAndCleanup(t *testing.T) {
 		}
 	}
 	writer.CleanupOldRuns(repo, 0, 2)
-	entries, err := os.ReadDir(filepath.Join(repo, ".tasks", "_helper", "runs"))
+	entries, err := os.ReadDir(filepath.Join(repo, "helper", "runs"))
 	if err != nil {
 		t.Fatalf("read runs dir: %v", err)
 	}
@@ -878,7 +882,7 @@ func TestBrokerAutomaticallyCleansOldArtifacts(t *testing.T) {
 	})
 	configureTestHelperRoute(t, fx)
 
-	runsRoot := filepath.Join(fx.repo, ".tasks", "_helper", "runs")
+	runsRoot := filepath.Join(fx.artifactRoot, "helper", "runs")
 	keepDir := filepath.Join(runsRoot, "hr_keep_recent")
 	dropDir := filepath.Join(runsRoot, "hr_drop_oldest")
 	for _, dir := range []string{keepDir, dropDir} {

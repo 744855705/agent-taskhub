@@ -336,9 +336,9 @@ taskhub-agent hub test <alias> --agent <agent-id>
             ([ordered]@{ config_path = '~/.dsh/taskhub/mcp.json'; format = 'json'; server_name = 'taskhub'; entry = [ordered]@{ command = 'taskhub-agent' } }) `
             @('plugins/dsh-taskhub-bridge', 'dsh-kit/skills/taskhub')
         New-PluginStage 'codex' 'executor' `
-            @([ordered]@{ source = 'executor-kit/skills/taskhub'; target = '~/.codex/skills/taskhub-executor' }, [ordered]@{ source = 'plugins/codex-taskhub-bridge'; target = 'codex-taskhub-bridge' }) `
+            @([ordered]@{ source = 'executor-kit/skills/taskhub'; target = '~/.codex/skills/taskhub-executor' }, [ordered]@{ source = 'plugins/codex-taskhub-bridge'; target = 'codex-taskhub-bridge' }, [ordered]@{ source = 'packages/taskhub-executor-sdk'; target = '~/.codex/packages/taskhub-executor-sdk' }) `
             ([ordered]@{ config_path = '~/.codex/config.toml'; format = 'toml'; server_name = 'taskhub'; entry = [ordered]@{ command = 'taskhub-agent' } }) `
-            @('plugins/codex-taskhub-bridge', 'executor-kit/skills/taskhub')
+            @('plugins/codex-taskhub-bridge', 'executor-kit/skills/taskhub', 'packages/taskhub-executor-sdk')
         New-PluginStage 'claude-code' 'architect' `
             @([ordered]@{ source = 'architect-kit/core'; target = '~/.claude/skills/taskhub' }) `
             ([ordered]@{ config_path = '~/.claude.json'; format = 'json'; server_name = 'taskhub'; entry = [ordered]@{ command = 'taskhub-agent' } }) `

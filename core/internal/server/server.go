@@ -208,7 +208,7 @@ func New(opts Options) (*Server, error) {
 		Executors:             s.executors,
 		Dispatcher:            &launcherHelperDispatcher{router: s.launcher},
 		Snapshots:             helper.NewGitSnapshotter(),
-		Artifacts:             helper.NewArtifactWriter(),
+		Artifacts:             helper.NewArtifactWriterAt(home),
 		MaxConcurrent:         cfg.Helper.MaxConcurrency,
 		ArtifactRetentionDays: cfg.Helper.ArtifactRetentionDays,
 		ArtifactMaxKeep:       cfg.Helper.ArtifactMaxKeep,
