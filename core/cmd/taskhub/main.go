@@ -20,7 +20,20 @@ const usage = `taskhub — 本地多智能体任务分发控制面
 用法: taskhub <command> [args]
 
 服务运维:
-  serve [--addr 127.0.0.1:7420]   前台启动 HTTP/SSE 服务（仅回环）
+  serve [--listen 127.0.0.1:7420] 前台启动 HTTP/SSE 服务（缺省回环；跨机显式传 0.0.0.0:7420）
+  install [--dir <dir>]           原生安装服务端二进制（默认 ~/.local/bin，幂等不降级）
+  uninstall [--dir <dir>]         原生卸载服务端二进制（保留 ~/.taskhub 数据与令牌）
+  version                         输出服务端版本号
+  auth init [--key <key>] [--force]
+                                  初始化/重置本机 Admin Key（明文只输出一次）
+  auth session list|revoke <session-id>
+                                  查看活跃管理员会话 / 吊销指定会话
+  auth node list [--status <s>] [--role <r>] [--online <true|false>] [--q <text>]
+  auth node approve <node-id> [--ttl <sec>]
+  auth node pairing-code <node-id> [--role <r>] [--ttl <sec>]
+  auth node rotate <node-id> [--ttl <sec>]
+  auth node revoke <node-id>      节点授权 / 配对码 / 轮换 / 吊销
+  git hook pre-receive            服务端 Go pre-receive Hook（Managed Git 裸仓直接调用）
   up                              确保守护进程在跑（必要时独立拉起）
   down                            按 daemon.json 的 PID 停止守护进程
   status                          输出守护进程与健康检查状态
@@ -149,6 +162,14 @@ func run(args []string) int {
 	switch command {
 	case "serve":
 		return cmdServe(rest)
+	case "install":
+		return cmdInstall(rest)
+	case "uninstall":
+		return cmdUninstall(rest)
+	case "auth":
+		return cmdAuth(rest)
+	case "git":
+		return cmdGit(rest)
 	case "up":
 		return cmdUp(rest)
 	case "down":
