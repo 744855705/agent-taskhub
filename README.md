@@ -105,6 +105,34 @@ $env:GOPROXY = "https://proxy.golang.org,direct"
 
 `dist/` 已列入 `.gitignore`；可按需清理本地产物。
 
+### 3.1 双命令与按端 / 按宿主独立压缩包发布
+
+发布采用双命令分工：`taskhub` 仅作为中心服务端二进制（内嵌 Web 控制台与 SQLite），安装在 TaskHub 主机；`taskhub-agent` 作为节点客户端二进制（Hub 绑定、注册/授权、原生安装升级、本机设置页与 MCP 入口），安装在架构师 / 执行器主机。仓库内同时提供按端 / 按宿主的独立压缩包构建脚本，不再要求目标机器拉取源码仓库跑安装脚本：
+
+```bash
+# Linux / macOS：默认覆盖 linux/amd64,windows/amd64,darwin/arm64,darwin/amd64
+bash scripts/build-release.sh
+# 单平台快速验证 / 自定义输出目录
+bash scripts/build-release.sh --targets linux/amd64 --out-dir /tmp/taskhub-release
+```
+
+```powershell
+# Windows（PowerShell）：支持 --targets / --out-dir / --version，默认覆盖四平台
+powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 --targets linux/amd64 --out-dir C:\temp\taskhub-release
+```
+
+每个目标平台产出 5 个压缩包（Linux / macOS 为 `.tar.gz`，Windows 为 `.zip`）与统一 `SHA256SUMS.txt`：
+
+| 压缩包 | 内含 |
+|---|---|
+| `taskhub-server-<ver>-<os>-<arch>` | `taskhub` 二进制、`manifest.json`、`INSTALL_FOR_AGENT.md` |
+| `taskhub-plugin-antigravity-<ver>-<os>-<arch>` | `plugins/antigravity/`、`taskhub-agent` 二进制、`manifest.json`、`INSTALL_FOR_AGENT.md` |
+| `taskhub-plugin-dsh-<ver>-<os>-<arch>` | `plugins/dsh-taskhub-bridge/`、`dsh-kit/skills/taskhub/`、`taskhub-agent` 二进制、`manifest.json`、`INSTALL_FOR_AGENT.md` |
+| `taskhub-plugin-codex-<ver>-<os>-<arch>` | `plugins/codex-taskhub-bridge/`、`executor-kit/skills/taskhub/`、`taskhub-agent` 二进制、`manifest.json`、`INSTALL_FOR_AGENT.md` |
+| `taskhub-plugin-claude-code-<ver>-<os>-<arch>` | `architect-kit/core/`、`taskhub-agent` 二进制、`manifest.json`、`INSTALL_FOR_AGENT.md` |
+
+`INSTALL_FOR_AGENT.md` 优先取仓库 `docs/AGENT_INSTALL_GUIDE.md`，未追踪该文件时由脚本内建同步模板生成；`manifest.json` 给出 `package_type`、`version`、`os`、`arch`、`host` / `default_role`（插件包）等机器可读信息。解压后按 `INSTALL_FOR_AGENT.md` 执行 `./taskhub install` 或 `./taskhub-agent install --plugin . --role <architect|executor>` 即可完成原生安装。
+
 ## 4. 三平台一键安装
 
 安装脚本会编译当前平台的 `taskhub`，把它放入用户目录，并将 Antigravity 插件路径指向本仓 `plugins/antigravity`，最后打印 DSH 桥接插件安装命令与 Web 看板启动方式。v2.0 起可选 `--architects <csv|all>` 按 `architect-kit/adapters/*.json` 挂载多客户端架构师 Skill，`--with-codex-bridge` 打印 Codex 执行器桥接接入计划（详见第 12 节）。

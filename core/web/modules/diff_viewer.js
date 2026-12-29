@@ -93,5 +93,54 @@
     container.innerHTML = html;
   }
 
+  var MERGE_STATUS_LABELS = {
+    queued: "合并排队中",
+    dispatched: "合并执行中",
+    pushing: "合并执行中",
+    in_progress: "合并执行中",
+    merging: "合并执行中",
+    merged: "已合并（分支留档）",
+    conflict: "合并冲突",
+    failed: "合并失败",
+    cancelled: "已取消"
+  };
+
+  function mergeStatusLabel(status) {
+    var key = String(status == null ? "" : status).toLowerCase();
+    return MERGE_STATUS_LABELS[key] || String(status == null ? "" : status);
+  }
+
+  // renderMergeProgress 渲染最新合并任务进度、诊断与冲突文件清单。
+  function renderMergeProgress(container, info) {
+    if (!container) { return; }
+    var data = info || {};
+    var html = '<div class="merge-progress">' +
+      '<div class="merge-progress-head">' +
+        '<span class="merge-status-badge merge-status-' + escapeHtml(String(data.kind || "idle")) + '">' +
+          escapeHtml(data.label || "未推送") + '</span>' +
+        (data.mergeTaskId ? '<span class="muted">合并任务 <code>' + escapeHtml(data.mergeTaskId) + '</code></span>' : '') +
+        (data.status ? '<span class="muted">记录状态 <code>' + escapeHtml(mergeStatusLabel(data.status)) + '</code></span>' : '') +
+        (data.updatedAt ? '<span class="muted">更新于 ' + escapeHtml(data.updatedAt) + '</span>' : '') +
+      '</div>';
+    if (data.mergeCommit) {
+      html += '<div class="merge-progress-row"><span class="muted">合并提交</span><code>' + escapeHtml(data.mergeCommit) + '</code></div>';
+    }
+    if (data.error) {
+      html += '<div class="merge-progress-row merge-progress-error"><span class="muted">诊断</span><span>' + escapeHtml(data.error) + '</span></div>';
+    }
+    var conflicts = Array.isArray(data.conflictFiles) ? data.conflictFiles : [];
+    if (conflicts.length) {
+      html += '<div class="merge-progress-row"><span class="muted">冲突文件</span>' +
+        fileListHtml("冲突文件", conflicts) + '</div>';
+    }
+    if (!data.mergeTaskId && !data.mergeCommit && !data.error && !conflicts.length) {
+      html += '<p class="muted">尚无合并任务记录。任务验收通过后可点击「合并到 base 分支」发起合并。</p>';
+    }
+    html += '</div>';
+    container.innerHTML = html;
+  }
+
   root.renderPatchDiff = renderPatchDiff;
+  root.mergeStatusLabel = mergeStatusLabel;
+  root.renderMergeProgress = renderMergeProgress;
 })();
