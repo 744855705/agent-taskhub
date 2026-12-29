@@ -33,6 +33,10 @@ func (e *Engine) CreateGroup(ctx context.Context, in CreateGroupInput) (*model.G
 	if !model.IsValidDispatchMode(dispatchMode) {
 		return nil, nil, fmt.Errorf("%w: unknown dispatch mode %q", model.ErrInvalidTransition, in.DispatchMode)
 	}
+	isolationMode := strings.TrimSpace(in.IsolationMode)
+	if !model.IsValidIsolationMode(isolationMode) {
+		return nil, nil, fmt.Errorf("%w: unknown isolation mode %q", model.ErrInvalidTransition, in.IsolationMode)
+	}
 
 	var (
 		group model.Group
@@ -62,26 +66,29 @@ func (e *Engine) CreateGroup(ctx context.Context, in CreateGroupInput) (*model.G
 		}
 		now := model.Now()
 		group = model.Group{
-			GroupID:           groupID,
-			RepoPath:          in.RepoPath,
-			BaseCommit:        in.BaseCommit,
-			IntegrationBranch: branch,
-			Title:             in.Title,
-			Notes:             in.Notes,
-			Purpose:           in.Purpose,
-			Goal:              in.Goal,
-			ImpactScope:       in.ImpactScope,
-			DesignDocPath:     strings.TrimSpace(in.DesignDocPath),
-			ManifestPath:      strings.TrimSpace(in.ManifestPath),
+			GroupID:                groupID,
+			RepoPath:               in.RepoPath,
+			BaseCommit:             in.BaseCommit,
+			IntegrationBranch:      branch,
+			Title:                  in.Title,
+			Notes:                  in.Notes,
+			Purpose:                in.Purpose,
+			Goal:                   in.Goal,
+			ImpactScope:            in.ImpactScope,
+			DesignDocPath:          strings.TrimSpace(in.DesignDocPath),
+			ManifestPath:           strings.TrimSpace(in.ManifestPath),
 			OwnerArchitect:         strings.TrimSpace(in.OwnerArchitect),
 			DefaultExecutor:        strings.TrimSpace(in.DefaultExecutor),
 			DefaultModel:           strings.TrimSpace(in.DefaultModel),
 			DefaultModelProvider:   strings.TrimSpace(in.DefaultModelProvider),
 			DefaultReasoningEffort: strings.TrimSpace(in.DefaultReasoningEffort),
 			Status:                 model.GroupStaged,
-			DispatchMode:      dispatchMode,
-			CreatedAt:         now,
-			UpdatedAt:         now,
+			DispatchMode:           dispatchMode,
+			IsolationMode:          isolationMode,
+			MaxTokens:              in.MaxTokens,
+			MaxDurationSec:         in.MaxDurationSec,
+			CreatedAt:              now,
+			UpdatedAt:              now,
 		}
 		if err := insertGroupTx(ctx, tx, group); err != nil {
 			return err
@@ -121,11 +128,11 @@ func (e *Engine) CreateGroup(ctx context.Context, in CreateGroupInput) (*model.G
 				TargetModelProvider:   targetModelProvider,
 				TargetReasoningEffort: targetReasoningEffort,
 				Status:                model.StatusStaged,
-				DependsOn:        dedupeDeps(t.DependsOn),
-				MaxRejects:       defaultIfNotPositive(t.MaxRejects, defaultMaxRejects),
-				MaxReworks:       defaultIfNotPositive(t.MaxReworks, defaultMaxReworks),
-				CreatedAt:        now,
-				UpdatedAt:        now,
+				DependsOn:             dedupeDeps(t.DependsOn),
+				MaxRejects:            defaultIfNotPositive(t.MaxRejects, defaultMaxRejects),
+				MaxReworks:            defaultIfNotPositive(t.MaxReworks, defaultMaxReworks),
+				CreatedAt:             now,
+				UpdatedAt:             now,
 			}
 			if err := insertTaskTx(ctx, tx, task); err != nil {
 				return err
@@ -369,7 +376,7 @@ func (e *Engine) ListGroups(ctx context.Context, repoPath string) ([]model.Group
 	if err := e.ready(); err != nil {
 		return nil, err
 	}
-	const cols = `SELECT group_id, repo_path, base_commit, integration_branch, title, notes, purpose, goal, impact_scope, design_doc_path, manifest_path, owner_architect, default_executor, default_model, default_model_provider, default_reasoning_effort, status, dispatch_mode, created_at, updated_at FROM groups`
+	const cols = `SELECT group_id, repo_path, base_commit, integration_branch, title, notes, purpose, goal, impact_scope, design_doc_path, manifest_path, owner_architect, default_executor, default_model, default_model_provider, default_reasoning_effort, status, dispatch_mode, isolation_mode, max_tokens, max_duration_sec, created_at, updated_at FROM groups`
 	query := cols + ` ORDER BY created_at DESC, group_id DESC`
 	args := []any{}
 	if strings.TrimSpace(repoPath) != "" {
@@ -387,7 +394,7 @@ func (e *Engine) ListGroups(ctx context.Context, repoPath string) ([]model.Group
 		if err := rows.Scan(&g.GroupID, &g.RepoPath, &g.BaseCommit, &g.IntegrationBranch,
 			&g.Title, &g.Notes, &g.Purpose, &g.Goal, &g.ImpactScope, &g.DesignDocPath, &g.ManifestPath,
 			&g.OwnerArchitect, &g.DefaultExecutor, &g.DefaultModel, &g.DefaultModelProvider, &g.DefaultReasoningEffort,
-			&g.Status, &g.DispatchMode, &g.CreatedAt, &g.UpdatedAt); err != nil {
+			&g.Status, &g.DispatchMode, &g.IsolationMode, &g.MaxTokens, &g.MaxDurationSec, &g.CreatedAt, &g.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("dag: scan group: %w", err)
 		}
 		// 旧库补列后理论上不会出现空值；仍兜底回退 gated，避免空串逃过上层判定。
@@ -405,11 +412,11 @@ func (e *Engine) ListGroups(ctx context.Context, repoPath string) ([]model.Group
 // insertGroupTx 写入任务组行。
 func insertGroupTx(ctx context.Context, tx *sql.Tx, g model.Group) error {
 	_, err := tx.ExecContext(ctx,
-		`INSERT INTO groups (group_id, repo_path, base_commit, integration_branch, title, notes, purpose, goal, impact_scope, design_doc_path, manifest_path, owner_architect, default_executor, default_model, default_model_provider, default_reasoning_effort, status, dispatch_mode, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO groups (group_id, repo_path, base_commit, integration_branch, title, notes, purpose, goal, impact_scope, design_doc_path, manifest_path, owner_architect, default_executor, default_model, default_model_provider, default_reasoning_effort, status, dispatch_mode, isolation_mode, max_tokens, max_duration_sec, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		g.GroupID, g.RepoPath, g.BaseCommit, g.IntegrationBranch, g.Title, g.Notes, g.Purpose, g.Goal, g.ImpactScope, g.DesignDocPath, g.ManifestPath,
 		g.OwnerArchitect, g.DefaultExecutor, g.DefaultModel, g.DefaultModelProvider, g.DefaultReasoningEffort,
-		string(g.Status), normalizeDispatchMode(g.DispatchMode), g.CreatedAt, g.UpdatedAt)
+		string(g.Status), normalizeDispatchMode(g.DispatchMode), g.IsolationMode, g.MaxTokens, g.MaxDurationSec, g.CreatedAt, g.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("dag: insert group %s: %w", g.GroupID, err)
 	}
@@ -422,10 +429,10 @@ func updateGroupTx(ctx context.Context, tx *sql.Tx, g model.Group) error {
 		`UPDATE groups SET repo_path = ?, base_commit = ?, integration_branch = ?,
 		   notes = ?, purpose = ?, goal = ?, impact_scope = ?, design_doc_path = ?, manifest_path = ?,
 		   default_executor = ?, default_model = ?, default_model_provider = ?, default_reasoning_effort = ?,
-		   status = ?, dispatch_mode = ?, updated_at = ? WHERE group_id = ?`,
+		   status = ?, dispatch_mode = ?, isolation_mode = ?, max_tokens = ?, max_duration_sec = ?, updated_at = ? WHERE group_id = ?`,
 		g.RepoPath, g.BaseCommit, g.IntegrationBranch, g.Notes, g.Purpose, g.Goal, g.ImpactScope, g.DesignDocPath, g.ManifestPath,
 		g.DefaultExecutor, g.DefaultModel, g.DefaultModelProvider, g.DefaultReasoningEffort,
-		string(g.Status), normalizeDispatchMode(g.DispatchMode), g.UpdatedAt, g.GroupID)
+		string(g.Status), normalizeDispatchMode(g.DispatchMode), g.IsolationMode, g.MaxTokens, g.MaxDurationSec, g.UpdatedAt, g.GroupID)
 	if err != nil {
 		return fmt.Errorf("dag: update group %s: %w", g.GroupID, err)
 	}

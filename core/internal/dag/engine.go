@@ -84,8 +84,8 @@ type CreateTaskInput struct {
 	TargetModelProvider   string
 	TargetReasoningEffort string
 	DependsOn             []string
-	MaxRejects     int
-	MaxReworks     int
+	MaxRejects            int
+	MaxReworks            int
 }
 
 // CreateGroupInput 描述一次建组请求。
@@ -111,7 +111,12 @@ type CreateGroupInput struct {
 	// DispatchMode 为空时按 model.DispatchGated 建组；非空且不是
 	// "gated"/"auto" 会被拒绝（见 CreateGroup）。
 	DispatchMode string
-	Tasks        []CreateTaskInput
+	// IsolationMode 为空或 worktree/none，非法值会被拒绝（见 CreateGroup）。
+	IsolationMode string
+	// MaxTokens / MaxDurationSec 是组级可选预算护栏；0 表示不限制。
+	MaxTokens      int64
+	MaxDurationSec int64
+	Tasks          []CreateTaskInput
 }
 
 // StartGroupOptions 描述启动任务组时可选的基线与执行配置覆盖。

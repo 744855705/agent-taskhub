@@ -15,6 +15,8 @@ const taskColumns = `task_id, group_id, title, notes, purpose, goal, impact_scop
 	session_id, plan_rev, approval_id, approved_scope_json, patch_path,
 	delivery_report_path, reject_count, rework_count, max_rejects, max_reworks,
 	last_seq, escalation_reason, effective_base_commit, merge_commit, report_rev,
+	input_tokens, output_tokens, cached_input_tokens, last_failure_fingerprint,
+	same_failure_streak, scope_check_json,
 	created_at, updated_at`
 
 // rowScanner 抽象 *sql.Row 与 *sql.Rows 的扫描能力，让单行与多行读取共用一套 scan。
@@ -33,7 +35,10 @@ func scanTask(sc rowScanner) (*model.Task, error) {
 		&t.ApprovalID, &t.ApprovedScopeJSON, &t.PatchPath, &t.DeliveryReportPath,
 		&t.RejectCount, &t.ReworkCount, &t.MaxRejects, &t.MaxReworks,
 		&t.LastSeq, &t.EscalationReason, &t.EffectiveBaseCommit, &t.MergeCommit,
-		&t.ReportRev, &t.CreatedAt, &t.UpdatedAt)
+		&t.ReportRev,
+		&t.InputTokens, &t.OutputTokens, &t.CachedInputTokens, &t.LastFailureFingerprint,
+		&t.SameFailureStreak, &t.ScopeCheckJSON,
+		&t.CreatedAt, &t.UpdatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("dag: scan task: %w", err)
 	}
@@ -92,7 +97,10 @@ func updateTaskTx(ctx context.Context, tx *sql.Tx, t *model.Task) error {
 		  approved_scope_json = ?, patch_path = ?, delivery_report_path = ?,
 		  reject_count = ?, rework_count = ?, max_rejects = ?, max_reworks = ?,
 		  last_seq = ?, escalation_reason = ?, effective_base_commit = ?,
-		  merge_commit = ?, report_rev = ?, updated_at = ?
+		  merge_commit = ?, report_rev = ?,
+		  input_tokens = ?, output_tokens = ?, cached_input_tokens = ?,
+		  last_failure_fingerprint = ?, same_failure_streak = ?, scope_check_json = ?,
+		  updated_at = ?
 		WHERE task_id = ?`,
 		t.GroupID, t.Notes, t.Purpose, t.Goal, t.ImpactScope, t.TaskDir, string(t.Status),
 		boolToInt(t.ManualHold), t.ManualHoldReason, t.ManualReleasedAt, t.WorktreePath,
@@ -101,7 +109,10 @@ func updateTaskTx(ctx context.Context, tx *sql.Tx, t *model.Task) error {
 		t.ApprovedScopeJSON, t.PatchPath, t.DeliveryReportPath,
 		t.RejectCount, t.ReworkCount, t.MaxRejects, t.MaxReworks,
 		t.LastSeq, t.EscalationReason, t.EffectiveBaseCommit, t.MergeCommit,
-		t.ReportRev, t.UpdatedAt, t.TaskID)
+		t.ReportRev,
+		t.InputTokens, t.OutputTokens, t.CachedInputTokens, t.LastFailureFingerprint,
+		t.SameFailureStreak, t.ScopeCheckJSON,
+		t.UpdatedAt, t.TaskID)
 	if err != nil {
 		return fmt.Errorf("dag: update task %s: %w", t.TaskID, err)
 	}
@@ -133,12 +144,12 @@ func appendEventTx(ctx context.Context, tx *sql.Tx, groupID, taskID, eventType, 
 func getGroupTx(ctx context.Context, tx *sql.Tx, groupID string) (*model.Group, error) {
 	var g model.Group
 	err := tx.QueryRowContext(ctx,
-		`SELECT group_id, repo_path, base_commit, integration_branch, title, notes, purpose, goal, impact_scope, design_doc_path, manifest_path, owner_architect, default_executor, default_model, default_model_provider, default_reasoning_effort, status, dispatch_mode, created_at, updated_at
+		`SELECT group_id, repo_path, base_commit, integration_branch, title, notes, purpose, goal, impact_scope, design_doc_path, manifest_path, owner_architect, default_executor, default_model, default_model_provider, default_reasoning_effort, status, dispatch_mode, isolation_mode, max_tokens, max_duration_sec, created_at, updated_at
 		 FROM groups WHERE group_id = ?`, groupID).
 		Scan(&g.GroupID, &g.RepoPath, &g.BaseCommit, &g.IntegrationBranch, &g.Title,
 			&g.Notes, &g.Purpose, &g.Goal, &g.ImpactScope, &g.DesignDocPath, &g.ManifestPath,
 			&g.OwnerArchitect, &g.DefaultExecutor, &g.DefaultModel, &g.DefaultModelProvider, &g.DefaultReasoningEffort,
-			&g.Status, &g.DispatchMode, &g.CreatedAt, &g.UpdatedAt)
+			&g.Status, &g.DispatchMode, &g.IsolationMode, &g.MaxTokens, &g.MaxDurationSec, &g.CreatedAt, &g.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("%w: group %s", model.ErrNotFound, groupID)

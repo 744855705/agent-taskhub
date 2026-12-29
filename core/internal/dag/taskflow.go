@@ -227,6 +227,8 @@ func (e *Engine) ApprovePlan(ctx context.Context, taskID, reason string) (*model
 		// approved_scope 就是本次被批准的计划原文，执行器只能在该范围内施工。
 		t.ApprovedScopeJSON = a.PlanJSON
 		t.Status = model.StatusApproved
+		// 计划获批属于正向推进：失败指纹连续计数清零，后续驳回重新开始。
+		clearFailureFingerprint(t)
 		s, err := appendEventTx(ctx, tx, t.GroupID, t.TaskID, eventPlanApproved, eventPayload(
 			"approval_id", approvalID,
 			"plan_rev", strconv.Itoa(t.PlanRev),
@@ -275,11 +277,16 @@ func (e *Engine) RejectPlan(ctx context.Context, taskID, reason string) (*model.
 			return err
 		}
 		t.RejectCount++
+		repeatedFailure := recordFailureFingerprint(t, "plan_reject", reason)
 		maxRejects := defaultIfNotPositive(t.MaxRejects, defaultMaxRejects)
-		escalate := t.RejectCount > maxRejects
+		escalate := t.RejectCount > maxRejects || repeatedFailure
 		if escalate {
 			t.Status = model.StatusEscalated
-			t.EscalationReason = fmt.Sprintf("plan rejected %d times (max %d): %s", t.RejectCount, maxRejects, reason)
+			if repeatedFailure {
+				t.EscalationReason = fmt.Sprintf("repeated failure fingerprint (streak %d, plan rejected %d times, max %d): %s", t.SameFailureStreak, t.RejectCount, maxRejects, reason)
+			} else {
+				t.EscalationReason = fmt.Sprintf("plan rejected %d times (max %d): %s", t.RejectCount, maxRejects, reason)
+			}
 		} else {
 			t.Status = model.StatusPlanRejected
 		}
@@ -421,11 +428,16 @@ func (e *Engine) RequestRework(ctx context.Context, taskID, patchPath, reason st
 		}
 		t.PatchPath = patchPath
 		t.ReworkCount++
+		repeatedFailure := recordFailureFingerprint(t, "rework_request", reason)
 		maxReworks := defaultIfNotPositive(t.MaxReworks, defaultMaxReworks)
-		escalate := t.ReworkCount > maxReworks
+		escalate := t.ReworkCount > maxReworks || repeatedFailure
 		if escalate {
 			t.Status = model.StatusEscalated
-			t.EscalationReason = fmt.Sprintf("rework requested %d times (max %d): %s", t.ReworkCount, maxReworks, reason)
+			if repeatedFailure {
+				t.EscalationReason = fmt.Sprintf("repeated failure fingerprint (streak %d, rework requested %d times, max %d): %s", t.SameFailureStreak, t.ReworkCount, maxReworks, reason)
+			} else {
+				t.EscalationReason = fmt.Sprintf("rework requested %d times (max %d): %s", t.ReworkCount, maxReworks, reason)
+			}
 		} else {
 			t.Status = model.StatusRework
 		}

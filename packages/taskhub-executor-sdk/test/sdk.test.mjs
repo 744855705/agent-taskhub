@@ -570,8 +570,53 @@ test('adapter events for unmanaged sessions never leak telemetry', async (t) => 
   emitter.emit({ type: 'excerpt', sessionId: 'manual-session', text: 'secret' });
   emitter.emit({ type: 'error', sessionId: 'manual-session', message: 'boom' });
   emitter.emit({ type: 'turn_error', sessionId: 'manual-session', message: 'turn boom' });
+  emitter.emit({ type: 'usage', sessionId: 'manual-session', inputTokens: 10, outputTokens: 5 });
   await delay(90);
   assert.equal(mock.state.stateReports.length, 0);
+});
+
+test('usage events forward token counters in session-state payloads and are omitted when absent', async (t) => {
+  const dir = tempTokenDir(t);
+  const tokenPath = writeToken(dir);
+  const mock = await createTaskHubMock(t, {
+    tasks: () => [{ task_id: 'T-USAGE', status: 'in_progress', session_id: 'sess-usage' }],
+  });
+  const { adapter, emitter } = makeAdapter();
+  const runtime = mountRuntime(t, adapter, { serverUrl: mock.baseUrl, tokenPath, heartbeatMs: 60000 });
+  assert.ok(await waitFor(() => mock.state.live.size === 1 && mock.state.tasksFetches === 1));
+  assert.ok(await waitFor(() => runtime.isManagedSession('sess-usage')));
+
+  emitter.emit({ type: 'status', sessionId: 'sess-usage', status: 'running' });
+  assert.ok(await waitFor(() => mock.state.stateReports.length >= 1));
+  assert.ok(
+    mock.state.stateReports.every((report) => !('usage' in report)),
+    'session-state reports must omit usage when no usage event has been seen',
+  );
+
+  emitter.emit({
+    type: 'usage',
+    sessionId: 'sess-usage',
+    inputTokens: 120,
+    outputTokens: 45,
+    cachedInputTokens: 30,
+  });
+  assert.ok(
+    await waitFor(() =>
+      mock.state.stateReports.some(
+        (report) =>
+          report.session_id === 'sess-usage' &&
+          report.usage &&
+          report.usage.input_tokens === 120 &&
+          report.usage.output_tokens === 45 &&
+          report.usage.cached_input_tokens === 30,
+      ),
+    ),
+  );
+
+  const beforeInvalid = mock.state.stateReports.length;
+  emitter.emit({ type: 'usage', sessionId: 'sess-usage', inputTokens: -1, outputTokens: 'many' });
+  await delay(40);
+  assert.equal(mock.state.stateReports.length, beforeInvalid, 'invalid usage must not trigger a report');
 });
 
 test('dispose is idempotent, unsubscribes adapter events and stops reconnecting', async (t) => {

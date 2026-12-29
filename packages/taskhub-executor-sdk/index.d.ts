@@ -203,12 +203,21 @@ export interface AdapterQuestionEvent {
   sessionId: string;
 }
 
+export interface AdapterUsageEvent {
+  type: 'usage';
+  sessionId: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedInputTokens?: number;
+}
+
 export type AdapterEvent =
   | AdapterStatusEvent
   | AdapterExcerptEvent
   | AdapterErrorEvent
   | AdapterTurnErrorEvent
-  | AdapterQuestionEvent;
+  | AdapterQuestionEvent
+  | AdapterUsageEvent;
 
 export interface RuntimeLogger {
   info?(message: string): void;

@@ -130,7 +130,7 @@ func boolToInt(v bool) int {
 func insertTaskTx(ctx context.Context, tx *sql.Tx, t model.Task) error {
 	_, err := tx.ExecContext(ctx,
 		`INSERT INTO tasks (`+taskColumns+`)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.TaskID, t.GroupID, t.Title, t.Notes, t.Purpose, t.Goal, t.ImpactScope, t.TaskDir, string(t.Status),
 		boolToInt(t.ManualHold), t.ManualHoldReason, t.ManualReleasedAt, t.WorktreePath,
 		t.BranchName, t.Executor, t.TargetExecutor, t.TargetModel, t.TargetModelProvider, t.TargetReasoningEffort,
@@ -138,7 +138,10 @@ func insertTaskTx(ctx context.Context, tx *sql.Tx, t model.Task) error {
 		t.ApprovedScopeJSON, t.PatchPath, t.DeliveryReportPath,
 		t.RejectCount, t.ReworkCount, t.MaxRejects, t.MaxReworks,
 		t.LastSeq, t.EscalationReason, t.EffectiveBaseCommit, t.MergeCommit,
-		t.ReportRev, t.CreatedAt, t.UpdatedAt)
+		t.ReportRev,
+		t.InputTokens, t.OutputTokens, t.CachedInputTokens, t.LastFailureFingerprint,
+		t.SameFailureStreak, t.ScopeCheckJSON,
+		t.CreatedAt, t.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("dag: insert task %s: %w", t.TaskID, err)
 	}

@@ -168,13 +168,16 @@ func TestResolveEscalationCancelConvergesGroupToAbandoned(t *testing.T) {
 	if _, _, err := eng.ClaimTask(ctx, "G903-T01", "dsh", "sess-esc"); err != nil {
 		t.Fatalf("ClaimTask: %v", err)
 	}
+	// 每次驳回使用语义不同的原因，避免触发失败指纹提前熔断，从而验证 4 次不同原因
+	// 走满 max_rejects=3 后的升级与 cancel 收敛语义。
+	reasons := []string{"missing tests", "scope violation", "invalid plan", "conflicting requirements"}
 	for i := 0; i < 4; i++ {
 		if _, _, err := eng.SubmitPlan(ctx, "G903-T01", model.PlanSubmission{
 			Files: []string{"a.go"}, Commands: []string{"go test ./..."}, Summary: "impl", Rollback: "git restore a.go",
 		}); err != nil {
 			t.Fatalf("SubmitPlan #%d: %v", i+1, err)
 		}
-		if _, _, err := eng.RejectPlan(ctx, "G903-T01", "bad plan"); err != nil {
+		if _, _, err := eng.RejectPlan(ctx, "G903-T01", reasons[i]); err != nil {
 			t.Fatalf("RejectPlan #%d: %v", i+1, err)
 		}
 	}
