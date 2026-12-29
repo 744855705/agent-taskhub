@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -140,6 +141,35 @@ func NormalizeAddr(raw string) (string, error) {
 		return "", fmt.Errorf("daemon: refusing to listen on %q: TaskHub only binds loopback", raw)
 	}
 	return net.JoinHostPort(normalizedHost, port), nil
+}
+
+// NormalizeServeAddr 校验显式 `serve --listen` 地址：
+// 允许回环地址、0.0.0.0/:: 或具体内网 IP，用于架构师显式开放的跨机访问；
+// 默认路径仍走 NormalizeAddr（只允许回环），避免未显式声明的暴露。
+func NormalizeServeAddr(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("daemon: empty listen address")
+	}
+	host, port, err := net.SplitHostPort(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("daemon: invalid listen address %q: %w", raw, err)
+	}
+	if strings.TrimSpace(port) == "" {
+		return "", fmt.Errorf("daemon: listen address %q has no port", raw)
+	}
+	portNum, err := strconv.Atoi(port)
+	if err != nil || portNum < 0 || portNum > 65535 {
+		return "", fmt.Errorf("daemon: listen address %q has invalid port %q", raw, port)
+	}
+	normalizedHost := strings.Trim(strings.ToLower(host), "[]")
+	if normalizedHost == "" {
+		return "", fmt.Errorf("daemon: listen address %q must name a host", raw)
+	}
+	if normalizedHost != "localhost" && net.ParseIP(normalizedHost) == nil {
+		return "", fmt.Errorf("daemon: listen address %q has invalid host %q", raw, host)
+	}
+	return net.JoinHostPort(normalizedHost, strconv.Itoa(portNum)), nil
 }
 
 // HealthURL 返回指定 base URL 的健康检查地址。

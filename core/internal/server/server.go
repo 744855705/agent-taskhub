@@ -23,12 +23,14 @@ import (
 	"sync"
 	"time"
 
+	clusterauth "github.com/744855705/agent-taskhub/core/internal/auth"
 	"github.com/744855705/agent-taskhub/core/internal/config"
 	"github.com/744855705/agent-taskhub/core/internal/daemon"
 	"github.com/744855705/agent-taskhub/core/internal/dag"
 	"github.com/744855705/agent-taskhub/core/internal/db"
 	"github.com/744855705/agent-taskhub/core/internal/gitwt"
 	"github.com/744855705/agent-taskhub/core/internal/helper"
+	"github.com/744855705/agent-taskhub/core/internal/mgit"
 	"github.com/744855705/agent-taskhub/core/internal/model"
 	"github.com/744855705/agent-taskhub/core/internal/notify"
 	"github.com/744855705/agent-taskhub/core/web"
@@ -96,6 +98,15 @@ type Server struct {
 	cfgMu        sync.RWMutex
 	cfg          config.Config
 	gitOverrides map[string]gitwt.GitIdentity
+
+	// 集群鉴权、节点双通道授权、Managed Git 与合并任务状态机的运行期组件。
+	authSvc      *clusterauth.Service
+	mgitStore    *mgit.Store
+	loginLimiter *clusterauth.RateLimiter
+	nodeLimiter  *clusterauth.RateLimiter
+	pendingNodes *pendingNodeRegistry
+	mergeLocks   map[string]*sync.Mutex
+	mergeLocksMu sync.Mutex
 }
 
 // New 打开数据库并组装服务；homeDir 下同时落 taskhub.db 与 notifiers.json。
@@ -144,6 +155,12 @@ func New(opts Options) (*Server, error) {
 		_ = store.Close()
 		return nil, err
 	}
+	authSvc := clusterauth.NewService(store)
+	mgitStore, err := mgit.NewStore(filepath.Join(home, "git", "repos"))
+	if err != nil {
+		_ = store.Close()
+		return nil, err
+	}
 	s := &Server{
 		opts:         opts,
 		store:        store,
@@ -157,6 +174,17 @@ func New(opts Options) (*Server, error) {
 		uiSecret:     uiSecret,
 		cfg:          cfg,
 		gitOverrides: make(map[string]gitwt.GitIdentity),
+		authSvc:      authSvc,
+		mgitStore:    mgitStore,
+		loginLimiter: clusterauth.NewRateLimiter(10, time.Minute),
+		nodeLimiter:  clusterauth.NewRateLimiter(60, time.Minute),
+		pendingNodes: newPendingNodeRegistry(),
+		mergeLocks:   make(map[string]*sync.Mutex),
+	}
+	// 用真实 taskhub 二进制运行时让裸仓 hook 指向自身绝对路径，避免依赖 PATH；
+	// 测试二进制不满足命名条件，保留 mgit 默认的 "taskhub git hook pre-receive"。
+	if exe, exeErr := os.Executable(); exeErr == nil && isTaskhubExecutable(exe) {
+		_ = s.mgitStore.SetHookCommand(exe, "git", "hook", "pre-receive")
 	}
 	s.authorizer = StrictOwnerAuthorizer{}
 	s.executors = newSQLiteExecutorRegistry(store)
@@ -360,6 +388,29 @@ func (s *Server) routes() {
 	mux.HandleFunc("GET /api/v1/helper/runs/{run_id}/artifact", s.guardWithUICookie(roleAny, s.handleHelperArtifact))
 	mux.HandleFunc("POST /api/v1/helper/runs/{run_id}/claim", s.guard(roleAny, s.handleHelperClaim))
 	mux.HandleFunc("POST /api/v1/helper/runs/{run_id}/result", s.guard(roleAny, s.handleHelperResult))
+
+	// 集群鉴权：Admin Session、通道 A/B 节点授权与节点管理。
+	mux.HandleFunc("POST /api/v1/auth/login", s.handleAuthLogin)
+	mux.HandleFunc("POST /api/v1/auth/logout", s.handleAuthLogout)
+	mux.HandleFunc("GET /api/v1/auth/me", s.handleAuthMe)
+	mux.HandleFunc("POST /api/v1/nodes/hello", s.handleNodeHello)
+	mux.HandleFunc("GET /api/v1/nodes/pending/stream", s.handleNodePendingStream)
+	mux.HandleFunc("POST /api/v1/nodes/exchange", s.handleNodeExchange)
+	mux.HandleFunc("POST /api/v1/nodes/{node_id}/confirm", s.handleNodeConfirm)
+	mux.HandleFunc("POST /api/v1/nodes/{node_id}/unbind", s.handleNodeUnbind)
+	mux.HandleFunc("GET /api/v1/auth/nodes", s.guardAdmin(false, s.handleAuthNodesList))
+	mux.HandleFunc("POST /api/v1/auth/nodes/{node_id}/approve", s.guardAdmin(true, s.handleAuthNodeApprove))
+	mux.HandleFunc("POST /api/v1/auth/nodes/{node_id}/pairing-code", s.guardAdmin(true, s.handleAuthNodePairingCode))
+	mux.HandleFunc("POST /api/v1/auth/nodes/{node_id}/rotate", s.guardAdmin(true, s.handleAuthNodeRotate))
+	mux.HandleFunc("POST /api/v1/auth/nodes/{node_id}/revoke", s.guardAdmin(true, s.handleAuthNodeRevoke))
+
+	// 工作区预检、Managed Git Smart HTTP 与合并任务闭环。
+	mux.HandleFunc("POST /api/v1/workspaces/preflight", s.handleWorkspacePreflight)
+	mux.Handle("/git/", s.gitHTTPHandler())
+	mux.HandleFunc("POST /api/v1/groups/{id}/git/merge", s.guardAdmin(true, s.handleGroupGitMerge))
+	mux.HandleFunc("GET /api/v1/merge-tasks/{mergeTaskID}/context", s.handleMergeTaskContext)
+	mux.HandleFunc("POST /api/v1/merge-tasks/{mergeTaskID}/report", s.handleMergeTaskReport)
+	mux.HandleFunc("DELETE /api/v1/groups/{id}/git/branches/{taskID}", s.guardAdmin(true, s.handleDeleteTaskBranch))
 
 	// 单向推送配置与投递台账（仅绑回环的本地控制台管理接口，防跨站且拒收 executor.token）。
 	mux.HandleFunc("GET /api/v1/notifiers", s.guardLocalUI(roleAny, s.handleNotifiersGet))
