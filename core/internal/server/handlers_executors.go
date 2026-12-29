@@ -123,8 +123,10 @@ func (s *Server) handleListExecutors(w http.ResponseWriter, r *http.Request) {
 					rec.Hostname = n.Hostname
 				}
 				seenNode[n.NodeID] = true
-			} else if rec.AuthStatus == "" {
-				rec.AuthStatus = "authorized"
+			} else {
+				// 2.0 严格鉴权：未在 agent_nodes 中通过授权的执行器记录绝不得默认视为已授权。
+				rec.AuthStatus = "pending"
+				rec.Status = model.ExecutorStatusOffline
 			}
 			if onlineOnly && rec.AuthStatus != "authorized" {
 				continue
@@ -167,11 +169,17 @@ func (s *Server) handleListExecutors(w http.ResponseWriter, r *http.Request) {
 		}
 		records = filtered
 	} else {
-		for i := range records {
-			if records[i].AuthStatus == "" {
-				records[i].AuthStatus = "authorized"
+		// agent_nodes 中尚无任何已授权执行器节点：历史残留的 executors 记录一律标为未授权且离线。
+		filtered := make([]model.ExecutorRecord, 0, len(records))
+		for _, rec := range records {
+			rec.AuthStatus = "pending"
+			rec.Status = model.ExecutorStatusOffline
+			if onlineOnly {
+				continue
 			}
+			filtered = append(filtered, rec)
 		}
+		records = filtered
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "executors": records})
 }

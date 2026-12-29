@@ -197,9 +197,9 @@ func (s *Server) writeClusterErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, clusterauth.ErrInvalidRole):
 		writeError(w, http.StatusBadRequest, "invalid_role", err.Error())
 	case errors.Is(err, clusterauth.ErrInvalidCredentials):
-		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid admin key")
+		writeError(w, http.StatusUnauthorized, "invalid_credentials", "用户名或密码错误")
 	case errors.Is(err, clusterauth.ErrAdminNotInitialized):
-		writeError(w, http.StatusConflict, "admin_not_initialized", "admin key has not been initialized; run taskhub auth init")
+		writeError(w, http.StatusConflict, "admin_not_initialized", "管理员密码尚未初始化，请先在首页设置 admin 密码")
 	case errors.Is(err, clusterauth.ErrSessionExpired):
 		writeError(w, http.StatusUnauthorized, "session_expired", err.Error())
 	case errors.Is(err, clusterauth.ErrTokenRevoked):
@@ -222,24 +222,74 @@ func bearerTokenFromHeader(header string) string {
 	return strings.TrimSpace(trimmed[len(prefix):])
 }
 
-// handleAuthLogin 校验 Admin Key 并签发 Admin Session Cookie（内存限流）。
-func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
-	if !s.loginLimiter.Allow("login:" + clientIP(r)) {
-		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many login attempts; try again later")
+// handleAuthStatus 返回单管理员（admin）是否已设置密码以及当前浏览器是否已登录（公开只读，不泄露密钥）。
+func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
+	initialized, err := s.authSvc.IsAdminInitialized(r.Context())
+	if err != nil {
+		s.writeClusterErr(w, err)
+		return
+	}
+	resp := map[string]any{
+		"ok":            true,
+		"initialized":   initialized,
+		"authenticated": false,
+		"username":      clusterauth.DefaultAdminID,
+	}
+	if sess, ok := s.adminSession(r); ok {
+		resp["authenticated"] = true
+		resp["admin_id"] = sess.AdminID
+		resp["csrf_token"] = sess.CSRFToken
+		resp["expires_at"] = sess.ExpiresAt
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// handleAuthSetup 首次打开页面时设置唯一管理员（admin）的登录密码，并自动签发登录会话。
+// 一旦初始化完成，再次调用将严格返回 409 already_initialized。
+func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
+	if !s.loginLimiter.Allow("setup:" + clientIP(r)) {
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many attempts; try again later")
+		return
+	}
+	initialized, err := s.authSvc.IsAdminInitialized(r.Context())
+	if err != nil {
+		s.writeClusterErr(w, err)
+		return
+	}
+	if initialized {
+		writeError(w, http.StatusConflict, "already_initialized", "管理员密码已初始化，请直接登录")
 		return
 	}
 	var req struct {
-		AdminKey string `json:"admin_key"`
+		Username        string `json:"username"`
+		Password        string `json:"password"`
+		ConfirmPassword string `json:"confirm_password"`
 	}
 	if !s.readBody(w, r, &req) {
 		return
 	}
-	key := strings.TrimSpace(req.AdminKey)
-	if key == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "admin_key is required")
+	username := strings.TrimSpace(req.Username)
+	if username == "" {
+		username = clusterauth.DefaultAdminID
+	}
+	if username != clusterauth.DefaultAdminID {
+		writeError(w, http.StatusBadRequest, "bad_request", "仅支持唯一管理员账号 admin")
 		return
 	}
-	sess, err := s.authSvc.LoginAdmin(r.Context(), key, clusterauth.DefaultSessionTTL)
+	password := strings.TrimSpace(req.Password)
+	if len(password) < 6 {
+		writeError(w, http.StatusBadRequest, "bad_request", "密码长度至少需要 6 位")
+		return
+	}
+	if confirm := strings.TrimSpace(req.ConfirmPassword); confirm != "" && confirm != password {
+		writeError(w, http.StatusBadRequest, "bad_request", "两次输入的密码不一致")
+		return
+	}
+	if _, err := s.authSvc.InitAdminKey(r.Context(), password); err != nil {
+		s.writeClusterErr(w, err)
+		return
+	}
+	sess, err := s.authSvc.LoginAdmin(r.Context(), password, clusterauth.DefaultSessionTTL)
 	if err != nil {
 		s.writeClusterErr(w, err)
 		return
@@ -249,10 +299,60 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		Value:    sess.SessionID,
 		Path:     "/",
 		HttpOnly: true,
-		SameSite: http.SameSiteStrictMode,
+		SameSite: http.SameSiteLaxMode,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
+		"username":   clusterauth.DefaultAdminID,
+		"admin_id":   sess.AdminID,
+		"session_id": sess.SessionID,
+		"csrf_token": sess.CSRFToken,
+		"expires_at": sess.ExpiresAt,
+		"created_at": sess.CreatedAt,
+	})
+}
+
+// handleAuthLogin 校验唯一管理员（admin）密码（或 CLI 传入的 admin_key）并签发 Admin Session Cookie（内存限流）。
+func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
+	if !s.loginLimiter.Allow("login:" + clientIP(r)) {
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many login attempts; try again later")
+		return
+	}
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+		AdminKey string `json:"admin_key"`
+	}
+	if !s.readBody(w, r, &req) {
+		return
+	}
+	if u := strings.TrimSpace(req.Username); u != "" && u != clusterauth.DefaultAdminID {
+		writeError(w, http.StatusUnauthorized, "invalid_credentials", "用户名或密码错误")
+		return
+	}
+	secret := strings.TrimSpace(req.Password)
+	if secret == "" {
+		secret = strings.TrimSpace(req.AdminKey)
+	}
+	if secret == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "password is required")
+		return
+	}
+	sess, err := s.authSvc.LoginAdmin(r.Context(), secret, clusterauth.DefaultSessionTTL)
+	if err != nil {
+		s.writeClusterErr(w, err)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     adminSessionCookie,
+		Value:    sess.SessionID,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"username":   clusterauth.DefaultAdminID,
 		"admin_id":   sess.AdminID,
 		"session_id": sess.SessionID,
 		"csrf_token": sess.CSRFToken,

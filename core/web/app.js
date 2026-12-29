@@ -288,6 +288,11 @@
   async function api(path, options) {
     var opts = Object.assign({ credentials: "same-origin" }, options || {});
     var headers = Object.assign({}, opts.headers || {});
+    var method = String(opts.method || "GET").toUpperCase();
+    if (state.adminCsrfToken && !headers["X-CSRF-Token"] &&
+        (method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE")) {
+      headers["X-CSRF-Token"] = state.adminCsrfToken;
+    }
     if (opts.body !== undefined && opts.body !== null && typeof opts.body !== "string") {
       headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(opts.body);
@@ -310,6 +315,14 @@
       var httpError = new Error(message + code);
       httpError.status = response.status;
       httpError.code = info.code || "";
+      if (response.status === 401 && String(path || "").indexOf("/api/v1/auth/") !== 0) {
+        state.adminAuthenticated = false;
+        state.adminCsrfToken = "";
+        if (window.TaskHubModules && window.TaskHubModules.authNodesPanel &&
+            typeof window.TaskHubModules.authNodesPanel.openLogin === "function") {
+          window.TaskHubModules.authNodesPanel.openLogin("登录已过期，请重新登录");
+        }
+      }
       throw httpError;
     }
     if (raw && payload === null) {
@@ -4540,9 +4553,7 @@
     });
   }
 
-  function init() {
-    bindEvents();
-    initModules();
+  function bootAuthenticatedApp() {
     connectSSE();
     void loadBoard();
     void loadOverviewMetrics();
@@ -4550,6 +4561,32 @@
     void loadDeliveries();
     void loadHealth();
     applyRouteFromHash();
+  }
+
+  async function init() {
+    bindEvents();
+    initModules();
+    try {
+      var status = await api("/api/v1/auth/status");
+      state.adminInitialized = !!(status && status.initialized);
+      state.adminAuthenticated = !!(status && status.authenticated);
+      state.adminCsrfToken = (status && status.csrf_token) ? String(status.csrf_token) : "";
+    } catch (err) {
+      state.adminAuthenticated = false;
+      state.adminCsrfToken = "";
+    }
+    if (window.TaskHubModules && window.TaskHubModules.authNodesPanel &&
+        typeof window.TaskHubModules.authNodesPanel.syncAuthStatus === "function") {
+      window.TaskHubModules.authNodesPanel.syncAuthStatus({
+        initialized: state.adminInitialized,
+        authenticated: state.adminAuthenticated,
+        admin_id: "admin",
+        csrf_token: state.adminCsrfToken
+      });
+    }
+    if (state.adminAuthenticated) {
+      bootAuthenticatedApp();
+    }
   }
 
   function initModules() {
@@ -4568,7 +4605,18 @@
         showToast: showToast,
         escapeHtml: escapeHtml,
         copyText: copyText,
-        formatTime: formatTime
+        formatTime: formatTime,
+        onAuthChanged: function (info) {
+          state.adminInitialized = info ? !!info.initialized : state.adminInitialized;
+          state.adminAuthenticated = !!(info && info.authenticated);
+          state.adminCsrfToken = (info && info.csrfToken) ? String(info.csrfToken) : "";
+          if (state.adminAuthenticated) {
+            bootAuthenticatedApp();
+          } else if (state.eventSource) {
+            state.eventSource.close();
+            state.eventSource = null;
+          }
+        }
       });
     }
   }

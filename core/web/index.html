@@ -651,14 +651,22 @@
   <div id="admin-login-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="admin-login-title">
     <div class="modal-card">
       <div class="modal-head">
-        <h3 id="admin-login-title">管理员登录（Admin Key）</h3>
-        <button id="admin-login-cancel" class="btn btn-ghost btn-sm" type="button">取消</button>
+        <h3 id="admin-login-title">TaskHub 管理员登录</h3>
+        <button id="admin-login-cancel" class="btn btn-ghost btn-sm hidden" type="button">取消</button>
       </div>
-      <p class="muted">使用在 TaskHub 主机执行 <code>taskhub auth init</code> 时设置的 Admin Key 登录；登录后签发 HttpOnly Admin Session 与 CSRF Token，用于节点授权与合并/删除任务分支操作。</p>
+      <p id="admin-login-desc" class="muted">请使用唯一管理员账号 <code>admin</code> 登录控制台，登录后即可管理任务组并为接入的执行器与架构师节点授权。</p>
       <form id="admin-login-form">
         <div class="form-row">
-          <label for="admin-key-input">Admin Key</label>
-          <input id="admin-key-input" type="password" autocomplete="current-password" placeholder="输入 Admin Key">
+          <label for="admin-username-input">用户名</label>
+          <input id="admin-username-input" type="text" value="admin" readonly autocomplete="username">
+        </div>
+        <div class="form-row">
+          <label id="admin-password-label" for="admin-key-input">密码</label>
+          <input id="admin-key-input" type="password" autocomplete="current-password" placeholder="输入管理员密码">
+        </div>
+        <div id="admin-confirm-row" class="form-row hidden">
+          <label for="admin-confirm-input">确认密码</label>
+          <input id="admin-confirm-input" type="password" autocomplete="new-password" placeholder="再次输入管理员密码（至少 6 位）">
         </div>
         <div id="admin-login-error" class="notice error hidden"></div>
         <div class="form-actions">

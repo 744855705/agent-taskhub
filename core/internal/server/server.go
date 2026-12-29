@@ -406,7 +406,9 @@ func (s *Server) routes() {
 	mux.HandleFunc("POST /api/v1/helper/runs/{run_id}/claim", s.guard(roleAny, s.handleHelperClaim))
 	mux.HandleFunc("POST /api/v1/helper/runs/{run_id}/result", s.guard(roleAny, s.handleHelperResult))
 
-	// 集群鉴权：Admin Session、通道 A/B 节点授权与节点管理。
+	// 集群鉴权：单管理员（admin）首次设密 / 密码登录 / 会话、通道 A/B 节点授权与节点管理。
+	mux.HandleFunc("GET /api/v1/auth/status", s.handleAuthStatus)
+	mux.HandleFunc("POST /api/v1/auth/setup", s.handleAuthSetup)
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleAuthLogin)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.handleAuthLogout)
 	mux.HandleFunc("GET /api/v1/auth/me", s.handleAuthMe)

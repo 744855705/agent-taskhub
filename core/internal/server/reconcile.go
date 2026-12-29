@@ -41,6 +41,11 @@ func (s *Server) Reconcile(ctx context.Context) (*ReconcileResult, error) {
 		result.DetachedObservers = detached
 	}
 
+	// 启动时重置所有遗留 online 执行器为 offline，防止旧进程/旧版残留在库中的状态误报在线。
+	if _, execErr := s.store.DB().ExecContext(ctx, `UPDATE executors SET status = ? WHERE status = ?`, model.ExecutorStatusOffline, model.ExecutorStatusOnline); execErr != nil {
+		result.Warnings = append(result.Warnings, "reset stale executors: "+execErr.Error())
+	}
+
 	groups, err := s.engine.ListGroups(ctx, "")
 	if err != nil {
 		return result, err

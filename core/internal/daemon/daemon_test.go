@@ -10,14 +10,14 @@ import (
 	"time"
 )
 
-// TestNormalizeAddrRejectsNonLoopback 覆盖「只监听 127.0.0.1」的安全红线。
+// TestNormalizeAddrValidatesListenAddress 覆盖 2.0 监听地址校验：允许 0.0.0.0 / 局域网 IP / 回环，拒绝缺端口或非法地址。
 func TestNormalizeAddrRejectsNonLoopback(t *testing.T) {
-	for _, raw := range []string{"0.0.0.0:7420", "192.168.1.5:7420", ":7420", "127.0.0.1", ""} {
+	for _, raw := range []string{":7420", "127.0.0.1", "", "bad host:7420"} {
 		if _, err := NormalizeAddr(raw); err == nil {
 			t.Fatalf("addr %q must be rejected", raw)
 		}
 	}
-	for _, raw := range []string{"127.0.0.1:7420", "localhost:7420", "127.0.0.1:0"} {
+	for _, raw := range []string{"0.0.0.0:7420", "192.168.1.5:7420", "127.0.0.1:7420", "localhost:7420", "127.0.0.1:0"} {
 		if _, err := NormalizeAddr(raw); err != nil {
 			t.Fatalf("addr %q should be accepted: %v", raw, err)
 		}

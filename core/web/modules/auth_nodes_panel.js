@@ -5,7 +5,7 @@
   // 一键授权 / 一次性 Pairing Code / 轮换 / 吊销，全部复用宿主提供的 api() 与 CSRF 会话。
   var root = (window.TaskHubModules = window.TaskHubModules || {});
   var env = null;
-  var auth = { authenticated: false, adminId: "", csrfToken: "" };
+  var auth = { initialized: true, authenticated: false, adminId: "admin", csrfToken: "" };
   var nodes = [];
   var filters = { status: "", role: "", online: "", q: "" };
   var requestSeq = 0;
@@ -55,21 +55,34 @@
   }
 
   function setAuth(payload) {
-    auth.authenticated = !!(payload && payload.authenticated !== false && (payload.session_id || payload.admin_id));
-    auth.adminId = String((payload && payload.admin_id) || "");
+    auth.initialized = payload && typeof payload.initialized === "boolean" ? payload.initialized : true;
+    auth.authenticated = !!(payload && payload.authenticated !== false && (payload.session_id || payload.csrf_token || payload.authenticated === true));
+    auth.adminId = String((payload && payload.admin_id) || "admin");
     auth.csrfToken = String((payload && payload.csrf_token) || "");
     renderAuthState();
   }
 
   function clearAuth() {
-    auth = { authenticated: false, adminId: "", csrfToken: "" };
+    auth.authenticated = false;
+    auth.csrfToken = "";
     renderAuthState();
+  }
+
+  function notifyHostAuth() {
+    if (env && typeof env.onAuthChanged === "function") {
+      env.onAuthChanged({
+        initialized: auth.initialized,
+        authenticated: auth.authenticated,
+        adminId: auth.adminId,
+        csrfToken: auth.csrfToken
+      });
+    }
   }
 
   function renderAuthState() {
     var pill = byId("admin-auth-pill");
     if (pill) {
-      pill.textContent = auth.authenticated ? "管理员已登录" : "管理员未登录";
+      pill.textContent = auth.authenticated ? "admin 已登录" : "未登录";
       pill.classList.toggle("status-live", auth.authenticated);
       pill.classList.toggle("status-wait", !auth.authenticated);
     }
@@ -90,6 +103,24 @@
   function openLogin(message) {
     var modal = byId("admin-login-modal");
     if (!modal) { return; }
+    var isSetup = !auth.initialized;
+    var titleEl = byId("admin-login-title");
+    if (titleEl) {
+      titleEl.textContent = isSetup ? "首次初始化管理员密码" : "TaskHub 管理员登录";
+    }
+    var descEl = byId("admin-login-desc");
+    if (descEl) {
+      descEl.innerHTML = isSetup
+        ? "首次使用 TaskHub，请为唯一管理员账号 <code>admin</code> 设置登录密码（至少 6 位）；设置完成后自动登录，即可为接入的执行器与架构师授权。"
+        : "请使用唯一管理员账号 <code>admin</code> 登录控制台，登录后即可管理任务组并为接入的执行器与架构师节点授权。";
+    }
+    var confirmRow = byId("admin-confirm-row");
+    if (confirmRow) { confirmRow.classList.toggle("hidden", !isSetup); }
+    var submitBtn = byId("admin-login-submit");
+    if (submitBtn) { submitBtn.textContent = isSetup ? "设置密码并登录" : "登录"; }
+    var cancelBtn = byId("admin-login-cancel");
+    if (cancelBtn) { cancelBtn.classList.toggle("hidden", !auth.authenticated); }
+
     modal.classList.remove("hidden");
     var errorBox = byId("admin-login-error");
     if (errorBox) {
@@ -102,17 +133,23 @@
       }
     }
     var input = byId("admin-key-input");
+    var confirmInput = byId("admin-confirm-input");
+    if (confirmInput) { confirmInput.value = ""; }
     if (input) {
       input.value = "";
+      input.placeholder = isSetup ? "设置管理员密码（至少 6 位）" : "输入管理员密码";
       input.focus();
     }
   }
 
   function closeLogin() {
+    if (!auth.authenticated) { return; }
     var modal = byId("admin-login-modal");
     if (modal) { modal.classList.add("hidden"); }
     var input = byId("admin-key-input");
     if (input) { input.value = ""; }
+    var confirmInput = byId("admin-confirm-input");
+    if (confirmInput) { confirmInput.value = ""; }
     var errorBox = byId("admin-login-error");
     if (errorBox) {
       errorBox.classList.add("hidden");
@@ -123,29 +160,56 @@
   async function submitLogin(event) {
     if (event) { event.preventDefault(); }
     var input = byId("admin-key-input");
+    var confirmInput = byId("admin-confirm-input");
     var errorBox = byId("admin-login-error");
     var submitBtn = byId("admin-login-submit");
-    var key = input ? String(input.value || "").trim() : "";
-    if (!key) {
+    var secret = input ? String(input.value || "").trim() : "";
+    var isSetup = !auth.initialized;
+    if (!secret) {
       if (errorBox) {
-        errorBox.textContent = "请输入 Admin Key";
+        errorBox.textContent = isSetup ? "请设置管理员密码（至少 6 位）" : "请输入管理员密码";
         errorBox.classList.remove("hidden");
       }
       return;
     }
+    if (isSetup) {
+      if (secret.length < 6) {
+        if (errorBox) {
+          errorBox.textContent = "密码长度至少需要 6 位";
+          errorBox.classList.remove("hidden");
+        }
+        return;
+      }
+      var confirmSecret = confirmInput ? String(confirmInput.value || "").trim() : "";
+      if (confirmSecret !== secret) {
+        if (errorBox) {
+          errorBox.textContent = "两次输入的密码不一致";
+          errorBox.classList.remove("hidden");
+        }
+        return;
+      }
+    }
     if (submitBtn) { submitBtn.disabled = true; }
     try {
-      var payload = await api("/api/v1/auth/login", { method: "POST", body: { admin_key: key } });
+      var endpoint = isSetup ? "/api/v1/auth/setup" : "/api/v1/auth/login";
+      var body = isSetup
+        ? { username: "admin", password: secret, confirm_password: secret }
+        : { username: "admin", password: secret };
+      var payload = await api(endpoint, { method: "POST", body: body });
+      payload.initialized = true;
+      payload.authenticated = true;
       setAuth(payload);
       closeLogin();
-      toast("管理员登录成功", "ok");
+      toast(isSetup ? "管理员密码已初始化并登录成功" : "管理员登录成功", "ok");
+      notifyHostAuth();
       await loadNodes();
     } catch (err) {
       if (errorBox) {
-        errorBox.textContent = "登录失败：" + (err && err.message ? err.message : "未知错误");
+        errorBox.textContent = (isSetup ? "初始化失败：" : "登录失败：") + (err && err.message ? err.message : "未知错误");
         errorBox.classList.remove("hidden");
       }
       if (input) { input.value = ""; }
+      if (confirmInput) { confirmInput.value = ""; }
     } finally {
       if (submitBtn) { submitBtn.disabled = false; }
     }
@@ -159,21 +223,31 @@
         headers: { "X-CSRF-Token": auth.csrfToken },
         body: {}
       });
-      clearAuth();
-      nodes = [];
-      lastSecret = null;
-      renderSecret();
-      renderNodes();
-      toast("管理员已登出", "ok");
     } catch (err) {
-      if (err && err.status === 401) {
-        clearAuth();
-        nodes = [];
-        renderSecret();
-        renderNodes();
+      if (!err || err.status !== 401) {
+        toast("登出失败：" + (err && err.message ? err.message : "未知错误"), "error");
         return;
       }
-      toast("登出失败：" + (err && err.message ? err.message : "未知错误"), "error");
+    }
+    clearAuth();
+    nodes = [];
+    lastSecret = null;
+    renderSecret();
+    renderNodes();
+    notifyHostAuth();
+    openLogin("");
+    toast("已退出登录", "ok");
+  }
+
+  function syncAuthStatus(status) {
+    auth.initialized = !!(status && status.initialized);
+    if (status && status.authenticated) {
+      setAuth(status);
+      closeLogin();
+      void loadNodes();
+    } else {
+      clearAuth();
+      openLogin("");
     }
   }
 
@@ -492,21 +566,14 @@
     renderAuthState();
     renderSecret();
     renderNodes();
-    return refreshAuth().then(function () {
-      if (auth.authenticated) { return loadNodes(); }
-      renderNodes();
-      return null;
-    });
+    return Promise.resolve();
   }
 
   function onShow() {
     renderAuthState();
     if (!auth.authenticated) {
-      return refreshAuth().then(function () {
-        if (auth.authenticated) { return loadNodes(); }
-        renderNodes();
-        return null;
-      });
+      openLogin("");
+      return Promise.resolve();
     }
     return loadNodes();
   }
@@ -517,6 +584,7 @@
     load: loadNodes,
     reload: loadNodes,
     refreshAuth: refreshAuth,
+    syncAuthStatus: syncAuthStatus,
     openLogin: openLogin,
     closeLogin: closeLogin,
     adminRequest: adminRequest,

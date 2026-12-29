@@ -31,8 +31,8 @@ var Version = "2.0.0"
 var Commit = "dev"
 
 const (
-	// DefaultAddr 是未显式配置时绑定的默认地址：仅回环，绝不对外监听。
-	DefaultAddr = "127.0.0.1:7420"
+	// DefaultAddr 是未显式配置时的默认监听地址（0.0.0.0:7420，支持远端浏览器与跨机节点接入）。
+	DefaultAddr = "0.0.0.0:7420"
 
 	// LockFileName / InfoFileName / LogFileName 是守护进程的运行时文件。
 	LockFileName = "daemon.lock"
@@ -94,7 +94,7 @@ func HomeDir() string {
 	return filepath.Join(base, ".taskhub")
 }
 
-// Addr 解析 TASKHUB_ADDR，缺省为 127.0.0.1:7420。
+// Addr 解析 TASKHUB_ADDR，缺省为 0.0.0.0:7420。
 func Addr() string {
 	if raw := strings.TrimSpace(os.Getenv("TASKHUB_ADDR")); raw != "" {
 		return raw
@@ -102,12 +102,19 @@ func Addr() string {
 	return DefaultAddr
 }
 
-// BaseURL 解析 TASKHUB_URL，缺省为 http://<Addr>，并去掉尾部斜杠。
+// BaseURL 解析 TASKHUB_URL，缺省由 Addr() 推导（0.0.0.0 / :: 自动映射为 127.0.0.1 供本机探活）。
 func BaseURL() string {
 	if raw := strings.TrimSpace(os.Getenv("TASKHUB_URL")); raw != "" {
 		return strings.TrimSuffix(raw, "/")
 	}
-	return "http://" + Addr()
+	addr := Addr()
+	if host, port, err := net.SplitHostPort(addr); err == nil {
+		h := strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
+		if h == "" || h == "0.0.0.0" || h == "::" {
+			return "http://" + net.JoinHostPort("127.0.0.1", port)
+		}
+	}
+	return "http://" + addr
 }
 
 // AutoStartDisabled 判断是否禁止 CLI 自动拉起守护进程。
@@ -115,26 +122,9 @@ func AutoStartDisabled() bool {
 	return strings.TrimSpace(os.Getenv(noAutoStartEnv)) == "1"
 }
 
-// NormalizeAddr 校验并规范化监听地址：只允许回环地址，杜绝把控制面暴露到局域网。
+// NormalizeAddr 校验并规范化监听地址：允许 0.0.0.0 / ::、局域网 IP 及回环地址（统一支持本地与远端接入）。
 func NormalizeAddr(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", errors.New("daemon: empty listen address")
-	}
-	host, port, err := net.SplitHostPort(trimmed)
-	if err != nil {
-		return "", fmt.Errorf("daemon: invalid listen address %q: %w", raw, err)
-	}
-	if strings.TrimSpace(port) == "" {
-		return "", fmt.Errorf("daemon: listen address %q has no port", raw)
-	}
-	normalizedHost := strings.Trim(strings.ToLower(host), "[]")
-	switch normalizedHost {
-	case "127.0.0.1", "localhost", "::1":
-	default:
-		return "", fmt.Errorf("daemon: refusing to listen on %q: TaskHub only binds loopback", raw)
-	}
-	return net.JoinHostPort(normalizedHost, port), nil
+	return NormalizeServeAddr(raw)
 }
 
 // NormalizeServeAddr 校验显式 `serve --listen` 地址：
