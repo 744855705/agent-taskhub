@@ -557,6 +557,10 @@ func (s *Server) approveDeliveryWithIdentity(ctx context.Context, taskID, summar
 	if group.DispatchMode == model.DispatchAuto {
 		result.DispatchMode = model.DispatchAuto
 		for _, downstream := range unlocked {
+			if rec := s.groupRecoveryBlocked(ctx, group.GroupID); rec != nil {
+				result.Warnings = append(result.Warnings, fmt.Sprintf("%s: 任务组级恢复器处于 %s 状态，已阻塞自动派发", downstream.TaskID, rec.State))
+				continue
+			}
 			launched, _, dispatchErr := s.ensureDispatchedWorktree(ctx, group, downstream.TaskID)
 			if dispatchErr != nil {
 				result.Warnings = append(result.Warnings, fmt.Sprintf("%s: %v", downstream.TaskID, dispatchErr))

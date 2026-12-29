@@ -110,6 +110,11 @@ func (s *Server) handleDispatchGroup(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, err)
 		return
 	}
+	if rec := s.groupRecoveryBlocked(ctx, groupID); rec != nil {
+		writeError(w, http.StatusConflict, "group_recovery_active",
+			"任务组 "+groupID+" 正处于组级恢复状态（"+rec.State+"），后续任务派发已阻塞；请人工 intervene resume/reassign 后再派发")
+		return
+	}
 	targets := make([]string, 0, len(req.TaskIDs))
 	for _, raw := range req.TaskIDs {
 		if id := strings.TrimSpace(raw); id != "" {
@@ -210,6 +215,11 @@ func (s *Server) handleDispatchTask(w http.ResponseWriter, r *http.Request) {
 	if task.ManualHold {
 		writeError(w, http.StatusConflict, "manual_hold",
 			"task "+taskID+" is held by manual gate; release it before dispatching")
+		return
+	}
+	if rec := s.groupRecoveryBlocked(ctx, task.GroupID); rec != nil {
+		writeError(w, http.StatusConflict, "group_recovery_active",
+			"任务组 "+task.GroupID+" 正处于组级恢复状态（"+rec.State+"），后续任务派发已阻塞")
 		return
 	}
 	if task.Status != model.StatusReady {

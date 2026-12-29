@@ -769,3 +769,27 @@ tr:last-child td { border-bottom: none; }
 .merge-progress-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.4rem; font-size: 0.78rem; }
 .merge-progress-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; margin-top: 0.35rem; font-size: 0.78rem; word-break: break-word; }
 .merge-progress-error { color: #ffb3b3; }
+
+/* v2.4 分级介入与任务组级梯度恢复 */
+.intervention-badge { display: inline-flex; align-items: center; padding: 0.12rem 0.5rem; border-radius: 999px; font-size: 0.72rem; font-weight: 600; color: #ffb3b3; border: 1px solid rgba(255, 107, 107, 0.55); background: var(--danger-bg); white-space: nowrap; }
+.recovery-state-badge { display: inline-flex; align-items: center; padding: 0.12rem 0.45rem; border-radius: 999px; font-size: 0.72rem; color: #ffd98a; border: 1px solid rgba(246, 183, 60, 0.45); background: var(--warn-bg); }
+.group-recovery-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem 0.8rem; margin: 0.45rem 0; padding: 0.45rem 0.6rem; border: 1px solid rgba(246, 183, 60, 0.35); border-radius: 9px; background: rgba(246, 183, 60, 0.08); font-size: 0.78rem; color: #e8d6b0; }
+.group-recovery-strip code { color: #ffe6a8; }
+.diagnosis-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem 0.8rem; margin: 0.45rem 0; padding: 0.5rem 0.65rem; border: 1px solid var(--line-soft); border-radius: 9px; background: rgba(11, 14, 20, 0.42); font-size: 0.8rem; }
+.diagnosis-quota, .diagnosis-repeated_failure { border-color: rgba(255, 107, 107, 0.45); background: var(--danger-bg); }
+.diagnosis-network_provider { border-color: rgba(246, 183, 60, 0.45); background: var(--warn-bg); }
+.diagnosis-context_pollution { border-color: rgba(168, 130, 255, 0.45); background: rgba(168, 130, 255, 0.12); }
+.rec-action-highlight { color: #ffd98a; font-weight: 700; }
+.intervene-panel { margin-top: 0.75rem; padding: 0.7rem; border: 1px solid var(--line-soft); border-radius: 10px; background: rgba(11, 14, 20, 0.36); }
+.intervene-diag { display: flex; flex-direction: column; gap: 0.35rem; margin-bottom: 0.55rem; padding: 0.45rem 0.55rem; border-radius: 8px; border: 1px solid var(--line-soft); font-size: 0.78rem; }
+.intervene-diag code { word-break: break-all; color: #ffb3b3; }
+.intervene-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0.45rem 0.7rem; margin-bottom: 0.55rem; }
+.intervene-grid label { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.74rem; color: var(--muted); }
+.intervene-grid input { width: 100%; padding: 0.32rem 0.45rem; border-radius: 7px; border: 1px solid var(--line); background: rgba(6, 9, 14, 0.7); color: #e6edf7; }
+.intervene-toggles { display: flex; flex-wrap: wrap; gap: 0.4rem 0.85rem; margin-bottom: 0.55rem; font-size: 0.75rem; color: #c7d4e6; }
+.intervene-actions { flex-wrap: wrap; gap: 0.45rem; }
+.diagnosis-recommendations { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.diagnosis-rec { display: inline-flex; align-items: center; padding: 0.1rem 0.4rem; border-radius: 999px; font-size: 0.68rem; border: 1px solid var(--line); color: var(--muted); }
+.diagnosis-rec-active { color: #ffd98a; border-color: rgba(246, 183, 60, 0.5); background: var(--warn-bg); }
+.btn-rec { border-color: rgba(246, 183, 60, 0.65); box-shadow: 0 0 0 1px rgba(246, 183, 60, 0.25) inset; }
+.rec-tag { display: inline-block; margin-left: 0.25rem; padding: 0 0.3rem; border-radius: 999px; font-size: 0.62rem; color: #1a1304; background: #f6b73c; font-weight: 700; }
