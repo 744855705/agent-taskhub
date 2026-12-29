@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -112,6 +113,8 @@ func (s *Server) handleDispatchGroup(w http.ResponseWriter, r *http.Request) {
 			targets = append(targets, id)
 		}
 	}
+	explicit := len(targets) > 0
+	extraWarnings := make([]string, 0)
 	if len(targets) == 0 {
 		tasks, listErr := s.engine.ListTasks(ctx, groupID, string(model.StatusReady))
 		if listErr != nil {
@@ -129,10 +132,49 @@ func (s *Server) handleDispatchGroup(w http.ResponseWriter, r *http.Request) {
 			targets = append(targets, task.TaskID)
 		}
 	}
+	// v2.3 并发上限护栏：未显式指定 task_ids 时按 max_parallel_tasks 截断本次派发。
+	if limit := s.maxParallelTasks(); !explicit && limit > 0 && len(targets) > 0 {
+		allTasks, listErr := s.engine.ListTasks(ctx, groupID, "")
+		if listErr != nil {
+			s.writeErr(w, listErr)
+			return
+		}
+		active := 0
+		for i := range allTasks {
+			if isActiveExecutionTask(allTasks[i]) {
+				active++
+			}
+		}
+		remaining := limit - active
+		if remaining < 0 {
+			remaining = 0
+		}
+		if len(targets) > remaining {
+			skipped := targets[remaining:]
+			targets = targets[:remaining]
+			extraWarnings = append(extraWarnings, fmt.Sprintf(
+				"max_parallel_tasks=%d: active=%d, dispatched=%d, deferred=%d (%s)",
+				limit, active, len(targets), len(skipped), strings.Join(skipped, ",")))
+		}
+	}
 	if !s.validateAndApplyDispatchTargets(ctx, w, group, targets, req.Executor, req.Model, req.ModelProvider, req.ReasoningEffort) {
 		return
 	}
-	s.dispatchTasks(ctx, w, group, targets)
+	s.dispatchTasks(ctx, w, group, targets, extraWarnings...)
+}
+
+// isActiveExecutionTask 判断任务是否占用活跃执行名额（已进入执行流程或已绑定会话的 ready）。
+func isActiveExecutionTask(task model.Task) bool {
+	if task.Status == model.StatusReady {
+		return strings.TrimSpace(task.SessionID) != ""
+	}
+	switch task.Status {
+	case model.StatusPendingApproval, model.StatusPlanning, model.StatusApproved,
+		model.StatusInProgress, model.StatusPlanRejected, model.StatusRework,
+		model.StatusPendingVerify, model.StatusMerging:
+		return true
+	}
+	return false
 }
 
 // handleDispatchTask 单任务门控派发：任务必须当前为 ready 且三元组完整，否则 400/409。
@@ -215,9 +257,10 @@ func (s *Server) validateAndApplyDispatchTargets(ctx context.Context, w http.Res
 // dispatchTasks 是组级/单任务派发共用的执行体：逐任务开树并在成功时广播 launch_session。
 //
 // 单个任务失败只降级为 warning，不影响同批其它任务已完成的派发。
-func (s *Server) dispatchTasks(ctx context.Context, w http.ResponseWriter, group *model.Group, targets []string) {
+func (s *Server) dispatchTasks(ctx context.Context, w http.ResponseWriter, group *model.Group, targets []string, extraWarnings ...string) {
 	dispatched := make([]string, 0, len(targets))
-	warnings := make([]string, 0)
+	warnings := make([]string, 0, len(extraWarnings))
+	warnings = append(warnings, extraWarnings...)
 	effective := ""
 	for _, taskID := range targets {
 		task, headSHA, err := s.ensureDispatchedWorktree(ctx, group, taskID)

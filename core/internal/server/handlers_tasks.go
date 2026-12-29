@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,31 +12,36 @@ import (
 	"time"
 
 	"github.com/744855705/agent-taskhub/core/internal/dag"
+	"github.com/744855705/agent-taskhub/core/internal/gitwt"
 	"github.com/744855705/agent-taskhub/core/internal/model"
 	"github.com/744855705/agent-taskhub/core/internal/notify"
 )
 
 // createGroupRequest 是 POST /api/v1/groups 的请求体（与 .tasks 的 group.json 同构）。
 type createGroupRequest struct {
-	GroupID           string `json:"group_id"`
-	RepoPath          string `json:"repo_path"`
-	BaseCommit        string `json:"base_commit"`
-	IntegrationBranch string `json:"integration_branch"`
-	Title             string `json:"title"`
-	Notes             string `json:"notes"`
-	Purpose           string `json:"purpose"`
-	Goal              string `json:"goal"`
-	ImpactScope       string `json:"impact_scope"`
-	DesignDocPath     string `json:"design_doc_path"`
-	ManifestPath      string `json:"manifest_path"`
+	GroupID                string `json:"group_id"`
+	RepoPath               string `json:"repo_path"`
+	BaseCommit             string `json:"base_commit"`
+	IntegrationBranch      string `json:"integration_branch"`
+	Title                  string `json:"title"`
+	Notes                  string `json:"notes"`
+	Purpose                string `json:"purpose"`
+	Goal                   string `json:"goal"`
+	ImpactScope            string `json:"impact_scope"`
+	DesignDocPath          string `json:"design_doc_path"`
+	ManifestPath           string `json:"manifest_path"`
 	OwnerArchitect         string `json:"owner_architect"`
 	DefaultExecutor        string `json:"default_executor"`
 	DefaultModel           string `json:"default_model"`
 	DefaultModelProvider   string `json:"default_model_provider"`
 	DefaultReasoningEffort string `json:"default_reasoning_effort"`
 	// DispatchMode 为空时由引擎按 model.DispatchGated 建组。
-	DispatchMode string              `json:"dispatch_mode"`
-	Tasks        []createTaskRequest `json:"tasks"`
+	DispatchMode string `json:"dispatch_mode"`
+	// IsolationMode 为空时按 worktree 处理；支持 "none" 非 Git 隔离模式。
+	IsolationMode  string              `json:"isolation_mode"`
+	MaxTokens      int64               `json:"max_tokens"`
+	MaxDurationSec int64               `json:"max_duration_sec"`
+	Tasks          []createTaskRequest `json:"tasks"`
 }
 
 // createTaskRequest 是建组时的单个任务描述。
@@ -109,8 +115,15 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 	if branch == "" && groupID != "" {
 		branch = "taskhub/" + groupID
 	}
+	isolationMode := strings.TrimSpace(req.IsolationMode)
+	effectiveIsolation := resolveIsolationMode(req.RepoPath, isolationMode)
+	if !model.IsValidIsolationMode(effectiveIsolation) {
+		writeFlatError(w, http.StatusBadRequest, "bad_request", "invalid isolation_mode "+isolationMode+" (want worktree or none)")
+		return
+	}
 	integrationHead := ""
-	if branch != "" {
+	// isolation_mode=none 不要求 Git 仓库，也不创建集成枝与 worktree。
+	if branch != "" && effectiveIsolation != model.IsolationNone {
 		sha, err := s.git.EnsureIntegrationBranch(ctx, req.RepoPath, branch, req.BaseCommit)
 		if err != nil {
 			s.writeErr(w, err)
@@ -119,23 +132,26 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		integrationHead = sha
 	}
 	input := dag.CreateGroupInput{
-		GroupID:           groupID,
-		RepoPath:          req.RepoPath,
-		BaseCommit:        req.BaseCommit,
-		IntegrationBranch: branch,
-		Title:             req.Title,
-		Notes:             req.Notes,
-		Purpose:           req.Purpose,
-		Goal:              req.Goal,
-		ImpactScope:       req.ImpactScope,
-		DesignDocPath:     strings.TrimSpace(req.DesignDocPath),
-		ManifestPath:      strings.TrimSpace(req.ManifestPath),
+		GroupID:                groupID,
+		RepoPath:               req.RepoPath,
+		BaseCommit:             req.BaseCommit,
+		IntegrationBranch:      branch,
+		Title:                  req.Title,
+		Notes:                  req.Notes,
+		Purpose:                req.Purpose,
+		Goal:                   req.Goal,
+		ImpactScope:            req.ImpactScope,
+		DesignDocPath:          strings.TrimSpace(req.DesignDocPath),
+		ManifestPath:           strings.TrimSpace(req.ManifestPath),
 		OwnerArchitect:         ownerArchitect,
 		DefaultExecutor:        strings.TrimSpace(req.DefaultExecutor),
 		DefaultModel:           strings.TrimSpace(req.DefaultModel),
 		DefaultModelProvider:   strings.TrimSpace(req.DefaultModelProvider),
 		DefaultReasoningEffort: strings.TrimSpace(req.DefaultReasoningEffort),
 		DispatchMode:           strings.TrimSpace(req.DispatchMode),
+		IsolationMode:          isolationMode,
+		MaxTokens:              req.MaxTokens,
+		MaxDurationSec:         req.MaxDurationSec,
 		Tasks:                  make([]dag.CreateTaskInput, 0, len(req.Tasks)),
 	}
 	for _, task := range req.Tasks {
@@ -856,6 +872,21 @@ func (s *Server) handleSubmitVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	taskID := strings.TrimSpace(r.PathValue("id"))
+	scopeReport, scopeErr := s.submitVerifyScopeCheck(ctx, taskID)
+	if scopeErr != nil {
+		// 确定性预检为辅助能力：git/文件系统不可用时只记日志，不阻断终验提交。
+		s.logger.Printf("submit-verify scope precheck for %s: %v", taskID, scopeErr)
+		scopeReport = nil
+	}
+	if scopeReport != nil && s.scopeEnforcement() == "strict" && !scopeReport.Passed {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"ok":          false,
+			"code":        "scope_violation",
+			"error":       map[string]string{"code": "scope_violation", "message": "approved scope or guardrail check failed"},
+			"scope_check": scopeReport,
+		})
+		return
+	}
 	task, seq, err := s.engine.SubmitVerify(ctx, taskID, strings.TrimSpace(req.DeliveryReportPath), req.Summary)
 	if err != nil {
 		s.writeErr(w, err)
@@ -864,12 +895,59 @@ func (s *Server) handleSubmitVerify(w http.ResponseWriter, r *http.Request) {
 	s.publishNewEvents(ctx)
 	s.notifyEvent(ctx, notify.EventPendingVerify, task.GroupID, taskID, "任务待终验", req.Summary)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"task_id": taskID,
-		"status":  string(task.Status),
-		"summary": req.Summary,
-		"seq":     seq,
+		"ok":          true,
+		"task_id":     taskID,
+		"status":      string(task.Status),
+		"summary":     req.Summary,
+		"seq":         seq,
+		"scope_check": scopeReport,
 	})
+}
+
+// submitVerifyScopeCheck 对任务做确定性 Scope/Guardrail 预检并持久化结果。
+//
+// 仅当任务关联了存在的 worktree、有非空有效基线，且存在已批准文件清单或
+// .taskhub.yml guardrails.protected_paths 时才执行；不满足条件返回 (nil, nil)。
+func (s *Server) submitVerifyScopeCheck(ctx context.Context, taskID string) (*gitwt.ScopeCheckReport, error) {
+	task, err := s.engine.GetTask(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	group, err := s.engine.GetGroup(ctx, task.GroupID)
+	if err != nil {
+		return nil, err
+	}
+	wtPath := strings.TrimSpace(task.WorktreePath)
+	if wtPath == "" {
+		return nil, nil
+	}
+	if info, statErr := os.Stat(wtPath); statErr != nil || !info.IsDir() {
+		return nil, nil
+	}
+	base := strings.TrimSpace(effectiveBaseCommit(group, task))
+	if base == "" {
+		return nil, nil
+	}
+	approved := approvedScopeFiles(task.ApprovedScopeJSON)
+	var protected []string
+	if repoCfg, cfgErr := gitwt.LoadRepoConfig(group.RepoPath); cfgErr == nil && repoCfg != nil {
+		protected = repoCfg.Guardrails.ProtectedPaths
+	}
+	if len(approved) == 0 && len(protected) == 0 {
+		return nil, nil
+	}
+	report, err := gitwt.InspectScopeAndGuardrails(ctx, wtPath, base, approved, nil)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(report)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.engine.SaveTaskScopeCheck(ctx, taskID, string(raw)); err != nil {
+		return nil, err
+	}
+	return report, nil
 }
 
 // handleRequestRework 终验驳回：写 PATCH 路径并计数，超阈值熔断。

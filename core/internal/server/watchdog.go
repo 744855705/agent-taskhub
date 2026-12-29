@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/744855705/agent-taskhub/core/internal/config"
 	"github.com/744855705/agent-taskhub/core/internal/model"
 	"github.com/744855705/agent-taskhub/core/internal/notify"
 )
@@ -32,22 +33,33 @@ type watchdogConfig struct {
 	runningStallTimeout  time.Duration
 }
 
-// resolveWatchdogConfig 把 Options 的 0 值按环境变量再按默认值回退。
-func resolveWatchdogConfig(opts Options) watchdogConfig {
+// resolveWatchdogConfig 把 Options 的 0 值按统一配置（已叠加环境变量与默认值）回退。
+//
+// 优先级固定为 Options 显式覆盖 > config.Load（Env > config.json > Default），
+// 这样既有测试用 Options 传入毫秒级阈值时仍可生效。
+func resolveWatchdogConfig(opts Options, cfg config.Config) watchdogConfig {
 	return watchdogConfig{
 		tick: firstPositiveDuration(opts.WatchdogTick,
-			envMilliseconds("TASKHUB_WATCHDOG_TICK_MS"), defaultWatchdogTick),
+			msDuration(cfg.Watchdog.TickMS), defaultWatchdogTick),
 		idleGrace: firstPositiveDuration(opts.IdleGrace,
-			envMilliseconds("TASKHUB_IDLE_GRACE_MS"), defaultIdleGrace),
+			msDuration(cfg.Watchdog.IdleGraceMS), defaultIdleGrace),
 		nudgeCooldown: firstPositiveDuration(opts.NudgeCooldown,
-			envMilliseconds("TASKHUB_NUDGE_COOLDOWN_MS"), defaultNudgeCooldown),
+			msDuration(cfg.Watchdog.NudgeCooldownMS), defaultNudgeCooldown),
 		maxAutoNudges: firstPositiveInt(opts.MaxAutoNudges,
-			envPositiveInt("TASKHUB_MAX_AUTO_NUDGES"), defaultMaxAutoNudges),
+			cfg.Watchdog.MaxAutoNudges, defaultMaxAutoNudges),
 		bridgeSilenceTimeout: firstPositiveDuration(opts.BridgeSilenceTimeout,
-			envMilliseconds("TASKHUB_BRIDGE_SILENCE_MS"), defaultBridgeSilenceTimeout),
+			msDuration(cfg.Watchdog.BridgeSilenceMS), defaultBridgeSilenceTimeout),
 		runningStallTimeout: firstPositiveDuration(opts.RunningStallTimeout,
-			envMilliseconds("TASKHUB_RUNNING_STALL_MS"), defaultRunningStallTimeout),
+			msDuration(cfg.Watchdog.RunningStallMS), defaultRunningStallTimeout),
 	}
+}
+
+// msDuration 把配置里的毫秒值转成 Duration；0 或负数返回 0 交给上层回退默认值。
+func msDuration(ms int) time.Duration {
+	if ms <= 0 {
+		return 0
+	}
+	return time.Duration(ms) * time.Millisecond
 }
 
 // envMilliseconds 解析毫秒级环境变量；未设置或非法时返回 0（交由上层回退默认值）。
@@ -94,8 +106,15 @@ func firstPositiveInt(values ...int) int {
 
 // startWatchdog 启动后台防停摆巡检 goroutine；必须由 Server.Close 取消并等待退出。
 func (s *Server) startWatchdog() {
-	cfg := resolveWatchdogConfig(s.opts)
-	s.watchdogCfg = cfg
+	s.watchdogMu.Lock()
+	defer s.watchdogMu.Unlock()
+	s.startWatchdogLocked()
+}
+
+// startWatchdogLocked 在已持有 watchdogMu 的前提下启动巡检 goroutine。
+func (s *Server) startWatchdogLocked() {
+	cfg := resolveWatchdogConfig(s.opts, s.configSnapshot())
+	s.setWatchdogConfig(cfg)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.watchdogCancel = cancel
 	s.watchdogDone = make(chan struct{})
@@ -112,6 +131,21 @@ func (s *Server) startWatchdog() {
 			}
 		}
 	}()
+}
+
+// restartWatchdog 在配置热更新后按新参数重启巡检 goroutine（tick 变更即时生效）。
+func (s *Server) restartWatchdog() {
+	s.watchdogMu.Lock()
+	defer s.watchdogMu.Unlock()
+	if s.watchdogCancel != nil {
+		s.watchdogCancel()
+		s.watchdogCancel = nil
+	}
+	if s.watchdogDone != nil {
+		<-s.watchdogDone
+		s.watchdogDone = nil
+	}
+	s.startWatchdogLocked()
 }
 
 // runWatchdogSweep 巡检一轮活跃任务运行态。
@@ -162,7 +196,7 @@ func (s *Server) checkWatchdogState(ctx context.Context, state *model.TaskRuntim
 	if s.hub.watcherCount(task.TaskID) > 0 || s.hasActiveObserver(ctx, task.TaskID) {
 		return
 	}
-	cfg := s.watchdogCfg
+	cfg := s.watchdogSnapshot()
 
 	// 极端失联保底：已绑会话且心跳超时、尚未熔断 → 标 disconnected 并推一次 session_stalled。
 	// 若守护进程刚重启（last_heartbeat_at 早于 s.started），从 s.started 起算宽限期，

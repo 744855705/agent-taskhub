@@ -79,6 +79,16 @@ const usage = `taskhub — 本地多智能体任务分发控制面
                                         注册/续活执行器（能力：auto_session,steer,interrupt,question_modal,helper）
   pending-actions [--architect <id>]    按架构师作用域聚合未闭环待办
 
+运维与可用性 (v0.1.1):
+  doctor [--repo <path>]                一键体检（版本/守护可达与漂移/Token/数据库/git/执行器/配置）
+  restart                               平滑重启守护进程（切换新版本二进制）
+  logs [-n 200] [--local]               查看守护进程日志（默认走控制面，不可达或 --local 直读本地）
+  prune [--older-than 30d] [--dry-run]  清理过期事件与 Helper 留痕（支持 30d / 720h）
+  backup [--out <path>]                 在线热备份 taskhub.db（--out 省略写默认 backups/ 目录）
+  config [show | set <key> <value>]     查看或修改统一配置（在线热更新，离线直接写盘）
+  finish-group <group_id> [--target <branch>] [--strategy merge|squash|ff-only] [--delete-branch]
+                                        将已 done 任务组的集成枝合入目标分支并收口
+
 Helper 打杂助手（架构师专属）:
   helper inspect|review|test|triage --repo <path> --prompt <text> [选项]
                                         同步执行一次 Helper 调用（可选 --worktree/--focus-paths/--group/--task/--timeout）
@@ -99,6 +109,7 @@ Helper 打杂助手（架构师专属）:
 环境变量: TASKHUB_HOME (默认 ~/.taskhub) / TASKHUB_ADDR (默认 127.0.0.1:7420) /
           TASKHUB_URL (默认 http://<ADDR>) / TASKHUB_NO_AUTOSTART=1 禁止自动拉起 /
           TASKHUB_ARCHITECT_ID 架构师身份（可被任意子命令的 --architect 覆盖）
+全局选项: --format json|pretty|table（默认 json；table 对列表类输出对齐 ASCII 表格）
 `
 
 // main 只做分发：每个子命令自己负责参数解析与 JSON 输出。
@@ -109,6 +120,11 @@ func main() {
 // run 是 main 的可测试内核。
 func run(args []string) int {
 	architectOverride = ""
+	formatOverride = ""
+	defer func() {
+		architectOverride = ""
+		formatOverride = ""
+	}()
 	if len(args) == 0 {
 		fmt.Fprint(os.Stderr, usage)
 		return exitUsage
@@ -117,7 +133,12 @@ func run(args []string) int {
 	if extractErr != nil {
 		return fail(extractErr)
 	}
+	cleaned, format, formatErr := extractFormatFlag(cleaned)
+	if formatErr != nil {
+		return fail(formatErr)
+	}
 	architectOverride = architect
+	formatOverride = format
 	args = cleaned
 	if len(args) == 0 {
 		fmt.Fprint(os.Stderr, usage)
@@ -208,6 +229,20 @@ func run(args []string) int {
 		return cmdRegisterExecutor(rest)
 	case "pending-actions":
 		return cmdPendingActions(rest)
+	case "doctor":
+		return cmdDoctor(rest)
+	case "restart":
+		return cmdRestart(rest)
+	case "logs":
+		return cmdLogs(rest)
+	case "prune":
+		return cmdPrune(rest)
+	case "backup":
+		return cmdBackup(rest)
+	case "config":
+		return cmdConfig(rest)
+	case "finish-group":
+		return cmdFinishGroup(rest)
 	case "helper":
 		return cmdHelper(rest)
 	case "watch":
