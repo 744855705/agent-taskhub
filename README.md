@@ -61,7 +61,7 @@ agent-taskhub/
 
 | 组件 | 要求 |
 |---|---|
-| Go | `1.27.5`（与 `core/go.mod` 一致）；构建脚本强制 `CGO_ENABLED=0` |
+| Go | `1.24`（与 `core/go.mod` 一致）；构建脚本强制 `CGO_ENABLED=0` |
 | Node.js | `>= 20`（桥接插件运行与测试） |
 | Python | Python 3（运行 `scripts/test_scripts.py`，仅标准库） |
 | Shell | Linux/macOS：Bash 3.2+；Windows：PowerShell 5.1+ 或 PowerShell 7（`pwsh`） |
@@ -470,7 +470,61 @@ TaskHub 引入独立于正式任务 DAG 与双闸门的 Helper 子系统：把�
 - Web 顶栏新增「Helper 助手」独立页签：执行器卡片展示 `helper` 能力徽标；路由配置卡片按在线且声明 `helper` 能力的执行器联动模型/推理强度并保存路由；运行历史支持按类型、状态、仓库与任务组筛选并提示 `workspace_mutated`；点击记录打开复核区，含 `result`（`result.md`）、`files`（访问文件与原始片段）、`commands`（命令与退出码/输出）、`transcript`（完整轨迹）四个子 Tab。
 - 「已终止」终态收敛：当任务组内已无任何可运行/进行中/待升级任务且存在 `cancelled` 任务（其余仅为 `done`/`cancelled` 或因上游已终止而永久阻塞的 `blocked`）时，DAG 自动原子将 `groups.status` 收敛为 `abandoned` 并写入 `group_abandoned` 事件；Web 控制台「未完成」「进行中」不再显示已终止组，并新增独立的「已终止（`abandoned`）」终态标签准确计数与筛选。
 
-## 14. 开发验证
+## 14. v0.1.1 可用化收口（版本规则 / 统一配置 / 新 CLI / 模块化控制台）
+
+### 14.1 三段式版本号与版本真值源
+
+- 版本号唯一真值源是仓库根目录 `VERSION`（当前 `0.1.1`），采用 `MAJOR.MINOR.PATCH` 三段式；**默认只递增第三位修订号（`+1`）**。
+- 发版时执行 `bash scripts/bump-version.sh`（默认第三位 `+1`，可选 `--minor` / `--dry-run`），随后重新构建安装；构建脚本通过 `-ldflags` 注入 `daemon.Version` 与 `daemon.Commit`，`taskhub version` / `taskhub status` / `taskhub doctor` 均显示真实版本。
+- 守护进程版本与 CLI 版本不一致时，`taskhub status` / `doctor` 会提示执行 `taskhub restart`；也可在 `config.json` 开启 `auto_restart_on_version_drift` 自动重启。
+
+### 14.2 统一主配置 `~/.taskhub/config.json`
+
+- 统一收口运行时配置，优先级为 **CLI / 环境变量 > `~/.taskhub/config.json` > 内置默认值**。
+- 主要字段：`addr`、`default_dispatch_mode`（`gated` / `auto`）、`scope_enforcement`（`warn` / `strict`）、`max_parallel_tasks`、`auto_restart_on_version_drift`；`watchdog`（`idle_grace_ms` / `max_auto_nudges` 等）、`helper`（`max_concurrency` / `artifact_retention_days` / `artifact_max_keep` 等）、`log`（`max_size_mb` / `max_backups`）、`retention`（`event_retention_days`）。
+- CLI：`taskhub config show` 查看当前配置与文件路径，`taskhub config set <key> <value>` 修改（守护在线时走 `PUT /api/v1/config` 热更新，离线时校验后直接写盘）；Web 控制台「容灾与系统诊断 → 主配置管理」同样支持可视化编辑与热更新。
+
+### 14.3 仓库级 `.taskhub.yml`（Worktree 初始化与护栏）
+
+- 在业务仓库根目录放置可选 `.taskhub.yml`（支持 `.taskhub.yaml` / `.taskhub.json`），声明创建任务 worktree 后自动执行的准备工作与禁改护栏：
+
+```yaml
+isolation_mode: worktree
+worktree:
+  copy_files: [".env.local"]
+  symlink_paths: ["node_modules"]
+  init_submodules: true
+  post_create_cmd: "make bootstrap"
+  post_create_timeout_sec: 120
+guardrails:
+  protected_paths: [".tasks/**", "verify_*.py"]
+```
+
+- `submit-verify` 会以确定性规则校验实际改动文件是否在已批准 Scope 内、是否触碰 Guardrail：`scope_enforcement=warn` 记录并放行，`strict` 返回 409 `scope_violation` 拒绝；校验结果持久化并在 Web 控制台展示。
+
+### 14.4 新增运维 CLI
+
+| 命令 | 用途 |
+|---|---|
+| `taskhub doctor [--repo <path>]` | 一键体检：二进制/守护版本与漂移、Token、数据库、git、执行器、配置，并给出可复制修复命令 |
+| `taskhub restart` | 平滑重启守护进程，切换新版本二进制 |
+| `taskhub logs [-n 200] [--local]` | 查看守护进程日志（默认走控制面，不可达或 `--local` 直读本地 `daemon.log`） |
+| `taskhub prune [--older-than 30d] [--dry-run]` | 清理过期事件与 Helper 留痕（`--dry-run` 只统计不删除） |
+| `taskhub backup [--out <path>]` | 在线热备份 SQLite 数据库，缺省写入 `<home>/backups/` |
+| `taskhub config [show \| set <key> <value>]` | 查看或修改 `~/.taskhub/config.json` |
+| `taskhub finish-group <group_id> [--target <branch>] [--strategy merge\|squash\|ff-only] [--delete-branch]` | 将已 `done` 任务组的开发集成枝合入目标分支并收口 |
+| `taskhub <cmd> --format json\|pretty\|table` | 全局输出格式（默认 `json`，`table` 对列表类输出对齐 ASCII 表格） |
+
+### 14.5 Web 控制台新面板与离线模块化
+
+- 前端拆分为 `core/web/modules/` 下的独立离线 JS 模块（`dag_graph.js` / `diff_viewer.js` / `ops_panel.js` / `metrics_panel.js`），经 `//go:embed` 打包并由 `GET /modules/{name}` 提供，零 npm / 零构建工具。
+- **任务全景页**：顶部新增「效能与成本度量」卡片（`GET /api/v1/metrics`），展示完成率、一次通过率、返工/打回/抽动与正式任务 / Helper Token 用量。
+- **任务组详情页**：新增真实 SVG DAG 依赖拓扑（Kahn 分层、状态着色、箭头连线、悬停高亮上下游、点击进入子任务）、效能/Token 度量卡片（`GET /api/v1/groups/{id}/metrics`，含各阶段耗时条与预算告警）与分文件可折叠 Patch Diff（`GET /api/v1/groups/{id}/diff` + Scope/Guardrail 徽标）。
+- **子任务详情页**：新增分文件 Patch Diff（`GET /api/v1/tasks/{id}/diff`）与 Scope/Guardrail 校验徽标（展示越界文件与护栏违规路径）。
+- **容灾与系统诊断页**：新增主配置管理（`GET/PUT /api/v1/config`）、守护日志尾随（`GET /api/v1/ops/logs`）、数据清理（Dry Run / Prune）与热备份（Backup）卡片。
+- **单向推送页**：新增 `shell_hook` 图形化增删改编辑器（`event` / `command` / `timeout_sec`），随 `PUT /api/v1/notifiers` 保存生效。
+
+## 15. 开发验证
 
 ```bash
 # 构建脚本、安装脚本 dry-run 与校验和自测（含 --architects 正常/坏样本）
@@ -483,10 +537,10 @@ node --test plugins/dsh-taskhub-bridge/test/bridge.test.mjs
 python3 .tasks/.../verify_v20_architect_kit.py
 ```
 
-## 15. 常见问题
+## 16. 常见问题
 
 - **`taskhub: command not found`**：确认 `~/.local/bin`（Windows 为 `%USERPROFILE%\.local\bin`）已加入 PATH，或直接使用完整路径运行。
 - **插件安装失败**：`dsh plugin --profile <web|desktop> add` 的路径必须指向存在 `package.json`、`cordis.patch.yml` 与 `lib/index.js` 的 `plugins/dsh-taskhub-bridge` 目录；复制脚本打印的绝对路径。
 - **企微推送无响应**：先点击「发送测试消息」检查 Webhook URL、机器人在群内且网络可达；再看「最近投递台账」的错误码，并确认「启用出站推送总开关」与对应事件开关已打开。
 - **旧插件软链/联接替换**：安装脚本只会替换已有软链或目录联接；若目标是真实目录，请先手工备份并移走，再重新运行安装脚本。
-- **构建或子进程执行失败**：先确认 Go 1.27.5 可达、`GOPROXY` 可覆盖，以及 Windows 上 PowerShell 允许执行脚本；不要以弱化测试或忽略错误的方式绕过。
+- **构建或子进程执行失败**：先确认 Go 1.24 可达、`GOPROXY` 可覆盖，以及 Windows 上 PowerShell 允许执行脚本；不要以弱化测试或忽略错误的方式绕过。

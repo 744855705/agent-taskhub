@@ -31,7 +31,7 @@
      ```powershell
      git config --global core.longpaths true
      ```
-2. **Go `1.27.5`（仅源码编译时需要）**：
+2. **Go `1.24`（仅源码编译时需要，与 `core/go.mod` 一致）**：
    - 若不想在每台机器装 Go，可在任意一台已装 Go 的机器执行交叉编译脚本，把 `dist/` 下对应平台的单个二进制直接拷到目标机器（见 §3.4）；
 3. **Antigravity**（架构师侧）与 **DeepSeek Harness**（Web 或 Desktop，执行侧；Node.js ≥ 20，Desktop 已自带内置运行时）。
 
@@ -288,3 +288,41 @@ taskhub down && taskhub up
      [System.IO.Directory]::Delete("$HOME\.dsh\skills\taskhub", $false)
      ```
 4. （可选）清空本地数据库与配置：删除 `~/.taskhub/`（Windows 为 `%USERPROFILE%\.taskhub\`）。
+
+---
+
+## 9. v0.1.1 可用化速查（版本规则 / 配置 / 新 CLI / 控制台）
+
+### 9.1 三段式版本号与升级
+
+- 仓库根 `VERSION` 是版本唯一真值源（当前 `0.1.1`），格式固定为 `MAJOR.MINOR.PATCH`；默认只递增第三位修订号（`+1`）。
+- 发版执行 `bash scripts/bump-version.sh`（默认 patch，可用 `--minor` / `--dry-run`），重新运行 `scripts/install.sh`（Windows 为 `install.ps1`）即可让新二进制与守护进程版本一致；构建脚本会通过 `-ldflags` 注入真实版本与提交号。
+- 升级后如发现守护进程版本漂移，执行 `taskhub restart` 平滑重启；也可先跑 `taskhub doctor` 一键体检并复制它给出的修复命令。
+
+### 9.2 统一主配置与仓库级配置
+
+- `~/.taskhub/config.json` 统一承载 `addr`、`default_dispatch_mode`、`scope_enforcement`、`max_parallel_tasks`、`auto_restart_on_version_drift`、看门狗 / Helper / 日志轮转 / 数据保留策略；优先级为 **CLI / 环境变量 > `config.json` > 默认值**。
+- 查看/修改：`taskhub config show`、`taskhub config set <key> <value>`（守护在线时热更新，离线直接校验写盘）；Web 控制台「容灾与系统诊断 → 主配置管理」可可视化保存并即时生效。
+- 业务仓库根可选 `.taskhub.yml`（也支持 `.taskhub.yaml` / `.taskhub.json`）：配置 `worktree.copy_files` / `symlink_paths` / `init_submodules` / `post_create_cmd` 与 `guardrails.protected_paths`；提交终验时按 `scope_enforcement`（`warn` 记录放行 / `strict` 409 拒绝）执行确定性 Scope/Guardrail 校验。
+
+### 9.3 新增运维命令
+
+```bash
+taskhub doctor [--repo <path>]        # 版本/守护/Token/数据库/git/执行器/配置一键体检
+taskhub restart                       # 平滑重启守护进程（切换新版本二进制）
+taskhub logs [-n 200] [--local]       # 查看 daemon.log 末尾日志（不可达或 --local 直读本地）
+taskhub prune [--older-than 30d] [--dry-run]  # 清理过期事件与 Helper 留痕
+taskhub backup [--out <path>]         # 在线热备份 SQLite 数据库
+taskhub config [show | set <k> <v>]   # 查看/修改 ~/.taskhub/config.json
+taskhub finish-group <GroupID> [--target <branch>] [--strategy merge|squash|ff-only] [--delete-branch]
+taskhub <command> --format json|pretty|table  # 全局输出格式（默认 json）
+```
+
+### 9.4 Web 控制台新面板（纯离线）
+
+- 前端已拆分为 `core/web/modules/` 下独立 JS 模块（DAG 图、Patch Diff、运维面板、效能度量），经 `//go:embed` 打包并由 `GET /modules/{name}` 提供，不依赖任何外网 CDN 或前端构建工具。
+- **任务全景页**：新增效能与成本度量卡片（完成率、一次通过率、返工/打回/抽动、正式任务与 Helper Token 用量）。
+- **任务组详情页**：新增 SVG DAG 拓扑（悬停高亮上下游、点击进入子任务）、组级效能度量与阶段耗时条、分文件可折叠 Patch Diff 与 Scope/Guardrail 徽标。
+- **子任务详情页**：新增分文件 Patch Diff 与 Scope/Guardrail 校验徽标。
+- **容灾与系统诊断页**：新增主配置管理、守护日志尾随、数据清理（Dry Run / Prune）与热备份卡片。
+- **单向推送页**：新增 `shell_hook` 图形化增删改编辑器。

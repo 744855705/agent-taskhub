@@ -29,7 +29,7 @@
   var QUESTION_STATUS_LABELS = { pending: "待答复", answered: "已答复", cancelled: "已取消", escalated: "需人工介入" };
   var QUESTION_SOURCE_LABELS = { bridge_modal: "弹窗拦截", cli_ask: "执行端提问" };
   var requestSeq = { board: 0, drawer: 0, groupDrawer: 0, notifier: 0, deliveries: 0, health: 0, issues: 0, runtime: 0 };
-  var requestSeq = { board: 0, drawer: 0, groupDrawer: 0, notifier: 0, deliveries: 0, health: 0, issues: 0, runtime: 0, helperRuns: 0, helperDetail: 0 };
+  var requestSeq = { board: 0, drawer: 0, groupDrawer: 0, notifier: 0, deliveries: 0, health: 0, issues: 0, runtime: 0, helperRuns: 0, helperDetail: 0, metrics: 0 };
   // boardIssueLimit 限制看板预取问题账本的并发面：本地控制台任务量有限，
   // 但仓库很多时仍要防止一次刷新打爆 SQLite 读连接。
   var boardIssueLimit = 60;
@@ -49,7 +49,7 @@
     architectFilter: "", executorFilter: "", executors: [], executorsError: "", executorStatusTab: "online",
     editingNotesGroupId: "", notesBusy: false, expandedDoneGroups: {},
     selectedGroupId: null, taskNotesBusy: false, groupDetailNotesBusy: false,
-    groupDetailData: null, taskDetailBundle: null,
+    groupDetailData: null, taskDetailBundle: null, groupDiffData: null, groupMetricsData: null,
     groupDocTab: "design", taskDocTab: "design", docRawMode: {},
     manualGateBusy: false
   };
@@ -332,6 +332,7 @@
     state.refreshTimer = window.setTimeout(function () {
       state.refreshTimer = null;
       void loadBoard();
+      if (state.activeTab === "board") { void loadOverviewMetrics(); }
       if (state.activeTab === "notify") { void loadDeliveries(); }
     }, 240);
   }
@@ -424,6 +425,99 @@
     });
     state.runtimeByTask = collected;
     renderBoard();
+  }
+
+  // parseScopeCheckJson 解析任务持久化的 Scope/Guardrail 校验 JSON，脏值返回 null。
+  function parseScopeCheckJson(raw) {
+    if (!raw) { return null; }
+    if (typeof raw === "object") { return raw; }
+    if (typeof raw !== "string" || !raw.trim()) { return null; }
+    try {
+      var parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  // aggregateScopeCheck 把组内各任务最近一次 Scope 校验结果聚合成组级徽标数据。
+  function aggregateScopeCheck(tasks) {
+    var list = Array.isArray(tasks) ? tasks : [];
+    var checked = false;
+    var passed = true;
+    var outOfScope = [];
+    var guardrails = [];
+    list.forEach(function (task) {
+      var parsed = parseScopeCheckJson(task && task.scope_check_json);
+      if (!parsed || !parsed.checked) { return; }
+      checked = true;
+      if (parsed.passed === false) { passed = false; }
+      (Array.isArray(parsed.out_of_scope_files) ? parsed.out_of_scope_files : []).forEach(function (file) {
+        if (outOfScope.indexOf(file) === -1) { outOfScope.push(file); }
+      });
+      (Array.isArray(parsed.guardrail_violations) ? parsed.guardrail_violations : []).forEach(function (file) {
+        if (guardrails.indexOf(file) === -1) { guardrails.push(file); }
+      });
+    });
+    if (!checked) { return null; }
+    if (outOfScope.length || guardrails.length) { passed = false; }
+    return {
+      checked: true,
+      passed: passed,
+      out_of_scope_files: outOfScope,
+      guardrail_violations: guardrails
+    };
+  }
+
+  async function loadOverviewMetrics() {
+    var box = byId("metrics-overview-body");
+    if (!box) { return; }
+    var seq = ++requestSeq.metrics;
+    try {
+      var payload = await api("/api/v1/metrics");
+      if (seq !== requestSeq.metrics) { return; }
+      var metrics = payload && payload.metrics ? payload.metrics : null;
+      if (window.TaskHubModules && typeof window.TaskHubModules.renderOverviewMetrics === "function") {
+        window.TaskHubModules.renderOverviewMetrics(box, metrics);
+      } else {
+        box.innerHTML = `<p class="muted">效能度量模块未加载。</p>`;
+      }
+    } catch (err) {
+      if (seq !== requestSeq.metrics) { return; }
+      box.innerHTML = `<p class="muted">效能度量加载失败：${escapeHtml(err.message)}</p>`;
+    }
+  }
+
+  function renderGroupInsights(detail) {
+    var group = detail.group || {};
+    var tasks = Array.isArray(detail.tasks) ? detail.tasks : [];
+    var dagBox = byId("group-page-dag-body");
+    if (dagBox) {
+      if (window.TaskHubModules && typeof window.TaskHubModules.renderGroupDagSvg === "function") {
+        window.TaskHubModules.renderGroupDagSvg(dagBox, group, tasks, function (taskId) {
+          openTaskPage(taskId, true);
+        });
+      } else {
+        dagBox.innerHTML = `<p class="muted">DAG 模块未加载。</p>`;
+      }
+    }
+    var metricsBox = byId("group-page-metrics-body");
+    if (metricsBox) {
+      var metrics = state.groupMetricsData || detail.metrics || null;
+      if (window.TaskHubModules && typeof window.TaskHubModules.renderGroupMetrics === "function") {
+        window.TaskHubModules.renderGroupMetrics(metricsBox, metrics);
+      } else {
+        metricsBox.innerHTML = `<p class="muted">度量模块未加载。</p>`;
+      }
+    }
+    var diffBox = byId("group-page-diff-body");
+    if (diffBox) {
+      if (window.TaskHubModules && typeof window.TaskHubModules.renderPatchDiff === "function") {
+        window.TaskHubModules.renderPatchDiff(diffBox, state.groupDiffData, aggregateScopeCheck(tasks));
+      } else {
+        diffBox.innerHTML = `<p class="muted">Diff 模块未加载。</p>`;
+      }
+    }
   }
 
   function repoBaseName(repo) {
@@ -2092,12 +2186,19 @@
   async function refreshGroupDrawer(groupId, silent) {
     var seq = ++requestSeq.groupDrawer;
     try {
-      var detail = await api("/api/v1/groups/" + encodeURIComponent(groupId) + "/detail");
+      var results = await Promise.all([
+        api("/api/v1/groups/" + encodeURIComponent(groupId) + "/detail"),
+        api("/api/v1/groups/" + encodeURIComponent(groupId) + "/diff").catch(function () { return null; }),
+        api("/api/v1/groups/" + encodeURIComponent(groupId) + "/metrics").catch(function () { return null; })
+      ]);
+      var detail = results[0];
       if (seq !== requestSeq.groupDrawer || state.selectedGroupId !== groupId) { return; }
       if (!detail || !detail.group) {
         throw new Error("任务组详情响应异常");
       }
       state.groupDetailData = detail;
+      state.groupDiffData = results[1] && results[1].diff ? results[1].diff : null;
+      state.groupMetricsData = results[2] && results[2].metrics ? results[2].metrics : (detail.metrics || null);
       renderGroupPage(detail);
     } catch (err) {
       if (seq !== requestSeq.groupDrawer || state.selectedGroupId !== groupId) { return; }
@@ -2270,6 +2371,7 @@
       state.groupDocTab = (designDoc && designDoc.exists) ? "design" : ((manifest && manifest.exists) ? "manifest" : "design");
     }
     renderGroupDocsHub(detail);
+    renderGroupInsights(detail);
   }
 
   function renderGroupDocsHub(detail) {
@@ -2364,7 +2466,8 @@
         api("/api/v1/tasks/" + encodeURIComponent(taskId)),
         api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/detail"),
         api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/session-state").catch(function () { return null; }),
-        api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/questions").catch(function () { return null; })
+        api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/questions").catch(function () { return null; }),
+        api("/api/v1/tasks/" + encodeURIComponent(taskId) + "/diff").catch(function () { return null; })
       ]);
       if (seq !== requestSeq.drawer || state.selectedTaskId !== taskId) { return; }
       var task = results[0];
@@ -2376,7 +2479,8 @@
       var questions = results[3] && Array.isArray(results[3].questions)
         ? results[3].questions
         : (Array.isArray(detail.questions) ? detail.questions : []);
-      renderDrawer(task, detail, runtime, questions);
+      var diffData = results[4] && results[4].diff ? results[4].diff : null;
+      renderDrawer(task, detail, runtime, questions, diffData);
     } catch (err) {
       if (seq !== requestSeq.drawer || state.selectedTaskId !== taskId) { return; }
       byId("detail-summary").innerHTML = `<div class="notice error">任务详情加载失败：${escapeHtml(err.message)}</div>`;
@@ -2388,11 +2492,11 @@
     return `<div class="detail-item"><span class="meta-label">${escapeHtml(label)}</span><span class="meta-value">${valueHtml}</span></div>`;
   }
 
-  function renderDrawer(task, detail, runtimeState, questions) {
+  function renderDrawer(task, detail, runtimeState, questions, diffData) {
     var group = (detail && detail.group) || state.groups.find(function (item) { return item.group_id === task.group_id; }) || {};
     state.drawerTask = task;
     state.drawerGroup = group;
-    state.taskDetailBundle = { task: task, group: group, detail: detail };
+    state.taskDetailBundle = { task: task, group: group, detail: detail, diff: diffData || null };
     var runtime = runtimeState || detail.runtime_state || null;
     var questionList = Array.isArray(questions) ? questions : (Array.isArray(detail.questions) ? detail.questions : []);
     var observers = state.observers.filter(function (obs) { return obs.task_id === task.task_id; });
@@ -2596,6 +2700,14 @@
     renderQuestionsSection(task, questionList);
     byId("detail-timeline").innerHTML = renderTimeline(detail.events);
     byId("detail-approvals").innerHTML = renderApprovals(detail.approvals);
+    var taskDiffBox = byId("task-page-diff-body");
+    if (taskDiffBox) {
+      if (window.TaskHubModules && typeof window.TaskHubModules.renderPatchDiff === "function") {
+        window.TaskHubModules.renderPatchDiff(taskDiffBox, diffData || null, detail.scope_check || null);
+      } else {
+        taskDiffBox.innerHTML = `<p class="muted">Diff 模块未加载。</p>`;
+      }
+    }
   }
 
   function renderTaskDocsHub(detail) {
@@ -3322,6 +3434,9 @@
       var el = byId("event-" + key);
       if (el) { el.checked = !!events[key]; }
     });
+    if (window.TaskHubModules && typeof window.TaskHubModules.renderShellHooks === "function") {
+      window.TaskHubModules.renderShellHooks(Array.isArray(cfg.shell_hooks) ? cfg.shell_hooks : []);
+    }
   }
 
   function collectNotifierConfig() {
@@ -3358,6 +3473,9 @@
     base.wecom_aibot = aibot;
     system.enabled = byId("system-enabled").checked;
     base.system = system;
+    if (window.TaskHubModules && typeof window.TaskHubModules.collectShellHooks === "function") {
+      base.shell_hooks = window.TaskHubModules.collectShellHooks();
+    }
     return base;
   }
 
@@ -3576,10 +3694,14 @@
       void loadDeliveries();
     } else if (name === "disaster") {
       void loadHealth();
+      if (window.TaskHubModules && window.TaskHubModules.opsPanel) {
+        window.TaskHubModules.opsPanel.load();
+      }
     } else if (name === "helper") {
       void loadHelperTab();
     } else {
       void loadBoard();
+      void loadOverviewMetrics();
     }
   }
 
@@ -3630,16 +3752,25 @@
         void loadDeliveries();
       } else if (state.activeTab === "disaster") {
         void loadHealth();
+        if (window.TaskHubModules && window.TaskHubModules.opsPanel) {
+          window.TaskHubModules.opsPanel.reload();
+        }
       } else if (state.activeTab === "group-detail" && state.selectedGroupId) {
         void refreshGroupDrawer(state.selectedGroupId, false);
       } else if (state.activeTab === "task-detail" && state.selectedTaskId) {
         void refreshDrawer(state.selectedTaskId, false);
       } else if (state.activeTab === "helper") {
         void loadHelperTab();
+      } else if (state.activeTab === "board") {
+        void loadOverviewMetrics();
       }
       void loadBoard();
     });
     byId("board-refresh").addEventListener("click", function () { void loadBoard(); });
+    var metricsRefresh = byId("metrics-overview-refresh");
+    if (metricsRefresh) {
+      metricsRefresh.addEventListener("click", function () { void loadOverviewMetrics(); });
+    }
     byId("repo-filter").addEventListener("change", function () {
       state.repoFilter = byId("repo-filter").value;
       renderBoard();
@@ -4103,12 +4234,25 @@
 
   function init() {
     bindEvents();
+    initModules();
     connectSSE();
     void loadBoard();
+    void loadOverviewMetrics();
     void loadNotifiers();
     void loadDeliveries();
     void loadHealth();
     applyRouteFromHash();
+  }
+
+  function initModules() {
+    if (window.TaskHubModules && window.TaskHubModules.opsPanel &&
+        typeof window.TaskHubModules.opsPanel.init === "function") {
+      window.TaskHubModules.opsPanel.init({
+        api: api,
+        showToast: showToast,
+        escapeHtml: escapeHtml
+      });
+    }
   }
 
   if (document.readyState === "loading") {

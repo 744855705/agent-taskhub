@@ -371,8 +371,40 @@ func (s *Server) routes() {
 	// 内嵌控制台的本地静态资源；首页仍由 handleIndex 签发 UI Cookie。
 	mux.HandleFunc("GET /app.css", s.handleWebAsset("app.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /app.js", s.handleWebAsset("app.js", "text/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /modules/{name}", s.handleWebModule)
 	mux.HandleFunc("/", s.handleIndex)
 	s.mux = mux
+}
+
+// handleWebModule 服务内嵌的离线前端模块（仅 modules/<name>.js）。
+// 文件名严格限定为不含路径分隔符、不含 .. 的 .js 文件名，越界与非法名统一 404。
+func (s *Server) handleWebModule(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !validWebModuleName(name) {
+		writeError(w, http.StatusNotFound, "not_found", "module not found")
+		return
+	}
+	data, err := web.FS.ReadFile("modules/" + name)
+	if err != nil {
+		s.logger.Printf("read embedded module %s: %v", name, err)
+		writeError(w, http.StatusNotFound, "not_found", "module not found")
+		return
+	}
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+// validWebModuleName 校验 /modules/{name} 的模块文件名：必须是 .js 且不含 /、\、..。
+func validWebModuleName(name string) bool {
+	if name == "" || !strings.HasSuffix(name, ".js") {
+		return false
+	}
+	if strings.ContainsAny(name, "/\\") || strings.Contains(name, "..") || strings.ContainsRune(name, '\x00') {
+		return false
+	}
+	return true
 }
 
 // handleHealth 是唯一免鉴权端点：只暴露进程身份与运行时长，不含任何业务数据。

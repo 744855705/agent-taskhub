@@ -7,6 +7,10 @@
   <link rel="icon" href="data:,">
   <title>TaskHub 控制台</title>
   <link rel="stylesheet" href="/app.css">
+  <script src="/modules/dag_graph.js" defer></script>
+  <script src="/modules/diff_viewer.js" defer></script>
+  <script src="/modules/ops_panel.js" defer></script>
+  <script src="/modules/metrics_panel.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -128,6 +132,17 @@
           <strong id="count-done">0</strong>
         </div>
       </div>
+
+      <section id="metrics-overview-card" class="card metrics-overview-card">
+        <div class="card-head">
+          <div>
+            <h2>效能与成本度量</h2>
+            <p class="muted">GET /api/v1/metrics · 任务完成率、一次通过率、返工/抽动次数与正式任务 / Helper Token 用量总览</p>
+          </div>
+          <button id="metrics-overview-refresh" class="btn btn-ghost btn-sm" type="button">刷新度量</button>
+        </div>
+        <div id="metrics-overview-body" class="metrics-overview-body"><p class="muted">加载中…</p></div>
+      </section>
 
       <section id="executor-strip" class="executor-strip" aria-label="执行器在线状态"></section>
 
@@ -282,6 +297,17 @@
         </div>
       </section>
 
+      <section id="shell-hooks-card" class="card full">
+        <div class="card-head">
+          <div>
+            <h2>ShellHook 本地脚本钩子</h2>
+            <p class="muted">按事件触发本地命令（event 留空表示所有事件）；timeout_sec 超时会终止子进程。修改后请点击顶部「保存全部设置」生效。</p>
+          </div>
+          <button id="shell-hooks-add" class="btn" type="button">＋ 新增钩子</button>
+        </div>
+        <div id="shell-hooks-body" class="shell-hooks-body"><p class="muted shell-hooks-empty">尚未配置 ShellHook；点击「新增钩子」添加事件触发命令。</p></div>
+      </section>
+
       <section class="card full">
         <div class="card-head">
           <div>
@@ -342,6 +368,52 @@
           <button id="recover-btn" class="btn btn-danger" type="button">执行容灾自愈</button>
           <div id="recover-error" class="notice error hidden" role="alert"></div>
           <pre id="recover-result" class="preview">尚未执行容灾自愈。</pre>
+        </section>
+      </div>
+
+      <div class="grid-2 ops-grid">
+        <section id="ops-config-card" class="card">
+          <div class="card-head">
+            <div>
+              <h2>主配置管理（config.json）</h2>
+              <p class="muted">GET/PUT /api/v1/config · 保存即热更新；优先级 CLI/环境变量 &gt; config.json &gt; 默认值</p>
+            </div>
+            <button id="ops-config-refresh" class="btn btn-ghost btn-sm" type="button">重新读取</button>
+          </div>
+          <div id="ops-config-body" class="ops-config-body"><p class="muted">加载中…</p></div>
+          <div id="ops-config-status" class="notice hidden" role="status"></div>
+          <div class="form-actions">
+            <button id="ops-config-save" class="btn btn-primary" type="button">保存主配置</button>
+          </div>
+        </section>
+
+        <section id="ops-logs-card" class="card">
+          <div class="card-head">
+            <div>
+              <h2>守护日志（daemon.log）</h2>
+              <p class="muted">GET /api/v1/ops/logs?lines=200 · 终端风格尾随查看最近 200 行</p>
+            </div>
+            <button id="ops-logs-refresh" class="btn btn-ghost btn-sm" type="button">刷新日志</button>
+          </div>
+          <p id="ops-logs-path" class="hint"></p>
+          <div id="ops-logs-status" class="notice hidden" role="status"></div>
+          <pre id="ops-logs-output" class="logs-terminal">加载中…</pre>
+        </section>
+
+        <section id="ops-maintenance-card" class="card">
+          <div class="card-head">
+            <div>
+              <h2>数据清理与热备份</h2>
+              <p class="muted">POST /api/v1/ops/prune（默认清理 30 天前数据）· POST /api/v1/ops/backup</p>
+            </div>
+          </div>
+          <div class="form-actions">
+            <button id="ops-prune-dry-run" class="btn" type="button">预览清理（Dry Run）</button>
+            <button id="ops-prune-run" class="btn btn-warning" type="button">执行清理（Prune）</button>
+            <button id="ops-backup-run" class="btn btn-primary" type="button">热备份数据库（Backup）</button>
+          </div>
+          <div id="ops-maintenance-status" class="notice hidden" role="status"></div>
+          <pre id="ops-maintenance-result" class="preview">尚未执行维护操作。</pre>
         </section>
       </div>
     </section>
@@ -454,6 +526,33 @@
       </div>
 
       <section id="group-page-hero" class="card page-hero">加载中…</section>
+      <section id="group-page-dag" class="card">
+        <div class="card-head">
+          <div>
+            <h3>任务依赖拓扑（SVG DAG）</h3>
+            <p class="muted">节点按依赖分层布局、按状态着色；悬停高亮上下游依赖链，点击节点进入子任务详情</p>
+          </div>
+        </div>
+        <div id="group-page-dag-body" class="dag-container"><p class="muted">加载中…</p></div>
+      </section>
+      <section id="group-page-metrics" class="card">
+        <div class="card-head">
+          <div>
+            <h3>效能与 Token 度量</h3>
+            <p class="muted">GET /api/v1/groups/{id}/metrics · 各任务阶段耗时（规划 / 等审批 / 施工 / 等终验 / 返工）、Token 消耗与预算告警</p>
+          </div>
+        </div>
+        <div id="group-page-metrics-body" class="metrics-group-body"><p class="muted">加载中…</p></div>
+      </section>
+      <section id="group-page-diff" class="card">
+        <div class="card-head">
+          <div>
+            <h3>Patch Diff 与 Scope/Guardrail 校验</h3>
+            <p class="muted">GET /api/v1/groups/{id}/diff · 集成枝相对 Base Commit 的分文件行级补丁与范围校验</p>
+          </div>
+        </div>
+        <div id="group-page-diff-body" class="diff-container"><p class="muted">加载中…</p></div>
+      </section>
       <section id="group-page-overview" class="card">加载中…</section>
       <section id="group-page-tasks" class="card">加载中…</section>
       <section id="group-page-docs" class="card doc-hub">加载中…</section>
@@ -474,6 +573,15 @@
       <section id="task-page-hero" class="card page-hero">加载中…</section>
       <section id="task-page-causality" class="card">加载中…</section>
       <section id="detail-overview" class="card">加载中…</section>
+      <section id="task-page-diff" class="card">
+        <div class="card-head">
+          <div>
+            <h3>Patch Diff 与 Scope/Guardrail 校验</h3>
+            <p class="muted">GET /api/v1/tasks/{id}/diff · 分文件可折叠行级补丁与 Scope/Guardrail 校验徽标</p>
+          </div>
+        </div>
+        <div id="task-page-diff-body" class="diff-container"><p class="muted">加载中…</p></div>
+      </section>
       <section id="task-page-docs" class="card doc-hub">加载中…</section>
 
       <div class="grid-2 detail-ops-grid">
