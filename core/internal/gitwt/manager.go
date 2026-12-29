@@ -218,6 +218,18 @@ func (m *Manager) createWorktree(ctx context.Context, repo, integrationBranch, t
 		removeEmptyDir(wtPath)
 		return res.failure("worktree add "+wtPath, repo)
 	}
+	// A freshly created worktree is bootstrapped from the repository's
+	// .taskhub.yml (no config is a pure no-op). An existing worktree returned
+	// earlier stays untouched, so the hooks only run once per worktree.
+	if _, bootErr := m.bootstrapWorktree(ctx, repo, wtPath); bootErr != nil {
+		cleanupErr := m.removeWorktree(ctx, repo, wtPath)
+		if !taskBranchExists {
+			if delRes := execGit(ctx, repo, "branch", "-D", actualTaskBranch); !delRes.ok() {
+				cleanupErr = errors.Join(cleanupErr, delRes.failure("branch -D "+actualTaskBranch, repo))
+			}
+		}
+		return errors.Join(bootErr, cleanupErr)
+	}
 	return nil
 }
 
